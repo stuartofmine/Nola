@@ -154,7 +154,8 @@
 	.accordion-panel {
 		display: flex;
 		flex-direction: column;
-		padding: 0.45rem 0.55rem 0.55rem;
+		gap: 12px;
+		padding: 0.78rem 0.95rem 0.95rem;
 		border-top: 1px solid var(--a2ui-hairline);
 	}
 

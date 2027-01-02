@@ -21,7 +21,8 @@ pub enum PermissionProfile {
 }
 
 impl PermissionProfile {
-    /// Lenient parser accepting canonical names and CLI shorthand aliases.
+    /// Lenient parser accepting canonical names, CLI shorthand aliases, and the names that Codex uses for
+    /// the same levels (`workspace-write`, `untrusted`), so that settings can be carried over.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "workspace_auto" | "workspace-auto" | "workspace-write" | "workspace" | "auto"

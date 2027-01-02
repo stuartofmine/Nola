@@ -621,12 +621,6 @@ final class MacWebSourceStore {
         }
     }
 
-    private func webSourceLogURL(for source: MacWebSource) throws -> URL {
-        let directory = storeURL.deletingLastPathComponent().appendingPathComponent("Logs", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory.appendingPathComponent("\(source.id.uuidString.lowercased()).log")
-    }
-
     private func persist() {
         registry.replaceWebSources(sources)
         errorMessage = registry.persistenceError

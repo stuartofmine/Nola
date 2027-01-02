@@ -6,11 +6,11 @@ import com.nola.data.local.*
 import com.nola.data.local.security.SecureTokenStore
 import com.nola.domain.model.*
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -37,85 +37,48 @@ class MemoryProfileDataStore @Inject constructor(
     private fun <T> revisionFlow(block: () -> T): Flow<T> =
         combine(revision, coreChanges) { own, core -> own to core }.map { block() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
-    fun recallProfileMemories(query: String, limit: Int): List<StructuredMemoryRecord> = applicationRuntime.recallProfileMemories(query, limit)
-
     companion object {
-        private const val MEMORY_ENABLED_SETTING_KEY = "assistant.memory.enabled"
         private const val UPLOADED_DOCUMENTS_SETTING_KEY = "assistant.uploaded_documents"
         private const val RESOURCE_PRINCIPAL_SETTING_KEY = "assistant.resource_principal_id"
-        private const val RESPONSE_STYLE_SETTING_KEY = "assistant.response_style"
         private const val CHAT_PREFERENCES_SETTING_KEY = "chat.preferences"
         private const val CURRENT_SETTING_SCHEMA_VERSION = 1
     }
 
     val profile: Flow<ChatMemoryProfile> = revisionFlow { readProfile() }
-    suspend fun contextProfile(blockedKinds: Set<String>): ChatMemoryProfile = withContext(Dispatchers.IO) { readProfile(blockedKinds, emptySet()) }
     fun dataSources(contentIds: Set<String>) = applicationRuntime.listDataSources(contentIds)
     fun dataSourcePresets() = runCatching { applicationRuntime.listDataSourcePresets() }.getOrDefault(emptyList())
 
-    private fun readProfile(blockedKinds: Set<String> = emptySet(), sourceContentIds: Set<String>? = null): ChatMemoryProfile {
-        val snap = if ("user_preference" in blockedKinds && "personal_intelligence" in blockedKinds) null else applicationRuntime.memorySnapshot()
-        val records = snap?.records.orEmpty()
+    private fun readProfile(): ChatMemoryProfile {
+        val snap = applicationRuntime.memorySnapshot()
+        val records = snap.records
         return ChatMemoryProfile(
-            canonicalMemorySnapshot = snap?.canonical, longTermMemory = memoryLines(records, "long_term"),
+            canonicalMemorySnapshot = snap.canonical, longTermMemory = memoryLines(records, "long_term"),
             memoryRecords = records, userPreferences = memoryLines(records, "user_preferences"),
             mcpServers = applicationRuntime.listMcpServers(), uploadedSkills = applicationRuntime.listSkills(),
-            uploadedDocuments = if ("document" in blockedKinds) emptyList() else productSetting(UPLOADED_DOCUMENTS_SETTING_KEY, emptyList()),
-            customDataSources = applicationRuntime.listDataSources(sourceContentIds),
+            uploadedDocuments = productSetting(UPLOADED_DOCUMENTS_SETTING_KEY, emptyList()),
+            customDataSources = applicationRuntime.listDataSources(),
             dataSourceUsageRecords = applicationRuntime.listDataSourceUsage(),
         )
     }
 
-    val agentLlmEndpoint: Flow<String> = revisionFlow { modelConfiguration.load()?.endpoint.orEmpty() }
-    val agentLlmApiKey: Flow<String> = revisionFlow {
-        runCatching { configuredApiModelProfiles().let { all -> all.firstOrNull { it.selected } ?: all.firstOrNull() }?.let(::readConfiguredProfileApiKey).orEmpty() }.getOrDefault("")
-    }
-    val agentLlmModel: Flow<String> = revisionFlow { modelConfiguration.load()?.model.orEmpty() }
-    fun agentLlmConfiguration(): AndroidModelConfiguration.Snapshot? = modelConfiguration.load()
     fun configuredApiModelProfiles(): List<CanonicalModelProfile> = modelConfiguration.configuredProfiles()
-
-    internal fun chatGptRoute(profile: CanonicalModelProfile, resolved: JsonObject) =
-        modelConfiguration.planRoute(profile, resolved)
+    fun savedApiModelProfiles(): List<CanonicalModelProfile> = modelConfiguration.savedProfiles()
 
     suspend fun updateModelExecutionCapabilities(profileId: String, expectedRevision: Long, capabilities: ModelExecutionCapabilities) = withContext(Dispatchers.IO) {
         modelConfiguration.updateExecutionCapabilities(profileId, expectedRevision, capabilities); bumpRevision()
     }
 
-    fun resolveApiProfile(profile: CanonicalModelProfile, parameters: ModelParameters? = null): Pair<JsonObject, String> {
-        val command = buildJsonObject {
-            put("type", "resolve_remote_model_profile"); put("profile_id", profile.id); put("expected_revision", profile.revision)
-            putJsonObject("request") {
-                val pref = parameters?.reasoningPreference
-                if (pref != null) when (pref) {
-                    "automatic" -> put("reasoning_selection", JsonNull)
-                    "concise", "balanced", "detailed" -> put("reasoning_tier", pref)
-                    else -> putJsonObject("reasoning_selection") { put("kind", "effort"); put("value", pref) }
-                } else parameters?.reasoningTier?.let { put("reasoning_tier", it) }
-            }
-        }
-        val response = try {
-            applicationRuntime.execute(command).jsonObject
-        } catch (error: AndroidApplicationRuntime.RejectedMutation) {
-            if (profile.isChatGptPlan && error.code == "model_unavailable") {
-                throw IllegalStateException(context.getString(com.nola.R.string.models_chatgpt_unavailable), error)
-            }
-            throw error
-        }
-        val ref = response.str("credential_ref")
-        val secret = if (ref != null) secureTokenStore.readModelAccountSecret(ref) ?: error("Model account credential is unavailable; reconnect this account")
-        else { check(response.bool("credential_required") == false) { "Model account needs reconnection" }; "" }
-        return response.getValue("resolved").jsonObject to secret
+    /** The key lies in this phone's own storage. No key means that Core has it, or that the model needs none. */
+    fun modelKey(profile: CanonicalModelProfile): String? {
+        val reference = json.parseToJsonElement(profile.sourceJson).jsonObject.str("credentialRef")?.takeIf(String::isNotBlank) ?: return null
+        return checkNotNull(secureTokenStore.readModelAccountSecret(reference)) { context.getString(com.nola.R.string.models_key_missing) }
     }
 
-    private fun readConfiguredProfileApiKey(profile: CanonicalModelProfile): String {
-        runCatching { return resolveApiProfile(profile).second }
-        val source = json.parseToJsonElement(profile.sourceJson).jsonObject
-        if (source.str("connectionID") != null) return ""
-        return source.str("credentialRef")?.let(secureTokenStore::readModelAccountSecret).orEmpty()
+    fun modelRoute(profile: CanonicalModelProfile): JsonObject = buildJsonObject {
+        put("profile_id", profile.id); put("profile_revision", profile.revision)
+        modelKey(profile)?.let { put("api_key", it) }
     }
 
-    val responseStyle: Flow<String> = revisionFlow { productSetting(RESPONSE_STYLE_SETTING_KEY, "casual") }
-    val memoryEnabled: Flow<Boolean> = revisionFlow { productSetting(MEMORY_ENABLED_SETTING_KEY, true) }
     val autoCompactTriggerPercent: Flow<Int> = revisionFlow {
         val setting = applicationRuntime.productSetting(CHAT_PREFERENCES_SETTING_KEY) ?: return@revisionFlow CorePresentationPolicy.autoCompactDefault
         val prefs = json.decodeFromString<ChatPreferences>(setting.valueJson)
@@ -135,19 +98,9 @@ class MemoryProfileDataStore @Inject constructor(
         return AndroidApplicationRuntime.SkillEditorSnapshot(record, rev)
     }
 
-    internal val githubSkillPackages: File get() = applicationRuntime.databaseFile.let { File(it.parentFile, "${it.nameWithoutExtension}.skill-packages") }
-
-    internal suspend fun githubSkillPackage(operation: String, vararg arguments: Pair<String, String>): JsonObject = withContext(Dispatchers.IO) {
-        val body = buildJsonObject { put("operation", operation); arguments.forEach { (k, v) -> put(k, v) } }
-        val result = requireNotNull(AgentCoreNative.nativeGithubSkillPackage(githubSkillPackages.absolutePath.encodeToByteArray(), body.toString().encodeToByteArray())) {
-            "The GitHub Skill package service is unavailable"
-        }
-        val response = NolaJson.Default.parseToJsonElement(result.decodeToString()).jsonObject
-        check(response.str("ok") == "true") { response.str("error") ?: "GitHub Skill package request failed" }
-        response.getValue("value").jsonObject
-    }
-
-    internal suspend fun registerGithubSkill(prepared: JsonObject) = withContext(Dispatchers.IO) { applicationRuntime.registerGithubSkill(prepared); bumpRevision() }
+    internal suspend fun searchGithubSkills(query: String, limit: Int): JsonObject = withContext(Dispatchers.IO) { applicationRuntime.searchGithubSkills(query, limit) }
+    internal suspend fun installGithubSkill(source: String, skillPath: String?): JsonObject =
+        withContext(Dispatchers.IO) { applicationRuntime.installGithubSkill(source, skillPath).also { bumpRevision() } }
     val skillCatalog: Flow<List<UploadedContent>> = revisionFlow { applicationRuntime.listSkills() }
     suspend fun skills(): List<UploadedContent> = withContext(Dispatchers.IO) { applicationRuntime.listSkills() }
 
@@ -185,6 +138,17 @@ class MemoryProfileDataStore @Inject constructor(
         if (original == null) applicationRuntime.createMcpServer(edited.copy(serverId = UUID.randomUUID().toString()))
         else applicationRuntime.configureMcpServer(AndroidApplicationRuntime.McpEditorSnapshot(original, requireNotNull(original.canonicalRevision) { "Reload the MCP server before editing" }), edited)
         bumpRevision()
+    }
+    suspend fun checkMcpServer(id: String) = withContext(Dispatchers.IO) { applicationRuntime.checkMcpServer(id) }
+    suspend fun signOutMcpServer(id: String) = withContext(Dispatchers.IO) { applicationRuntime.signOutMcpServer(id) }
+    /** The address where the person signs in to this server. */
+    suspend fun startMcpSignIn(id: String): String {
+        var first = true
+        while (true) {
+            withContext(Dispatchers.IO) { applicationRuntime.mcpSignInAddress(id, first) }?.let { return it }
+            first = false
+            delay(300)
+        }
     }
     suspend fun deleteMcpServer(original: McpServerConfig) = withContext(Dispatchers.IO) {
         applicationRuntime.deleteMcpServer(AndroidApplicationRuntime.McpEditorSnapshot(original, requireNotNull(original.canonicalRevision) { "Reload the MCP server before deleting" }))
@@ -268,22 +232,9 @@ class MemoryProfileDataStore @Inject constructor(
         }
     }
 
-    suspend fun saveResponseStyle(style: String) = withContext(Dispatchers.IO) { putProductSetting(RESPONSE_STYLE_SETTING_KEY, style); bumpRevision() }
-    suspend fun saveMemoryEnabled(enabled: Boolean) = withContext(Dispatchers.IO) { putProductSetting(MEMORY_ENABLED_SETTING_KEY, enabled); bumpRevision() }
     suspend fun saveAutoCompactTriggerPercent(percent: Int) = withContext(Dispatchers.IO) {
         require(percent in CorePresentationPolicy.autoCompactRange) { "Invalid auto-compact trigger percentage: $percent" }
         applicationRuntime.putProductSetting(CHAT_PREFERENCES_SETTING_KEY, json.encodeToString(ChatPreferences(autoCompactTriggerPercent = percent)), System.currentTimeMillis())
-        bumpRevision()
-    }
-
-    suspend fun clearAll() = withContext(Dispatchers.IO) {
-        synchronized(modelConfiguration) {
-            modelConfiguration.clearAll()
-            secureTokenStore.clearModelAccountSecrets()
-            secureTokenStore.deleteLocalModelApiKey()
-        }
-        listOf(MEMORY_ENABLED_SETTING_KEY, UPLOADED_DOCUMENTS_SETTING_KEY, RESOURCE_PRINCIPAL_SETTING_KEY, RESPONSE_STYLE_SETTING_KEY, CHAT_PREFERENCES_SETTING_KEY)
-            .forEach(applicationRuntime::deleteProductSetting)
         bumpRevision()
     }
 

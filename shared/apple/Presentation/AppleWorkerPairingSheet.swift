@@ -6,22 +6,6 @@ enum AppleWorkerPairingPresentation: Sendable, Equatable {
     case workspacePage
 }
 
-struct AppleWorkerPairingButton: View {
-    let client: AppleRemoteHostEndpoint
-    @Environment(\.locale) private var locale
-    @State private var presented = false
-
-    var body: some View {
-        Button { presented = true } label: {
-            Label(AppleWorkerText(locale)("deviceSetup"), systemImage: "plus.rectangle.on.rectangle")
-        }
-        .accessibilityIdentifier("worker.pair.open")
-        .sheet(isPresented: $presented) {
-            AppleWorkerPairingSheet(model: AppleWorkerPairing(client: client))
-        }
-    }
-}
-
 struct AppleWorkerPairingSheet: View {
     @State var model: AppleWorkerPairing
     var presentation: AppleWorkerPairingPresentation = .sheet

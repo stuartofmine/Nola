@@ -247,6 +247,21 @@ pub fn is_image_generation_model_id(model_id: &str) -> bool { made_by(model_id) 
 
 pub fn is_video_generation_model_id(model_id: &str) -> bool { made_by(model_id) == Some(MediaKind::Video) }
 
+/// Nobody can chat with this model: it only makes pictures or videos. Many chat models make pictures too,
+/// so the ability alone does not say it. Switching the ability off settles it for a name that misleads.
+pub(crate) fn only_makes_media(id: &str, caps: &ModelCapabilities) -> bool {
+    (caps.image_generation || caps.video_generation) && (made_by(id).is_some() || !caps.tool_calls)
+}
+
+/// The same for a row that a client gets. Every client reads the answer, none works it out.
+pub(crate) fn mark_only_media(row: &mut Value, id: &str, flags: &Value) {
+    let mut caps = infer_model_capabilities(id, None);
+    if flags.is_object() { apply_execution_flags(&mut caps, flags); }
+    if only_makes_media(id, &caps) { row["only_media"] = json!(true); }
+    // A client may have saved the row with the earlier answer.
+    else if let Some(row) = row.as_object_mut() { row.remove("only_media"); }
+}
+
 /// Infer default model capabilities when not explicitly declared.
 pub fn infer_model_capabilities(
     model_id: &str,
@@ -970,6 +985,11 @@ fn lookup_for_resolution(endpoint: &str, model_id: &str, allow_network_refresh: 
     if model_id.trim().is_empty() { return None; }
     let is_local = !endpoint.trim().is_empty() && nola_llm::is_loopback_url(endpoint);
     lookup_known_model_metadata(endpoint, model_id, allow_network_refresh && !is_local)
+}
+
+/// What is known of the model's own size, without the general fallback.
+pub(crate) fn known_context_window(endpoint: &str, model_id: &str) -> Option<usize> {
+    lookup_for_resolution(endpoint, model_id, false).and_then(|m| m.context_window).filter(|&size| size >= 512)
 }
 
 /// Authoritative Core context-window resolution chain.

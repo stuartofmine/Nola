@@ -69,7 +69,7 @@ async function request(signal: AbortSignal): Promise<ChangeSet> {
 function deliver(change: ChangeSet) {
     if (!change.reset && !change.topics.length) return;
     // Reads that began before this commit must not answer the refresh below.
-    if (change.reset || change.topics.some(topic => !TURN_TOPICS.has(topic))) clearApiCache();
+    clearApiCache(!change.reset && change.topics.every(topic => TURN_TOPICS.has(topic)));
     for (const subscriber of [...subscribers]) {
         if (change.reset || change.topics.some(topic => subscriber.topics.has(topic))) subscriber.notify();
     }
@@ -84,10 +84,10 @@ async function follow(signal: AbortSignal) {
             if (signal.aborted) return;
             cursor = change.cursor;
             live.set(change.live);
-            // The first answer always reports a reset. It only marks where later
-            // reads resume, because pages are loading the same data right now.
-            // After an outage those loads may have failed, so it does count.
-            if (!first || failures) deliver(change);
+            // The first answer always reports a reset, which pages loading right now do not need.
+            // Its topics changed moments ago, perhaps after those loads had read them.
+            // After an outage the loads may have failed, so then all of it counts.
+            deliver(first && !failures ? { ...change, reset: false } : change);
             failures = 0;
             await pause(SETTLE_MS, signal);
         } catch (cause) {

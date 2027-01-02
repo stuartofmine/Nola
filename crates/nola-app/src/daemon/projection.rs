@@ -365,13 +365,21 @@ pub(super) fn dispatch_peek_agent_command(
     if session_id.is_empty() {
         return Ok(Value::Null);
     }
-    let queue = store
-        .get_kv(&format!("agent_cmd_queue:{session_id}"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    Ok(queue.into_iter().next().unwrap_or(Value::Null))
+    store.with_read_snapshot(|db| {
+        let mut queue = db.get_kv(&format!("agent_cmd_queue:{session_id}"))?.unwrap_or_default();
+        drop_sent_commands(db, queue.as_array_mut().unwrap_or(&mut vec![]))?;
+        Ok(queue.get_mut(0).map(Value::take).unwrap_or_default())
+    }).storage_err()
+}
+
+/// Phones used to leave a command here after they had sent it. It must not be sent again.
+fn drop_sent_commands(db: &nola_store::db::StoreSnapshot<'_>, queue: &mut Vec<Value>) -> Result<bool, nola_store::StoreError> {
+    let before = queue.len();
+    while let Some(id) = queue.first().and_then(|head| head["command_id"].as_str()) {
+        if !db.has_admitted_run(id)? { break; }
+        queue.remove(0);
+    }
+    Ok(queue.len() != before)
 }
 
 pub(super) fn dispatch_claim_next_agent_command(
@@ -388,7 +396,9 @@ pub(super) fn dispatch_claim_next_agent_command(
     let key = format!("agent_cmd_queue:{session_id}");
     store.with_write_tx(|tx| {
         let mut queue: Vec<Value> = serde_json::from_value(tx.get_kv(&key)?.unwrap_or_else(|| json!([])))?;
+        let dropped = drop_sent_commands(&tx.snapshot(), &mut queue)?;
         let Some(head) = queue.first_mut() else {
+            if dropped { tx.delete_kv(&key)?; }
             return Ok(Value::Null);
         };
         let existing_owner = head.str_any(&["lease_owner"]);
@@ -450,43 +460,3 @@ pub(super) fn dispatch_release_agent_command_lease(
     }).storage_err()
 }
 
-pub(super) fn dispatch_read_admitted_remote_run_identity(
-    store: &Store,
-    args: &Value,
-) -> Result<Value, (&'static str, String)> {
-    let source_host = args.str_or(&["source_host_id"], "");
-    let client_id = args.str_or(&["client_id"], "");
-    let conv_id = args.req_str(&["conversation_id"], "invalid_argument", "missing 'conversation_id'")?;
-    let run_id = args.req_str(&["run_id"], "invalid_argument", "missing 'run_id'")?;
-    let asst_id = args.str_or(&["assistant_message_id"], "");
-
-    let candidates = [
-        store
-            .get_kv(&format!("remote_sub_receipt:{conv_id}:{run_id}"))
-            .ok()
-            .flatten(),
-        store
-            .get_kv(&format!("observed_remote_run:{conv_id}:{run_id}"))
-            .ok()
-            .flatten(),
-    ];
-    for cand in candidates.into_iter().flatten() {
-        if !matches!(nola_store::db::ConversationSourceOwner::from_admission(&cand),
-            nola_store::db::ConversationSourceOwner::Remote { .. }) { continue; }
-        let Some(ident) = cand.get("identity") else {
-            continue;
-        };
-        let matches_host = source_host.is_empty()
-            || ident.str_any(&["source_host_id"]) == Some(source_host);
-        let matches_client = client_id.is_empty()
-            || ident.str_any(&["client_id"]) == Some(client_id);
-        let matches_conv = ident.str_any(&["conversation_id"]) == Some(conv_id);
-        let matches_run = ident.str_any(&["submission_id"]) == Some(run_id);
-        let matches_asst = asst_id.is_empty()
-            || ident.str_any(&["assistant_message_id"]) == Some(asst_id);
-        if matches_host && matches_client && matches_conv && matches_run && matches_asst {
-            return Ok(ident.clone());
-        }
-    }
-    Ok(Value::Null)
-}

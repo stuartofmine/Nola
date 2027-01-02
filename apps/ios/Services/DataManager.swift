@@ -20,7 +20,6 @@ public final class DataManager {
     private let logger: Logger
     private let localJSONStorage: LocalJSONStorage?
     private var applicationRuntime: IOSApplicationRuntime?
-    private var promptTemplates: PromptTemplateService?
     
     public init(logger: Logger, localJSONStorage: LocalJSONStorage? = nil) {
         self.logger = logger
@@ -28,12 +27,9 @@ public final class DataManager {
     }
 
     func attachCanonicalServices(
-        applicationRuntime: IOSApplicationRuntime,
-        conversationStore _: ConversationStore?,
-        promptTemplates: PromptTemplateService?
+        applicationRuntime: IOSApplicationRuntime
     ) {
         self.applicationRuntime = applicationRuntime
-        self.promptTemplates = promptTemplates
     }
     
     // MARK: - Export Data
@@ -45,33 +41,24 @@ public final class DataManager {
 
     @MainActor
     func prepareExport() async -> Export? {
-        let templates = promptTemplates?.templates.filter { !$0.isBuiltIn }
         let runtime = applicationRuntime
         let storage = localJSONStorage
         let logger = self.logger
         return await Task.detached(priority: .userInitiated) {
-            Self.buildExportData(logger: logger, runtime: runtime, storage: storage, templates: templates)
+            Self.buildExportData(logger: logger, runtime: runtime, storage: storage)
         }.value
     }
 
-    @MainActor
-    public func exportDataAsync() async -> Data? {
-        await prepareExport()?.data
-    }
-
     public func exportData() -> Data? {
-        Self.buildExportData(logger: logger, runtime: applicationRuntime, storage: localJSONStorage,
-                             templates: promptTemplates?.templates.filter { !$0.isBuiltIn })?.data
+        Self.buildExportData(logger: logger, runtime: applicationRuntime, storage: localJSONStorage)?.data
     }
 
     private nonisolated static func buildExportData(
-        logger: Logger, runtime: IOSApplicationRuntime?, storage: LocalJSONStorage?, templates: [PromptTemplate]?
+        logger: Logger, runtime: IOSApplicationRuntime?, storage: LocalJSONStorage?
     ) -> Export? {
         var issues: [String: String] = [:]
         var totals: [String: Int] = [:]
         var counts: [String: Int] = [:]
-        let customTemplates = templates ?? []
-        if templates == nil { issues["promptTemplates"] = "unavailable" }
         var scheduledActionRuns: [LocalJSONStorage.ScheduledActionRunRecord] = []
         do {
             guard let storage else { throw IOSApplicationRuntimeError.applicationUnavailable }
@@ -242,26 +229,15 @@ public final class DataManager {
                 issues["mcpServers"] = "read_failed"
                 logger.log(.warn, "DataManager", "Failed to export canonical MCP servers", metadata: ["error": error.localizedDescription])
             }
-        } else {
-            for key in ["urlDataSources", "conversations", "memories", "skills", "mcpServers"] {
-                issues[key] = "unavailable"
-            }
-        }
 
-        if !customTemplates.isEmpty {
-            exportData["promptTemplates"] = customTemplates.map { template -> [String: Any] in
-                var dict: [String: Any] = [
-                    "id": template.id.uuidString,
-                    "name": template.name,
-                    "description": template.description,
-                    "content": template.content,
-                    "createdAt": iso.string(from: template.createdAt),
-                    "updatedAt": iso.string(from: template.updatedAt)
-                ]
-                if let language = template.language {
-                    dict["language"] = language
-                }
-                return dict
+            // Instructions that earlier versions kept as templates.
+            do {
+                let saved = try runtime.productSetting(key: "prompt.templates").map { try JSONSerialization.jsonObject(with: Data($0.valueJSON.utf8)) }
+                if let templates = (saved as? [String: Any])?["customTemplates"] as? [[String: Any]], !templates.isEmpty { exportData["promptTemplates"] = templates }
+            } catch { issues["promptTemplates"] = "read_failed" }
+        } else {
+            for key in ["urlDataSources", "conversations", "memories", "skills", "mcpServers", "promptTemplates"] {
+                issues[key] = "unavailable"
             }
         }
 
@@ -362,11 +338,6 @@ public final class DataManager {
         }.value
     }
 
-    /// Clear all user data and reset to factory settings
-    public func clearAllData() {
-        Self.performClearAllData(logger: logger, localJSONStorage: localJSONStorage)
-    }
-
     private nonisolated static func performClearAllData(logger: Logger, localJSONStorage: LocalJSONStorage?) {
         logger.log(.warn, "DataManager", NSLocalizedString("autogen.DataManager.640e954b", comment: "AUTOGEN"))
         
@@ -418,11 +389,6 @@ public final class DataManager {
         logger.log(.info, "DataManager", NSLocalizedString("autogen.DataManager.f56bfab6", comment: "AUTOGEN"))
     }
     
-    /// Get actual on-disk local data size across canonical SQLite storage, attachments, local storage, and downloaded models.
-    public func getDataSize() -> String {
-        let dbURL = applicationRuntime?.databaseURL ?? IOSApplicationRuntime.defaultDatabaseURL
-        return Self.computeDataSize(databaseURL: dbURL)
-    }
 
     public nonisolated static func computeDataSize(databaseURL dbURL: URL) -> String {
         let fm = FileManager.default
@@ -490,73 +456,6 @@ public final class DataManager {
     
     // MARK: - HealthKit Export (Optional)
     
-    /// Export HealthKit aggregated data if user has enabled health data sharing
-    /// This is separate from the main export for privacy compliance
-    public func exportHealthKitData() -> Data? {
-        let defaults = UserDefaults.standard
-        
-        // Check if user has explicitly enabled health data export
-        let healthExportEnabled = defaults.bool(forKey: "healthDataExportEnabled")
-        guard healthExportEnabled else {
-            logger.log(.debug, "DataManager", "HealthKit export not enabled by user")
-            return nil
-        }
-        
-        logger.log(.info, "DataManager", NSLocalizedString("autogen.DataManager.2707fc27", comment: "AUTOGEN"))
-        
-        var healthData: [String: Any] = [:]
-        healthData["exportDate"] = ISO8601DateFormatter().string(from: Date())
-        healthData["exportType"] = "HealthKit Aggregated Data"
-        
-        // Export health data aggregation preferences
-        var aggregationSettings: [String: Any] = [:]
-        aggregationSettings["enabledTypes"] = defaults.stringArray(forKey: "healthDataTypes") ?? []
-        aggregationSettings["aggregationFrequency"] = defaults.string(forKey: "healthAggregationFrequency") ?? "daily"
-        
-        // Store last export timestamp
-        let lastHealthExport = defaults.object(forKey: "lastHealthKitExportDate") as? Date
-        if let lastDate = lastHealthExport {
-            aggregationSettings["lastExportDate"] = ISO8601DateFormatter().string(from: lastDate)
-        }
-        
-        healthData["aggregationSettings"] = aggregationSettings
-        
-        // Export any cached health metrics (summary level only, not raw samples)
-        var healthMetrics: [String: Any] = [:]
-        
-        // These are examples of what could be stored and exported
-        // In production, these would come from your health data cache
-        if let todaySteps = defaults.integer(forKey: "cachedStepsToday") as Int?, todaySteps > 0 {
-            healthMetrics["todaySteps"] = todaySteps
-        }
-        if let sleepHours = defaults.double(forKey: "cachedSleepHours") as Double?, sleepHours > 0 {
-            healthMetrics["lastNightSleepHours"] = String(format: "%.1f", sleepHours)
-        }
-        if let avgHeartRate = defaults.integer(forKey: "cachedAvgHeartRate") as Int?, avgHeartRate > 0 {
-            healthMetrics["averageHeartRate"] = avgHeartRate
-        }
-        
-        if !healthMetrics.isEmpty {
-            healthData["cachedMetrics"] = healthMetrics
-            logger.log(.debug, "DataManager", NSLocalizedString("autogen.DataManager.72b82bb2", comment: "AUTOGEN"), metadata: ["count": String(healthMetrics.count)])
-        }
-        
-        // Privacy note in export
-        healthData["privacyNote"] = "This HealthKit data export contains only aggregated metrics. Individual raw samples are never exported per HealthKit privacy guidelines."
-        
-        do {
-            let jsonData = try JSONSerialization.data(withJSONObject: healthData, options: [.prettyPrinted, .sortedKeys])
-            
-            // Update last export timestamp
-            defaults.set(Date(), forKey: "lastHealthKitExportDate")
-            
-            logger.log(.info, "DataManager", NSLocalizedString("autogen.DataManager.7e09322c", comment: "AUTOGEN"), metadata: ["size": "\(jsonData.count) bytes"])
-            return jsonData
-        } catch {
-            logger.log(.error, "DataManager", NSLocalizedString("autogen.DataManager.f97c62e7", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription])
-            return nil
-        }
-    }
     
     // MARK: - Private Helpers
     

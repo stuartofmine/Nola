@@ -1039,6 +1039,7 @@ pub(crate) fn configure_with_settings(
         if let Some(expected) = expected.filter(|v| *v != current) {
             return Err(abort("revision_conflict",json!({"status":"conflict","conversation_id":id,"expected_revision":expected,"actual_revision":current}).to_string()));
         }
+        let mut sent_notes = None;
         if let Some(update) = native {
             if clear {
                 if let Some(fields) = meta.as_object_mut() {
@@ -1054,9 +1055,25 @@ pub(crate) fn configure_with_settings(
             }
             let key = format!("conv_settings:{id}");
             let mut settings = read_settings(tx, &key)?;
-            update(settings.as_object_mut().ok_or_else(|| {
+            let fields = settings.as_object_mut().ok_or_else(|| {
                 nola_store::StoreError::Other("invalid conversation settings".into())
-            })?);
+            })?;
+            if let Some(old) = crate::conversation_knowledge::take(fields) { crate::conversation_knowledge::join(tx, id, &old)?; }
+            update(fields);
+            sent_notes = crate::conversation_knowledge::take(fields);
+            tx.set_kv(&key, &json!(settings.to_string()))?;
+        }
+        for (field, known) in [
+            ("memoryEnabledOverride", Value::is_boolean as fn(&Value) -> bool),
+            ("promptResponseStyle", |style| crate::answering::style_id(style).is_some()),
+        ] {
+            let Some(choice) = body.get(field).filter(|_| !is_native) else { continue };
+            if !choice.is_null() && !known(choice) { return Err(abort("invalid_argument", format!("invalid {field}"))); }
+            let key = format!("conv_settings:{id}");
+            let mut settings = read_settings(tx, &key)?;
+            let fields = settings.as_object_mut().ok_or_else(|| nola_store::StoreError::Other("invalid conversation settings".into()))?;
+            // Null takes the choice back, and the one for all chats holds again.
+            if choice.is_null() { fields.remove(field); } else { fields.insert(field.into(), choice.clone()); }
             tx.set_kv(&key, &json!(settings.to_string()))?;
         }
         if body.get("title").is_some_and(Value::is_string) || rename.is_some() {
@@ -1161,34 +1178,11 @@ pub(crate) fn configure_with_settings(
         } else if patch.get("model_override").is_some() {
             if let Some(fields) = meta.as_object_mut() { fields.remove("modelSelectionId"); }
         }
-        if let Some(knowledge) = body
-            .get("knowledge")
-            .filter(|x| x.is_string() || x.is_object())
-        {
-            let k = crate::web_api::conversation_knowledge_key(id);
-            let mut record = tx.get_kv(&k)?.unwrap_or_else(|| json!({}));
-            if !record.is_object() {
-                return Err(nola_store::StoreError::Other(
-                    "invalid conversation knowledge".into(),
-                ));
+        if let Some(notes) = sent_notes.as_ref().or_else(|| body.get("knowledge")).filter(|x| x.is_string() || x.is_object()) {
+            if !crate::conversation_knowledge::write(tx, id, notes)? {
+                return Err(abort("revision_conflict", json!({"status": "conflict", "conversation_id": id, "field": "knowledge",
+                    "expected_revision": current, "actual_revision": current}).to_string()));
             }
-            if let Some(text) = knowledge
-                .as_str()
-                .or_else(|| knowledge["keyPointsMarkdown"].as_str())
-            {
-                record["keyPointsMarkdown"] = json!(text);
-                record["summary"] = json!(text);
-            }
-            for field in ["wikiMarkdown", "summary"] {
-                if knowledge[field].is_string() {
-                    record[field] = knowledge[field].clone();
-                }
-            }
-            if knowledge["entries"].is_array() {
-                record["entries"] = knowledge["entries"].clone();
-            }
-            record["updatedAt"] = json!(now_ms());
-            tx.set_kv(&k, &record)?;
         }
         let settings_changed = is_native && body["shelfOnly"] != true
             || patch != json!({})

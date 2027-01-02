@@ -770,7 +770,6 @@ struct MacSettingsView: View {
     }
     @State private var defaultExecutionBackend = MacAssistantPreferences.defaultExecutionBackend
     @State private var defaultReasoningEffort = MacAssistantPreferences.defaultReasoningEffort
-    @State private var defaultResponseStyle = MacAssistantPreferences.defaultResponseStyle
     private var autoCompactTriggerPercent: Int { MacConversationPreferences.shared.compaction.value }
     @State private var hooksEnabled = MacAssistantPreferences.hooksEnabled
     @State private var pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
@@ -794,8 +793,6 @@ struct MacSettingsView: View {
     @State private var isUpdatingNotificationSettings = false
     @State private var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     @State private var notificationFeedback: String?
-    @State private var userPreferences = MacAssistantPreferences.userPreferences
-    @State private var userPreferencesSaveTask: Task<Void, Never>?
     @AppStorage(MacRunNotificationPreferenceKeys.agentCompletion) private var agentCompletionNotifications = true
     @AppStorage(MacRunNotificationPreferenceKeys.notificationsEnabled) private var notificationsEnabled = true
     private let skipsAutomaticHostVerification: Bool
@@ -938,7 +935,6 @@ struct MacSettingsView: View {
         .onChange(of: selectedCategory) { old, _ in if old == .messaging { leaveHostVerification() } }
         .background { MacWindowCloseObserver(onClose: leaveHostVerification).frame(width: 0, height: 0) }
         .onDisappear {
-            flushUserPreferencesSave()
             providerSummaryTask?.cancel(); providerSummaryTask = nil; leaveHostVerification()
         }
     }
@@ -1074,35 +1070,15 @@ struct MacSettingsView: View {
         initialSection = MacAssistantPreferences.initialSection
         defaultExecutionBackend = MacAssistantPreferences.defaultExecutionBackend
         defaultReasoningEffort = MacAssistantPreferences.defaultReasoningEffort
-        defaultResponseStyle = MacAssistantPreferences.defaultResponseStyle
         hooksEnabled = MacAssistantPreferences.hooksEnabled
         pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
         externalAgentMcpBridgeEnabled = MacAssistantPreferences.externalAgentMcpBridgeEnabled
         userHooks = MacHooksStore.loadUserHooks()
-        // Text being typed is saved a moment later, so it stays.
-        if userPreferencesSaveTask == nil { userPreferences = MacAssistantPreferences.userPreferences }
         Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
     }
 
     private func persistedBinding<T>(_ binding: Binding<T>, save: @escaping (T) -> Void) -> Binding<T> {
         Binding(get: { binding.wrappedValue }, set: { binding.wrappedValue = $0; save($0) })
-    }
-
-    private func scheduleUserPreferencesSave(_ value: String) {
-        userPreferencesSaveTask?.cancel()
-        userPreferencesSaveTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1_000))
-            guard !Task.isCancelled else { return }
-            userPreferencesSaveTask = nil
-            MacAssistantPreferences.setUserPreferences(value)
-        }
-    }
-
-    private func flushUserPreferencesSave() {
-        guard userPreferencesSaveTask != nil else { return }
-        userPreferencesSaveTask?.cancel()
-        userPreferencesSaveTask = nil
-        MacAssistantPreferences.setUserPreferences(userPreferences)
     }
 
     private func leaveHostVerification() {
@@ -1364,12 +1340,6 @@ struct MacSettingsView: View {
                     Text(String(localized: "reasoning.effort.xhigh", table: "Reasoning")).tag("xhigh")
                     Text(String(localized: "reasoning.effort.max", table: "Reasoning")).tag("max")
                 }
-                Picker(macSettingsText("mac.settings.agent.response_style", "Response style"),
-                       selection: persistedBinding($defaultResponseStyle) { MacAssistantPreferences.setDefaultResponseStyle($0) }) {
-                    Text(String(localized: "Concise")).tag("concise")
-                    Text(String(localized: "Balanced")).tag("balanced")
-                    Text(String(localized: "Detailed")).tag("detailed")
-                }
                 Picker(macSettingsText("mac.settings.agent.auto_compact", "Auto-compact context at"),
                        selection: MacConversationPreferences.shared.compaction.binding(in: MacApplicationPort.shared, completion: directoryPreferenceSaved)) {
                     ForEach(CorePresentationPolicy.compactionChoices(including: autoCompactTriggerPercent), id: \.self) { pct in
@@ -1379,30 +1349,8 @@ struct MacSettingsView: View {
                 .disabled(!MacConversationPreferences.shared.compaction.canEdit)
                 .accessibilityIdentifier("settings.agent.compaction")
             }
+            MacAnsweringSection()
             Section(macSettingsText("mac.settings.section.long_term_memory", "Long-term Memory")) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(macSettingsText("mac.settings.agent.user_preferences", "User preferences"))
-                        .font(.callout.weight(.medium))
-                    MacInspectorDocumentEditor(
-                        text: Binding(
-                            get: { userPreferences },
-                            set: { newValue in
-                                guard userPreferences != newValue else { return }
-                                userPreferences = newValue
-                                scheduleUserPreferencesSave(newValue)
-                            }
-                        ),
-                        placeholder: macSettingsText("mac.settings.agent.user_preferences", "User preferences"),
-                        minHeight: 120,
-                        fontSize: 13,
-                        onFocusChange: { focused in
-                            if !focused {
-                                flushUserPreferencesSave()
-                            }
-                        }
-                    )
-                    .accessibilityLabel(macSettingsText("mac.settings.agent.user_preferences", "User preferences"))
-                }
                 Button {
                     openWindow(id: "memory-center")
                 } label: {
@@ -2418,6 +2366,7 @@ private struct MacMessagingChannelsSettingsPage: View {
     @State private var isLoadingAccess = false
     @State private var isSavingAccess = false
     @State private var draftAllowedUsers = ""
+    @State private var loadedAllowedUsers = ""
     @State private var draftEnabled = true
     @State private var pendingPairings: [MacMessagingPairingCode] = []
 
@@ -2490,6 +2439,7 @@ private struct MacMessagingChannelsSettingsPage: View {
             }
         }
         .task { if isServerAvailable { await loadChannels() } }
+        .onCoreChange([.channels]) { Task { await followChannels() } }
         .onChange(of: managedServer.state.isRunning) { _, running in if running { Task { await loadChannels() } } }
         .onChange(of: detailTab) { _, nextTab in if nextTab == .history, let cid = selectedChannelId { scheduleLoadConversations(for: cid) } }
         .onChange(of: draftBlockUnknownDm) { _, newValue in
@@ -2958,6 +2908,18 @@ private struct MacMessagingChannelsSettingsPage: View {
         } catch { errorMessage = macRemoteHostUserFacingError(error) }
     }
 
+    /// A pairing code appears as soon as somebody writes to the bot. The form keeps what is being typed.
+    private func followChannels() async {
+        guard isServerAvailable, !isSaving, let loaded = try? await MacRemoteHostService.shared.fetchMessagingChannels(), !isSaving else { return }
+        channels = loaded
+        guard let id = selectedChannelId, loaded.contains(where: { $0.id == id }),
+              let access = try? await MacRemoteHostService.shared.fetchMessagingChannelAccess(id: id), selectedChannelId == id, !isSaving else { return }
+        pendingPairings = access.pendingPairings
+        let allowed = access.allowedUsers.joined(separator: ", ")
+        if draftAllowedUsers == loadedAllowedUsers { draftAllowedUsers = allowed }
+        loadedAllowedUsers = allowed
+    }
+
     private func loadAccess(for channelId: String) async {
         isLoadingAccess = true
         defer { if selectedChannelId == channelId && !Task.isCancelled { isLoadingAccess = false } }
@@ -2966,7 +2928,7 @@ private struct MacMessagingChannelsSettingsPage: View {
             guard selectedChannelId == channelId && !Task.isCancelled else { return }
             let blockUnknown = !access.openDm
             lastLoadedBlockUnknownDm = blockUnknown; draftBlockUnknownDm = blockUnknown
-            draftAllowedUsers = access.allowedUsers.joined(separator: ", ")
+            draftAllowedUsers = access.allowedUsers.joined(separator: ", "); loadedAllowedUsers = draftAllowedUsers
             draftFeishuAppId = access.feishuAppId ?? ""
             draftFeishuDomain = access.feishuDomain ?? (draftKind == "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn")
             draftWeixinBaseUrl = access.weixinBaseUrl ?? "https://ilinkai.weixin.qq.com"

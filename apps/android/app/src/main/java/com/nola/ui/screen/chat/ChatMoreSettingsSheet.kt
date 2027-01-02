@@ -1,20 +1,15 @@
 package com.nola.ui.screen.chat
 
 import androidx.activity.compose.BackHandler
-import com.nola.data.local.CorePresentationPolicy
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -25,72 +20,39 @@ import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.domain.model.*
+import com.nola.domain.model.contextSize
+import com.nola.domain.model.tokenCount
 import com.nola.ui.components.*
-import com.nola.ui.theme.NolaConcepts
-import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.*
 
-private val RESPONSE_STYLE_KEYS = listOf("professional", "casual", "playful")
 
-private fun compactChatTokenCount(value: Int): String = when {
-    value >= 1_000_000 -> "%.1fM".format(value / 1_000_000f)
-    value >= 1_000 -> "%.1fK".format(value / 1_000f)
-    else -> value.toString()
-}
-
+/** What holds for one chat. Settings for all chats are in the settings of the app. */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun PermissionModeSelector(
-    selected: AndroidAgentPermissionMode,
-    onSelected: (AndroidAgentPermissionMode) -> Unit,
-    enabled: Boolean = true,
-) {
-    val haptics = rememberNolaHaptics()
-    val words = rememberPermissionStrings()
-    Text(words("mode.label"), style = MaterialTheme.typography.labelMedium)
-    Spacer(Modifier.height(NolaSpacing.sm))
-    NolaSlidingTabs(
-        items = AndroidAgentPermissionMode.entries, selected = selected, enabled = enabled,
-        title = { words.mode(it) }, tag = { "permission-mode-${it.wireValue}" },
-    ) { haptics.selection(); onSelected(it) }
-    Text(words.explain(selected), style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = NolaSpacing.sm))
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatMoreSettingsScreen(
     selectedModel: ModelInfo?,
     contextUsage: ContextUsage?,
-    hostUploadedSkills: List<UploadedContent> = emptyList(),
-    hostUploadedDocuments: List<UploadedContent> = emptyList(),
-    hostMcpServers: List<McpServerConfig> = emptyList(),
     hostComputerUseStatus: HostComputerUseStatus? = null,
     hostNativeBrowserStatus: HostNativeBrowserStatus? = null,
-    agentModeEnabled: Boolean,
     permissionMode: AndroidAgentPermissionMode,
     hybridDeviceToolsEnabled: Boolean,
     hybridDeviceCapabilities: Set<String>,
     pairedHostIdentity: String,
-    autoCompactTriggerPercent: Int,
     responseStyleOverride: String?,
-    uploadedSkills: List<UploadedContent> = emptyList(),
     draftParameters: ModelParameters,
     reasoningEfforts: List<String> = emptyList(),
     conversationId: String?,
     generationOverride: ConversationGenerationOverride,
-    onAgentModeChange: (Boolean) -> Unit,
     onPermissionModeChange: suspend (AndroidAgentPermissionMode) -> Unit,
     onHybridDeviceToolsChange: (Boolean) -> Unit,
     onHybridDeviceCapabilityChange: (String, Boolean) -> Unit,
     onForgetHostPairing: suspend (String) -> Unit,
-    onAutoCompactPercentChange: suspend (Int) -> Unit,
     onResponseStyleChange: suspend (String?) -> Unit,
+    loadAnswering: suspend () -> Answering,
     onSaveParameters: suspend (ModelParameters) -> Unit,
     onSaveGenerationOverride: suspend (ConversationGenerationOverride) -> Unit,
     onReloadParameters: () -> Boolean,
     onOpenContextSettings: () -> Unit,
-    onOpenSkillLibrary: () -> Unit,
     onDismissGuardStateChange: (saving: Boolean, dirty: Boolean) -> Unit = { _, _ -> },
     dismissAttemptTick: Int = 0,
     onBack: () -> Unit,
@@ -111,20 +73,16 @@ fun ChatMoreSettingsScreen(
     val currentModelId by rememberUpdatedState(modelKey)
     var localResponseStyle by rememberSaveable(responseStyleOverride) { mutableStateOf(responseStyleOverride) }
     var responseStyleSaving by remember { mutableStateOf(false) }
-    var localAgentMode by rememberSaveable(agentModeEnabled) { mutableStateOf(agentModeEnabled) }
     var localPermissionMode by rememberSaveable(permissionMode) { mutableStateOf(permissionMode) }
     var permissionSaving by remember { mutableStateOf(false) }
-    var compactSaving by remember { mutableStateOf(false) }
-    var localAutoCompactPercent by remember(autoCompactTriggerPercent) { mutableIntStateOf(autoCompactTriggerPercent) }
 
     var pendingDiscardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var statusMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var showForgetPairingConfirmation by remember(conversationId, pairedHostIdentity) { mutableStateOf(false) }
     var forgettingPairing by remember { mutableStateOf(false) }
-    var showPersonalIntelligence by rememberSaveable { mutableStateOf(false) }
     val effectiveDirty = showModelParameters && parameterDirty
-    val anySaving = responseStyleSaving || parameterSaving || conversationLimitsSaving || permissionSaving || compactSaving || forgettingPairing
+    val anySaving = responseStyleSaving || parameterSaving || conversationLimitsSaving || permissionSaving || forgettingPairing
     val requestLeave: (() -> Unit) -> Unit = { action -> if (!anySaving) { if (effectiveDirty) pendingDiscardAction = action else action() } }
     val requestBack = { requestLeave(onBack) }
     LaunchedEffect(anySaving, effectiveDirty) { onDismissGuardStateChange(anySaving, effectiveDirty) }
@@ -132,18 +90,17 @@ fun ChatMoreSettingsScreen(
     LaunchedEffect(dismissAttemptTick) { if (dismissAttemptTick > 0) requestBack() }
 
     val scope = rememberCoroutineScope()
-    val responseStyleLabels = listOf(stringResource(R.string.chat_style_professional), stringResource(R.string.chat_style_casual), stringResource(R.string.chat_style_playful))
+    val answeringWords = rememberAnsweringStrings()
+    val permissionWords = rememberPermissionStrings()
+    val haptics = rememberNolaHaptics()
+    val answering by produceState<Answering?>(null) { value = runCatching { loadAnswering() }.getOrNull() }
     val isWebHostModel = selectedModel?.source == ModelInfo.ModelSource.WebHost
     val noModelSelected = stringResource(R.string.chat_no_model_selected)
     val saveFailed = stringResource(R.string.chat_save_failed)
     val hostRemoved = stringResource(R.string.host_roster_removed)
     val snackbarHostState = remember { SnackbarHostState() }
-    val enabledSkillCount = uploadedSkills.count { it.enabled } + hostUploadedSkills.count { it.enabled }
-    val enabledMcpCount = hostMcpServers.count { it.enabled }
-    val enabledDocumentCount = hostUploadedDocuments.count { it.enabled }
-    val measuredContextUsage = contextUsage?.takeIf { it.maxTokens > 0 }
-    val contextUsageSummary = measuredContextUsage?.let {
-        "${compactChatTokenCount(it.totalTokens)} / ${compactChatTokenCount(it.maxTokens)} · ${it.usagePercent.toInt().coerceIn(0, 100)}%"
+    val contextUsageSummary = contextUsage?.takeIf { it.maxTokens > 0 }?.let {
+        "${tokenCount(it.totalTokens.toLong(), it.maxTokens.toLong())} / ${contextSize(it.maxTokens.toLong())} · ${it.usagePercent.toInt().coerceIn(0, 100)}%"
     }
 
     fun <T> launchRollbackSave(
@@ -222,7 +179,6 @@ fun ChatMoreSettingsScreen(
                 ModelParametersContent(
                     modelName = selectedModel.name,
                     supportsTopK = selectedModel.source == ModelInfo.ModelSource.Local,
-                    supportsStreamOutput = selectedModel.source != ModelInfo.ModelSource.WebHost,
                     parameters = draftParameters, reasoningEfforts = reasoningEfforts,
                     saving = parameterSaving, error = parameterError, draftVersion = parameterDraftVersion,
                     dismissOnSubmit = false, showBackTopBar = true, onDirtyChange = { parameterDirty = it },
@@ -254,174 +210,108 @@ fun ChatMoreSettingsScreen(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0),
                 snackbarHost = { SnackbarHost(snackbarHostState) },
-                topBar = { NolaTopAppBar(stringResource(R.string.chat_more_settings_title), subtitle = selectedModel?.name ?: noModelSelected, onBack = requestBack) { } },
+                topBar = { NolaTopAppBar(stringResource(R.string.inspector_settings), subtitle = selectedModel?.name ?: noModelSelected, onBack = requestBack) { } },
             ) { padding ->
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
                     Column(
                         Modifier.fillMaxWidth().widthIn(max = 840.dp).verticalScroll(rememberScrollState()).padding(NolaSpacing.lg),
                         verticalArrangement = Arrangement.spacedBy(NolaSpacing.mxl),
                     ) {
-                        NolaCard {
-                            Column(Modifier.padding(vertical = 4.dp)) {
-                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(stringResource(R.string.chat_scope_current_conversation), style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                                    Text(stringResource(R.string.chat_more_settings_desc), Modifier.fillMaxWidth().testTag("chat-settings-scope-description"),
-                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (pairedHostIdentity.isNotBlank()) {
-                                    NolaDivider()
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(stringResource(R.string.chat_host_pairing_identity), Modifier.weight(1f))
-                                        Text(pairedHostIdentity.takeLast(12), style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    TextButton(enabled = !anySaving, onClick = { showForgetPairingConfirmation = true }) {
-                                        Text(stringResource(R.string.chat_host_pairing_forget), color = MaterialTheme.colorScheme.error)
-                                    }
-                                    if (showForgetPairingConfirmation) ForgetHostPairingDialog(
-                                        onConfirm = {
-                                            showForgetPairingConfirmation = false
-                                            if (!forgettingPairing) {
-                                                forgettingPairing = true
-                                                scope.launch {
-                                                    try {
-                                                        onForgetHostPairing(pairedHostIdentity)
-                                                        statusMessage = hostRemoved
-                                                    } catch (cancelled: CancellationException) {
-                                                        throw cancelled
-                                                    } catch (_: Exception) {
-                                                        errorMessage = saveFailed
-                                                    } finally {
-                                                        forgettingPairing = false
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        onDismiss = { showForgetPairingConfirmation = false },
-                                    )
-                                }
-                            }
+                        NolaGroup {
+                            NolaValueRow(
+                                stringResource(R.string.chat_open_context_settings), contextUsageSummary.orEmpty(),
+                                { requestLeave(onOpenContextSettings) }, Modifier.testTag("chat-settings-context"), opensPage = true,
+                            )
                         }
 
-                        OutlinedButton(
-                            onClick = { requestLeave(onOpenContextSettings) },
-                            shape = NolaDialogTokens.optionShape, colors = nolaOptionButtonColors(), border = nolaOptionButtonBorder(),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(NolaIcons.Data, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(NolaSpacing.sm))
-                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-                                Text(stringResource(R.string.chat_open_context_settings), fontWeight = FontWeight.SemiBold)
-                                contextUsageSummary?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                                measuredContextUsage?.let { usage ->
-                                    Spacer(Modifier.height(5.dp))
-                                    LinearProgressIndicator(progress = { (usage.usagePercent / 100f).coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth(), trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                                }
-                            }
-                        }
-
-                        NolaSectionTitle(title = stringResource(R.string.chat_model_output))
-                        NolaCard {
-                            val commitResponseStyle: (String?) -> Unit = { next ->
-                                launchRollbackSave(responseStyleSaving, { responseStyleSaving = it }, localResponseStyle, next, { localResponseStyle = it }, onResponseStyleChange)
-                            }
-                            Text(stringResource(R.string.settings_response_style), style = MaterialTheme.typography.labelMedium)
-                            TextButton(onClick = { commitResponseStyle(null) }, enabled = localResponseStyle != null && !responseStyleSaving) {
-                                Text(stringResource(R.string.chat_use_model_default))
-                            }
-                            Spacer(Modifier.height(NolaSpacing.sm))
-                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-                                RESPONSE_STYLE_KEYS.forEachIndexed { index, style ->
-                                    NolaChoiceFilterChip(
-                                        selected = localResponseStyle == style, enabled = !responseStyleSaving,
-                                        onClick = { commitResponseStyle(style) }, modifier = Modifier.heightIn(min = 48.dp),
-                                        label = { Text(responseStyleLabels[index]) },
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(NolaSpacing.md))
-                            TextButton(
-                                modifier = Modifier.testTag("chat-conversation-generation-limits"),
+                        NolaGroup(stringResource(R.string.chat_model_output)) {
+                            val styles = answering?.styles.orEmpty()
+                            val forAll = styles.firstOrNull { it.id == answering?.style }?.name?.let { " · $it" }.orEmpty()
+                            NolaChoiceRow(
+                                answeringWords("style"), localResponseStyle, listOf(null to answeringWords("sameAsAll") + forAll) + styles.map { it.id to it.name },
+                                { next -> launchRollbackSave(responseStyleSaving, { responseStyleSaving = it }, localResponseStyle, next, { localResponseStyle = it }, onResponseStyleChange) },
+                                Modifier.testTag("chat-settings-style"), enabled = !responseStyleSaving, optionTag = { "chat-settings-style.${it ?: "all"}" },
+                            )
+                            NolaGroupDivider()
+                            NolaValueRow(
+                                stringResource(R.string.models_max_output), java.text.NumberFormat.getIntegerInstance().format(generationOverride.maxOutputTokens ?: draftParameters.maxCompletionTokens),
+                                { conversationLimitsError = null; showConversationLimits = true }, Modifier.testTag("chat-conversation-generation-limits"),
                                 enabled = conversationId != null && selectedModel != null && ConversationGenerationOverride.modelKeyOrNull(selectedModel) != null && !anySaving,
-                                onClick = { conversationLimitsError = null; showConversationLimits = true },
-                            ) { Text(stringResource(R.string.chat_conversation_limits_title)) }
-                            Text(stringResource(R.string.chat_conversation_limits_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.height(NolaSpacing.md))
-                            TextButton(
-                                modifier = Modifier.testTag("chat-model-defaults"), enabled = selectedModel != null && !anySaving,
-                                onClick = {
+                                opensPage = true,
+                            )
+                            NolaGroupDivider()
+                            NolaValueRow(
+                                stringResource(R.string.chat_model_defaults_entry), "",
+                                {
                                     if (onReloadParameters()) { parameterError = null; parameterDraftVersion += 1; showModelParameters = true }
                                     else errorMessage = saveFailed
                                 },
-                            ) { Text(stringResource(R.string.chat_model_defaults_entry)) }
-                            Text(stringResource(R.string.chat_model_defaults_scope), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Modifier.testTag("chat-model-defaults"), enabled = selectedModel != null && !anySaving,
+                                detail = stringResource(R.string.chat_model_defaults_scope), opensPage = true,
+                            )
                         }
 
-                        NolaSectionTitle(title = stringResource(R.string.chat_execution_context_section))
-                        NolaCard {
-                            NolaToggleRow(stringResource(R.string.settings_agent_mode), localAgentMode, inset = 0.dp, onCheckedChange = { localAgentMode = it; onAgentModeChange(it) })
-                            Spacer(Modifier.height(NolaSpacing.md))
-                            PermissionModeSelector(localPermissionMode, onSelected = { mode ->
+                        Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.sm)) {
+                            Text(permissionWords("mode.label"), Modifier.padding(start = NolaSpacing.xs), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                            NolaSlidingTabs(
+                                items = AndroidAgentPermissionMode.entries, selected = localPermissionMode, enabled = !permissionSaving,
+                                title = { permissionWords.mode(it) }, tag = { "permission-mode-${it.wireValue}" },
+                            ) { mode ->
+                                haptics.selection()
                                 launchRollbackSave(permissionSaving, { permissionSaving = it }, localPermissionMode, mode, { localPermissionMode = it }, onPermissionModeChange)
-                            }, enabled = !permissionSaving)
-                            if (isWebHostModel && pairedHostIdentity.isNotBlank()) {
-                                NolaDivider()
-                                NolaToggleRow(
-                                    stringResource(R.string.chat_hybrid_device_tools), hybridDeviceToolsEnabled, onHybridDeviceToolsChange,
-                                    modifier = Modifier.testTag("chat-hybrid-device-tools"), inset = 0.dp,
-                                )
-                                Text(stringResource(R.string.chat_hybrid_device_tools_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (hybridDeviceToolsEnabled) {
-                                    Spacer(Modifier.height(NolaSpacing.sm))
-                                    listOf(
+                            }
+                            GroupNote(permissionWords.explain(localPermissionMode))
+                        }
+
+                        if (pairedHostIdentity.isNotBlank()) Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.sm)) {
+                            NolaGroup(stringResource(R.string.chat_host_pairing_identity)) {
+                                if (isWebHostModel) {
+                                    NolaToggleRow(
+                                        stringResource(R.string.chat_hybrid_device_tools), hybridDeviceToolsEnabled, onHybridDeviceToolsChange,
+                                        modifier = Modifier.testTag("chat-hybrid-device-tools"), detail = stringResource(R.string.chat_hybrid_device_tools_hint),
+                                    )
+                                    if (hybridDeviceToolsEnabled) listOf(
                                         "files" to R.string.chat_hybrid_files, "clipboard" to R.string.chat_hybrid_clipboard,
                                         "location" to R.string.chat_hybrid_location, "calendar" to R.string.chat_hybrid_calendar,
                                         com.nola.core.AndroidConversationDataTools.CAPABILITY to R.string.chat_metric_data_sources,
                                     ).forEach { (capability, labelRes) ->
                                         val ids = if (capability == "files") listOf("files_read", "files_write") else listOf(capability)
+                                        NolaGroupDivider()
                                         NolaToggleRow(
                                             stringResource(labelRes), ids.all { it in hybridDeviceCapabilities },
                                             onCheckedChange = { selected -> ids.forEach { onHybridDeviceCapabilityChange(it, selected) } },
-                                            modifier = Modifier.testTag("chat-hybrid-$capability"), inset = 0.dp,
+                                            modifier = Modifier.testTag("chat-hybrid-$capability"),
                                         )
                                     }
-                                    Text(stringResource(R.string.chat_hybrid_capabilities_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    hostComputerUseStatus?.let { NolaGroupDivider(); HostComputerUseStatusRow(it) }
+                                    hostNativeBrowserStatus?.let { NolaGroupDivider(); HostNativeBrowserStatusRow(it) }
+                                    NolaGroupDivider()
                                 }
-                                Text(stringResource(R.string.chat_execution_host_footer), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                hostComputerUseStatus?.let { Spacer(Modifier.height(NolaSpacing.sm)); HostComputerUseStatusBlock(it) }
-                                hostNativeBrowserStatus?.let { Spacer(Modifier.height(NolaSpacing.sm)); HostNativeBrowserStatusBlock(it) }
-                                Spacer(Modifier.height(NolaSpacing.sm))
+                                Row(
+                                    Modifier.fillMaxWidth().clickable(enabled = !anySaving, role = Role.Button) { showForgetPairingConfirmation = true }
+                                        .heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
+                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+                                ) {
+                                    Text(stringResource(R.string.chat_host_pairing_forget), Modifier.weight(1f), MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                                    Text(pairedHostIdentity.takeLast(12), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
-                            val compactOptions = CorePresentationPolicy.autoCompactPresets
-                            val nextCompact = compactOptions.firstOrNull { it > localAutoCompactPercent }
-                            val previousCompact = compactOptions.lastOrNull { it < localAutoCompactPercent }
-                            fun selectCompact(next: Int?) {
-                                if (next == null) return
-                                launchRollbackSave(compactSaving, { compactSaving = it }, localAutoCompactPercent, next,
-                                    { localAutoCompactPercent = it }, onAutoCompactPercentChange)
-                            }
-                            StepperRow(
-                                label = stringResource(R.string.chat_auto_compact_trigger), value = "${localAutoCompactPercent}%",
-                                incrementEnabled = !compactSaving && nextCompact != null,
-                                decrementEnabled = !compactSaving && previousCompact != null,
-                                onIncrement = { selectCompact(nextCompact) },
-                                onDecrement = { selectCompact(previousCompact) },
+                            if (isWebHostModel) GroupNote(stringResource(R.string.chat_execution_host_footer))
+                            if (showForgetPairingConfirmation) ForgetHostPairingDialog(
+                                onConfirm = {
+                                    showForgetPairingConfirmation = false
+                                    if (!forgettingPairing) {
+                                        forgettingPairing = true
+                                        scope.launch {
+                                            try { onForgetHostPairing(pairedHostIdentity); statusMessage = hostRemoved }
+                                            catch (cancelled: CancellationException) { throw cancelled }
+                                            catch (_: Exception) { errorMessage = saveFailed }
+                                            finally { forgettingPairing = false }
+                                        }
+                                    }
+                                },
+                                onDismiss = { showForgetPairingConfirmation = false },
                             )
-                        }
-
-                        NolaSectionTitle(title = stringResource(R.string.chat_global_libraries_title))
-                        Text(stringResource(R.string.chat_global_libraries_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(NolaSpacing.sm))
-                        NolaCard {
-                            SettingsNavigationRow(
-                                NolaConcepts.Capabilities, stringResource(R.string.chat_open_skill_library),
-                                stringResource(R.string.chat_global_libraries_summary, enabledSkillCount, enabledMcpCount, enabledDocumentCount),
-                            ) { requestLeave(onOpenSkillLibrary) }
-                            NolaDivider()
-                            SettingsNavigationRow(NolaConcepts.Memory, stringResource(R.string.personal_intelligence_title),
-                                stringResource(R.string.chat_personal_intelligence_manage_desc)) { showPersonalIntelligence = true }
                         }
                         Spacer(Modifier.height(NolaSpacing.xxl))
                     }
@@ -430,39 +320,31 @@ fun ChatMoreSettingsScreen(
         }
     }
 
-    if (showPersonalIntelligence) PersonalIntelligenceDialog(onDismiss = { showPersonalIntelligence = false })
 }
 
+/** Belongs to the group above it. */
 @Composable
-private fun SettingsNavigationRow(icon: ImageVector, title: String, detail: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(NolaRadius.control), color = MaterialTheme.colorScheme.surface.copy(alpha = 0f)) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)) {
-                Icon(icon, null, Modifier.padding(9.dp).size(18.dp), tint = MaterialTheme.colorScheme.primary)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            com.nola.ui.components.NolaPageChevron()
+private fun GroupNote(text: String) = Text(
+    text, Modifier.padding(horizontal = NolaSpacing.xs), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+)
+
+@Composable
+private fun HostBridgeStatusRow(title: String, statusText: String, connected: Boolean, capacityText: String, primaryHostId: String?) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(listOfNotNull(capacityText, primaryHostId).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        Text(statusText, style = MaterialTheme.typography.labelMedium, color = if (connected) NolaColors.success else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun HostBridgeStatusBlock(title: String, statusText: String, connected: Boolean, capacityText: String, primaryHostId: String?) {
-    Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            Text(statusText, style = MaterialTheme.typography.labelMedium, color = if (connected) NolaColors.success else MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Text(capacityText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        primaryHostId?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-    }
-}
-
-@Composable
-private fun HostComputerUseStatusBlock(status: HostComputerUseStatus) = HostBridgeStatusBlock(
+private fun HostComputerUseStatusRow(status: HostComputerUseStatus) = HostBridgeStatusRow(
     title = stringResource(R.string.chat_computer_use_host),
     statusText = stringResource(when {
         !status.featureEnabled -> R.string.chat_computer_use_disabled
@@ -476,7 +358,7 @@ private fun HostComputerUseStatusBlock(status: HostComputerUseStatus) = HostBrid
 )
 
 @Composable
-private fun HostNativeBrowserStatusBlock(status: HostNativeBrowserStatus) = HostBridgeStatusBlock(
+private fun HostNativeBrowserStatusRow(status: HostNativeBrowserStatus) = HostBridgeStatusRow(
     title = stringResource(R.string.chat_native_browser_host),
     statusText = stringResource(when {
         !status.tokenConfigured -> R.string.chat_native_browser_token_missing
@@ -487,15 +369,3 @@ private fun HostNativeBrowserStatusBlock(status: HostNativeBrowserStatus) = Host
     capacityText = stringResource(R.string.chat_native_browser_capacity, status.hosts.size, status.pendingCommands, status.inFlightCommands),
     primaryHostId = status.hosts.firstOrNull()?.hostId,
 )
-
-@Composable
-fun StepperRow(label: String, value: String, incrementEnabled: Boolean = true, decrementEnabled: Boolean = true, onIncrement: () -> Unit, onDecrement: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(value, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        TextButton(onClick = onDecrement, enabled = decrementEnabled) { Text("−", style = MaterialTheme.typography.titleMedium) }
-        TextButton(onClick = onIncrement, enabled = incrementEnabled) { Text("+", style = MaterialTheme.typography.titleMedium) }
-    }
-}

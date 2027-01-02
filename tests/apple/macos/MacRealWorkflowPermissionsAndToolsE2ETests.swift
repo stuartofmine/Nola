@@ -66,7 +66,6 @@ final class MacRealWorkflowPermissionsAndToolsE2ETests: XCTestCase {
 
         let databaseURL = root.appendingPathComponent("nola-wf.db")
         let port = try MacApplicationPort(databaseURL: databaseURL)
-        let configStore = MacAppleChatConfigurationStore(applicationPort: port)
         let connectionService = MacModelConnectionService(application: port)
         let created = try connectionService.create(
             name: "LAN Workflow Model",
@@ -80,7 +79,7 @@ final class MacRealWorkflowPermissionsAndToolsE2ETests: XCTestCase {
         try connectionService.enable(discovered, modelIDs: [target.id])
 
         let repository = MacCanonicalConversationRepository(store: port)
-        let agentRuntime = MacAgentHostRuntime(credentialStore: configStore)
+        let agentRuntime = MacAgentHostRuntime()
         let remoteHost = E2ENoOpRemoteHost()
         let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"))
         let webStore = MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry)

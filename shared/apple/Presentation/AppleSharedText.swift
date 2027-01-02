@@ -11,6 +11,8 @@ nonisolated private struct AppleSharedText: Sendable {
     static let workerPairing = load("worker-pairing")
     static let relayPairing = load("relay-pairing")
     static let permissions = load("permissions")
+    static let modelChoice = load("model-choice")
+    static let answering = load("answering")
 
     private static func load(_ name: String) -> Catalog {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json"),
@@ -122,6 +124,20 @@ nonisolated struct ApplePermissionText: Sendable {
     func callAsFunction(_ name: String) -> String { text.value("securityPolicy." + name, [:]) }
 }
 
+/// The list beside the message field and the switches of models.
+nonisolated struct AppleModelChoiceText: Sendable {
+    private let text: AppleSharedText
+    init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.modelChoice) }
+    func callAsFunction(_ name: String, _ values: [String: String] = [:]) -> String { text.value("modelChoice." + name, values) }
+}
+
+/// How Nola answers the person.
+nonisolated struct AppleAnsweringText: Sendable {
+    private let text: AppleSharedText
+    init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.answering) }
+    func callAsFunction(_ name: String) -> String { text.value("answering." + name, [:]) }
+}
+
 nonisolated struct AppleContinuityText: Sendable {
     private let text: AppleSharedText
     init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.relayPairing) }
@@ -210,6 +226,8 @@ struct AppleHostConnectionNotice: View {
 /// "now", "5 min. ago", "yesterday", "in 3 hr."; a date once it is a week away. Web and Android follow the same rule.
 nonisolated func appleRelativeTime(_ date: Date, locale: Locale = .current) -> String {
     let seconds = date.timeIntervalSinceNow, age = abs(seconds)
+    // The day alone is clear until it comes near again.
+    if age > 300 * 86_400 { return date.formatted(.dateTime.year().month(.abbreviated).day().locale(locale)) }
     guard age < 7 * 86_400 else { return date.formatted(.dateTime.month(.abbreviated).day().locale(locale)) }
     let words = RelativeDateTimeFormatter()
     words.locale = locale

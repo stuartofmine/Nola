@@ -16,6 +16,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,26 +45,30 @@ fun NotificationCenterScreen(
             if (uiState.isLoading) CircularProgressIndicator(Modifier.padding(end = NolaSpacing.md).size(18.dp), strokeWidth = 2.dp)
         }
         NolaPage(topPadding = 0.dp) {
+            if (uiState.hasError) Row(Modifier.padding(start = NolaSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(if (uiState.hasLoaded) R.string.chat_save_failed else R.string.settings_load_failed), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                if (!uiState.hasLoaded) TextButton(onClick = viewModel::loadPreferences) { Text(stringResource(R.string.common_retry)) }
+            }
             NolaGroup {
                 NolaToggleRow(
-                    label = stringResource(R.string.notifications_policy_critical_title), detail = stringResource(R.string.notifications_policy_critical_sub), checked = prefs.tiers.critical, enabled = !uiState.isSaving,
+                    label = stringResource(R.string.notifications_policy_critical_title), detail = stringResource(R.string.notifications_policy_critical_sub), checked = prefs.tiers.critical, enabled = uiState.hasLoaded,
                     onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("tiers", buildJsonObject { put("critical", checked) }) }) },
                 )
                 NolaGroupDivider()
                 NolaToggleRow(
-                    label = stringResource(R.string.notifications_policy_actionable_title), detail = stringResource(R.string.notifications_policy_actionable_sub), checked = prefs.tiers.actionable, enabled = !uiState.isSaving,
+                    label = stringResource(R.string.notifications_policy_actionable_title), detail = stringResource(R.string.notifications_policy_actionable_sub), checked = prefs.tiers.actionable, enabled = uiState.hasLoaded,
                     onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("tiers", buildJsonObject { put("actionable", checked) }) }) },
                 )
                 NolaGroupDivider()
                 NolaToggleRow(
-                    label = stringResource(R.string.notifications_policy_digest_title), detail = stringResource(R.string.notifications_policy_digest_sub), checked = prefs.tiers.digest, enabled = !uiState.isSaving,
+                    label = stringResource(R.string.notifications_policy_digest_title), detail = stringResource(R.string.notifications_policy_digest_sub), checked = prefs.tiers.digest, enabled = uiState.hasLoaded,
                     onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("tiers", buildJsonObject { put("digest", checked) }) }) },
                 )
             }
             Text(stringResource(R.string.notifications_policy_hint), Modifier.padding(horizontal = NolaSpacing.xs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             NolaGroup {
                 NolaToggleRow(
-                    label = stringResource(R.string.notifications_policy_quiet_hours_title), detail = "${"%02d".format(prefs.quiet_hours.start_hour)}:00 – ${"%02d".format(prefs.quiet_hours.end_hour)}:00 · ${stringResource(R.string.notifications_policy_quiet_hours_sub)}", checked = prefs.quiet_hours.enabled, enabled = !uiState.isSaving,
+                    label = stringResource(R.string.notifications_policy_quiet_hours_title), detail = "${"%02d".format(prefs.quiet_hours.start_hour)}:00 – ${"%02d".format(prefs.quiet_hours.end_hour)}:00 · ${stringResource(R.string.notifications_policy_quiet_hours_sub)}", checked = prefs.quiet_hours.enabled, enabled = uiState.hasLoaded,
                     onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("quiet_hours", buildJsonObject { put("enabled", checked) }) }) },
                 )
                 NolaGroupDivider()

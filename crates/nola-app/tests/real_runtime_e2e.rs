@@ -19,6 +19,10 @@ mod worker_assignment;
 mod worker_dialogue;
 #[path = "real_runtime_e2e/worker_lease.rs"]
 mod worker_lease;
+#[path = "real_runtime_e2e/mcp_servers.rs"]
+mod mcp_servers;
+#[path = "real_runtime_e2e/quiet_feed.rs"]
+mod quiet_feed;
 #[path = "real_runtime_e2e/relay_outages.rs"]
 mod relay_outages;
 #[path = "real_runtime_e2e/data_sources.rs"]
@@ -29,6 +33,16 @@ mod tool_activity;
 mod dispatch;
 #[path = "real_runtime_e2e/agent_programs.rs"]
 mod agent_programs;
+#[path = "real_runtime_e2e/cut_replies.rs"]
+mod cut_replies;
+#[path = "real_runtime_e2e/chatgpt_sign_in.rs"]
+mod chatgpt_sign_in;
+#[path = "real_runtime_e2e/model_switches.rs"]
+mod model_switches;
+#[path = "real_runtime_e2e/scheduled_runs.rs"]
+mod scheduled_runs;
+#[path = "real_runtime_e2e/live_interface.rs"]
+mod live_interface;
 #[path = "real_runtime_e2e/failed_replies.rs"]
 mod failed_replies;
 #[path = "real_runtime_e2e/continuity.rs"]
@@ -699,27 +713,22 @@ fn real_chatgpt_plan_saved_selection_and_expired_session() {
     let status = nola_app::daemon::dispatch_command(&store, &suite, "chatgpt_plan_status", &json!({})).unwrap();
     assert_no_secret_keys_in_json(&status, "mobile catalog");
     let selection = status["models"][0]["id"].as_str().unwrap();
-    let (source, slug) = selection.split_once('/').unwrap();
+    let (source, _) = selection.split_once('/').unwrap();
     let profile = json!({
         "id": selection, "model_name": selection, "revision": 1, "runtime": "remote",
         "provider": "ChatGPT", "source_json": json!({"baseURL": source, "wireProtocol": "responses"}).to_string()
     });
     suite.upsert_record("model", selection, &profile).unwrap();
-    let resolve = || nola_app::daemon::dispatch_command(&store, &suite, "resolve_remote_model_profile",
-        &json!({"profile_id": selection, "expected_revision": 1}));
-    let result = resolve().unwrap();
-    assert_eq!(result["resolved"]["model"], slug);
-    assert_eq!(result["resolved"]["wire_protocol"], "siwc_responses");
-    assert_eq!(result["resolved"]["runtime"]["model_capabilities"]["toolCalls"], true);
-    assert_no_secret_keys_in_json(&result, "mobile profile");
-    let route = json!({"model": selection, "endpoint": source, "protocol": "openai_responses"});
+    let route = json!({"profile_id": selection, "profile_revision": 1, "locale": "en", "question": "Hello"});
     let turn = nola_app::core_agent_turn::CoreAgentTurnPump::start(
         store.clone(), std::sync::Arc::new(suite.clone()), tmp.path().to_owned(),
-        &json!({"prompt":"E2E", "route": route, "mobile_safe_builtins":true}),
+        &json!({"prompt":"E2E", "route": route, "mobile_safe_builtins":true, "locale": "en"}),
     );
-    assert!(matches!(turn, Err(reason) if reason.contains("chatgpt_plan_reauthorization_required")));
+    let expired_words = "Your ChatGPT session has expired. Sign in again under Connections.";
+    assert!(matches!(turn, Err(reason) if reason == expired_words));
     let bytes = serde_json::to_vec(&route).unwrap();
-    assert!(nola_app::core_llm_bridge::CoreLlmStream::start(&route, &store).is_err());
+    let refused = || nola_app::model_test::ModelTest::start(&route, &store).err().unwrap();
+    assert_eq!(refused(), expired_words);
     unsafe {
         use nola_app::ffi::*;
         let name = db.to_str().unwrap();
@@ -731,7 +740,7 @@ fn real_chatgpt_plan_saved_selection_and_expired_session() {
         let reason = std::ffi::CStr::from_ptr(error).to_string_lossy().into_owned();
         nola_core_free_c_string(error);
         nola_core_application_free(app);
-        assert!(reason.contains("chatgpt_plan_reauthorization_required"));
+        assert_eq!(reason, expired_words);
     }
 
     // Simulator tests open their own copy of this disposable, already expired
@@ -745,8 +754,10 @@ fn real_chatgpt_plan_saved_selection_and_expired_session() {
     }
     let mut different = expired;
     different["subject"] = json!(nola_types::new_id());
+    // This one could be used right away, so only its name can stand in the way.
+    different["expires_at"] = json!(nola_types::now_ms() + 3_600_000);
     vault.set_secret("web:chatgpt-plan:v1", &different.to_string()).unwrap();
-    assert!(resolve().is_err(), "A different account must not inherit the saved model");
+    assert!(!refused().is_empty(), "A different account must not inherit the saved model");
 }
 
 #[test]
@@ -786,9 +797,7 @@ fn real_chatgpt_plan_status_daemon_command_signed_out_and_no_secret_leak() {
     );
     assert_no_secret_keys_in_json(&status, "daemon chatgpt_plan_status");
 
-    // Occupy the primary callback port to exercise the registered alternate
-    // through a real Core listener. Never print state or the full sign-in URL.
-    let _busy_port = std::net::TcpListener::bind("127.0.0.1:1455").ok();
+    // The real Core listener and the real address. Never print state or the full sign-in URL.
     let started = nola_app::daemon::dispatch_command(
         &store,
         &suite,
@@ -800,28 +809,13 @@ fn real_chatgpt_plan_status_daemon_command_signed_out_and_no_secret_leak() {
     let auth_url = started["authorizationUrl"]
         .as_str()
         .expect("authorizationUrl must be present");
-    assert!(
-        auth_url.starts_with("https://auth.openai.com/oauth/authorize?"),
-        "must use /oauth/authorize endpoint"
-    );
+    assert!(auth_url.starts_with("https://auth.openai.com/api/accounts/authorize?"), "must use the documented endpoint");
     let authorize = url::Url::parse(auth_url).expect("authorization URL");
-    assert!(authorize.query_pairs().any(|(name, value)| {
-        name == "redirect_uri" && value == "http://localhost:1457/auth/callback"
-    }));
-    assert!(
-        auth_url.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"),
-        "must use registered Codex/ChatGPT OAuth client_id"
-    );
-    assert!(
-        auth_url.contains("codex_cli_simplified_flow=true")
-            && auth_url.contains("id_token_add_organizations=true")
-            && auth_url.contains("originator=codex_cli_rs"),
-        "must include required OpenAI OAuth flow parameters"
-    );
-    assert!(
-        !auth_url.contains("dynamic_agent_client") && !auth_url.contains("ext_agent_host_id"),
-        "must not emit rejected dynamic_agent_client / ext_agent_host_id parameters"
-    );
+    let value = |key: &str| authorize.query_pairs().find(|(name, _)| name == key).map(|(_, value)| value.into_owned()).unwrap_or_default();
+    assert_eq!((value("client_id"), value("agent_name_hint")), ("dynamic_agent_client".into(), "Nola".into()), "Nola signs in under its own name");
+    assert!(value("redirect_uri").starts_with("http://127.0.0.1:") && value("redirect_uri").ends_with("/auth/callback"));
+    assert!(value("ext_agent_host_id").starts_with("urn:uuid:") && value("scope").contains("chatgpt.tokens.use.direct"));
+    assert!(!auth_url.contains("codex") && !auth_url.contains("originator"), "must not pass for another app");
     let attempt_id = started["attemptId"].as_str().expect("attemptId");
     let cancelled = nola_app::daemon::dispatch_command(
         &store,
@@ -5699,6 +5693,9 @@ fn real_all_four_external_agent_experts_resolve_via_core_without_fallback() {
 
 
 fn isolated_conversation_web(home: &Path, db: &Path, ws: &Path) -> (ChildGuard, reqwest::blocking::Client, String) {
+    isolated_conversation_web_with(home, db, ws, &[])
+}
+fn isolated_conversation_web_with(home: &Path, db: &Path, ws: &Path, env: &[(&str, &str)]) -> (ChildGuard, reqwest::blocking::Client, String) {
     let port = free_local_port();
     let base = format!("http://127.0.0.1:{port}");
     let guard = ChildGuard(Command::new(env!("CARGO_BIN_EXE_nola"))
@@ -5706,6 +5703,7 @@ fn isolated_conversation_web(home: &Path, db: &Path, ws: &Path) -> (ChildGuard, 
         .current_dir(ws).env("NOLA_DB_PATH", db).env("NOLA_PROJECT_ROOT", ws)
         .env("NOLA_VAULT_PATH", home.join("vault.json"))
         .env("HOME", home).env("NOLA_CLI_PROJECT_ROOT", ws).env("NOLA_ALLOW_TEST_IMAP_LOOPBACK", "1")
+        .envs(env.iter().copied())
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     let http = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -6163,8 +6161,6 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         let bound = command("bind_remote_submission_request", json!({"identity":id,"request":request}));
         let digest = &bound["request_digest"];
         assert_eq!(store.get_kv(&format!("remote_sub_req:{conv}:{run}")).unwrap().as_ref(), Some(&request));
-        let lookup = json!({"conversation_id":conv,"run_id":run,"assistant_message_id":id["assistant_message_id"]});
-        assert!(command("read_admitted_remote_run_identity", lookup.clone()).is_null());
         let path = format!("chat/conversations/{conv}");
         let prepared: Value = post(&path, &json!({"operation":"prepare","identity":id,"request":request})).json().unwrap();
         assert_eq!(prepared["result"]["request_digest"], *digest);
@@ -6196,7 +6192,6 @@ fn real_remote_admission_ownership_and_replay_e2e() {
             assert_eq!((asked(&store, conv), asked(&source, conv)), (vec![run.to_owned()], vec![run.to_owned()]));
         }
         if replaces.is_some() { assert_eq!(command("load_run_identity", json!({"run_id": run}))["conversation_id"], conv); }
-        assert_eq!(command("read_admitted_remote_run_identity", lookup), id);
         assert!(core(&store, "abandon_prepared_remote_submission", json!({"identity":id})).is_err());
         assert!(core(&store, "accept_remote_submission_receipt", json!({"receipt":prepared["result"]})).is_err());
         assert_eq!(owner(&store, conv), remote);
@@ -8013,6 +8008,8 @@ fn real_subagent_execution_target_routing_tiers_quota_and_config_e2e() {
         80,
     );
     assert!(!stripped.contains("**") && !stripped.contains("https://") && stripped.contains("macOS"));
+    // Lists of chats cannot draw a formula. A price is not one.
+    assert_eq!(nola_types::strip_markdown_preview("公式$E = mc^2$与 \\(\\alpha \\le \\frac{1}{2}\\)\n\n$$\n\\sum x_i\n$$\n共 $5 或 $6。", 80), "公式E = mc²与 α ≤ 1/2 ∑ xᵢ 共 $5 或 $6。");
 }
 
 #[test]
@@ -8054,7 +8051,7 @@ fn real_core_contract_lockstep_populated_payloads_and_security_guards_e2e() {
         url: None,
         headers: BTreeMap::new(),
         oauth_client_id: None,
-        oauth_scopes: Vec::new(),
+        oauth_scopes: Vec::new(), timeout_ms: None,
     });
     mcp_rec
         .extras
@@ -9625,6 +9622,7 @@ fn real_intelligent_ui_adversarial_edge_cases_and_security_e2e() {
             action: Some(UiActionRef {
                 instance_id: "go_btn".into(),
                 action_id: "go".into(),
+                local: false,
             }),
         },
     )
@@ -10104,6 +10102,7 @@ fn real_intelligent_ui_france_trip_session_regression_e2e() {
             action: Some(UiActionRef {
                 instance_id: "f_submit".into(),
                 action_id: "sendMessage".into(),
+                local: false,
             }),
         },
     )
@@ -10262,6 +10261,7 @@ fn real_intelligent_ui_france_trip_session_regression_e2e() {
             action: Some(UiActionRef {
                 instance_id: "t2_payload_btn".into(),
                 action_id: "sendMessage".into(),
+                local: false,
             }),
         },
     )
@@ -11903,7 +11903,7 @@ fn real_mobile_bot_conversation_lifecycle_e2e() {
     let skill = catalog["skills"].as_array().unwrap().iter().find(|s| s["available"] == true).unwrap();
     assert_eq!(skill.as_object().unwrap().len(), 3);
     let mut registry = suite.tool_registry();
-    let manager = std::sync::Arc::new(nola_mcp::McpManager::new(None));
+    let manager = std::sync::Arc::new(nola_mcp::McpManager::new(None, None));
     let handlers = manager.discover_tools(&server.config).unwrap();
     let mcp_name = handlers.iter().find(|h| h.mcp_identity().is_some_and(|(_,_,n)| n == "memory_search"))
         .expect("real MCP memory_search").spec().schema.name;
@@ -12672,10 +12672,10 @@ fn real_plugin_bundle_lifecycle() {
     assert!(vault.get_secret(&key).unwrap().is_none());
     assert!(servers().is_empty());
     assert_eq!(connection_ids(), original);
-    assert!(store
-        .get_module_record::<serde_json::Value>("data_source", "plugin:guide:docs")
-        .unwrap()
-        .is_none());
+    // The ID stays retired, without anything that the source held.
+    let retired = store.get_module_record::<serde_json::Value>("data_source", "plugin:guide:docs").unwrap().unwrap();
+    assert!(retired["deleted_at_ms"].is_i64() && retired["location"].is_null() && retired["name"].is_null(), "{retired}");
+    assert!(store.source_documents("plugin:guide:docs").unwrap().is_none_or(|left| left.is_empty()));
     dispatch_command(&store,&suite,"plugin_configuration_save",&json!({"plugin_id":"guide","revision":read()["revision"],"values":{"token":"updated-grant"}})).unwrap();
     let key = cfg()["connection_extras"]["plugin:guide:ai"]["credential_ref"]
         .as_str()
@@ -12992,6 +12992,16 @@ fn real_device_goal_model_and_mac_control_e2e() {
         }).unwrap();
     }
     let command = |name, body:Value| nola_app::daemon::dispatch_command(&store, &suite, name, &body);
+    let device_model = |output:u64| {
+        let id = format!("device-{output}");
+        command("model",json!({"command":{"type":"upsert_profile","expected_revision":0,"input":{
+            "id":id,"provider":"openai-compatible","runtime":"remote","display_name":id,"model_name":"device","enabled":true,"revision":0,
+            "parameters_json":json!({"maxContextLength":16384,"maxOutputTokens":output}).to_string(),
+            "source_json":json!({"endpointID":id,"baseURL":endpoint,"endpointEnabled":true,"modelEnabled":true,
+                "wireProtocol":"chat_completions","capabilities":["chat"]}).to_string()
+        }}})).ok(); // The second turn finds it saved.
+        json!({"profile_id":id,"api_key":key})
+    };
     let progress = |id:&str| command("load_session_projection",
         json!({"view":"progress","conversation_id":id})).unwrap()["goal_projection"].clone();
     let start = |op:&str| json!({
@@ -13008,8 +13018,7 @@ fn real_device_goal_model_and_mac_control_e2e() {
             "conversation_id":owner, "run_id":name, "prompt":instruction["objective"],
             "assistant_message_id":format!("{name}:reply"), "goal_instruction":instruction,
             "mobile_safe_builtins":true, "max_steps":1, "stream":true, "permission_profile":"cautious",
-            "route":{"model":"device","endpoint":endpoint,"protocol":"chat_completions",
-                "api_key":key,"context_window":16384,"max_output_tokens":96}
+            "route":device_model(96)
         })).unwrap();
     let finish = |pump:&CoreAgentTurnPump| {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -13150,8 +13159,7 @@ fn real_device_goal_model_and_mac_control_e2e() {
         "conversation_id":standalone, "run_id":"guided-pump", "prompt":prompt,
         "assistant_message_id":"guided-pump:reply", "mobile_safe_builtins":true, "max_steps":3,
         "stream":true, "permission_profile":"cautious",
-        "route":{"model":"device","endpoint":endpoint,"protocol":"chat_completions",
-            "api_key":key,"context_window":16384,"max_output_tokens":128}
+        "route":device_model(128)
     })).unwrap();
     let deadline = Instant::now()+Duration::from_secs(40);
     loop {
@@ -14149,7 +14157,7 @@ print(json.dumps({"ok": True, "output": {"op": op, "title": args.get("title", ""
             headers: std::collections::BTreeMap::new(),
             enabled: true,
             oauth_client_id: None,
-            oauth_scopes: Vec::new(),
+            oauth_scopes: Vec::new(), timeout_ms: None,
         };
         // Also insert a self-referencing `nola mcp-serve` server to prove recursion guard skips it.
         let self_cfg = nola_types::McpServerConfig {
@@ -14163,7 +14171,7 @@ print(json.dumps({"ok": True, "output": {"op": op, "title": args.get("title", ""
             headers: std::collections::BTreeMap::new(),
             enabled: true,
             oauth_client_id: None,
-            oauth_scopes: Vec::new(),
+            oauth_scopes: Vec::new(), timeout_ms: None,
         };
         store
             .with_write_tx(|tx| {
@@ -14242,9 +14250,7 @@ print(json.dumps({"ok": True, "output": {"op": op, "title": args.get("title", ""
     #[cfg(target_os = "macos")]
     {
         for mac_tool in [
-            "search_calendar_events",
             "create_calendar_event",
-            "search_reminders",
             "create_reminder",
             "update_reminder",
             "search_notes",
@@ -14254,6 +14260,17 @@ print(json.dumps({"ok": True, "output": {"op": op, "title": args.get("title", ""
             assert!(
                 tool_names.iter().any(|n| n == mac_tool),
                 "nola mcp-serve missing macOS productivity tool `{mac_tool}`"
+            );
+        }
+        // Independent headless mcp-serve has no conversation owner, so EventKit
+        // personal data source readers must stay withheld until bound to a conversation.
+        for withheld_reader in [
+            "search_calendar_events",
+            "search_reminders",
+        ] {
+            assert!(
+                !tool_names.iter().any(|n| n == withheld_reader),
+                "unbound nola mcp-serve must withhold macOS source reader `{withheld_reader}`"
             );
         }
         let rem_call = rpc(json!({
@@ -14439,7 +14456,7 @@ fn real_round2_audit_regressions_e2e() {
         url: None,
         headers: BTreeMap::new(),
         oauth_client_id: None,
-        oauth_scopes: Vec::new(),
+        oauth_scopes: Vec::new(), timeout_ms: None,
     });
     let mut user_mcp = McpRecord::new(McpServerConfig {
         id: "user-mcp-1".into(),
@@ -14452,7 +14469,7 @@ fn real_round2_audit_regressions_e2e() {
         url: None,
         headers: BTreeMap::new(),
         oauth_client_id: None,
-        oauth_scopes: Vec::new(),
+        oauth_scopes: Vec::new(), timeout_ms: None,
     });
     store
         .with_write_tx(|tx| {

@@ -13,7 +13,6 @@
     import { locale, t } from '../lib/i18n';
 
     let { openProfileId = '', requestedEndpointName = $bindable('') }: { openProfileId?: string; requestedEndpointName?: string } = $props();
-    let catalog = $state<RemoteProfiles>();
     let profiles = $state<RemoteProfile[]>([]);
     let error = $state(false);
     let loading = $state(false);
@@ -22,16 +21,6 @@
 
     export function hasEndpoints() {
         return loaded && profiles.length > 0;
-    }
-
-    export function defaultSelectionBlocked() {
-        return !catalog || catalog.defaultSelectionBlocked();
-    }
-
-    export async function selectDefault(id: string) {
-        const target = profiles.find(model => model.id === id);
-        if (!target || !catalog) throw new Error(t($locale, 'remote.catalog_conflict'));
-        await catalog.setModelAsDefault(target);
     }
 
     async function load() {
@@ -55,7 +44,7 @@
     onCoreChange(['models'], load);
     onMount(() => { void load(); return () => loadController?.abort(); });
 
-    function applySelectionSnapshot(snapshot: RemoteProfile[]) {
+    function applySnapshot(snapshot: RemoteProfile[]) {
         loadController?.abort();
         loading = false;
         profiles = snapshot;
@@ -65,15 +54,13 @@
 </script>
 
 <section class="profile-settings" class:setup-group={!profiles.length} aria-label={t($locale, 'models.api')}>
-    <SourceAccounts
-        selectedModelId={profiles.find(p => p.selected)?.id ?? ''}
-        onChanged={() => { void load(); window.dispatchEvent(new CustomEvent('nola:models-updated')); }}
-    />
+    <SourceAccounts {profiles} onSaved={applySnapshot}
+        onChanged={() => { void load(); window.dispatchEvent(new CustomEvent('nola:models-updated')); }} />
     {#if error}
         <InlineError formattedError={t($locale, 'connections.catalogLoadFailed')} canRetry reload onretry={load} busy={loading} />
     {/if}
     {#if loading && !loaded && !error}<p class="catalog-pending" role="status">{t($locale, 'remote.loading')}</p>{/if}
-    {#if loaded}<RemoteProfiles bind:this={catalog} {profiles} {openProfileId} bind:requestedEndpointName reload={load} onSelectionSaved={applySelectionSnapshot} />{/if}
+    {#if loaded}<RemoteProfiles {profiles} {openProfileId} bind:requestedEndpointName reload={load} onSaved={applySnapshot} />{/if}
 </section>
 <ModelConnections />
 <style>

@@ -23,6 +23,14 @@ nonisolated enum MacPlanModePolicy {
     }
 }
 
+/// A model that Core keeps, with the key that only this app can read.
+nonisolated struct MacNamedModel: Equatable, Sendable {
+    let profileID: String
+    /// The version of the model that the key was read for. Core refuses another one.
+    let revision: Int64
+    let apiKey: String
+}
+
 /// What one run needs from this app. Core knows the chat itself: its permissions, folder rules, Skills and MCP servers.
 nonisolated struct MacLocalAgentRunRequest: Sendable {
     let conversationID: String
@@ -38,21 +46,17 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
     let sourceTools: MacDeviceDataSources?
     let projectURL: URL
     let attachments: [MacPreparedAttachment]
+    /// The chosen model. Core knows its address, its protocol and what this chat sets for it.
+    let model: MacNamedModel?
+    /// A model that runs on this Mac, or the model of another agent.
     let modelID: String?
-    /// Canonical profile identity, never the upstream model name.
-    let modelProfileID: String?
-    let siwcProfile: MacSiwcProfileSelection?
     let localModelEndpoint: MacMLXOpenAIService.Endpoint?
-    let endpoint: String?
-    let apiKey: String?
+    /// The settings of a model that runs on this Mac.
+    let modelParameters: ModelParameters?
+    /// How much another agent thinks.
+    let reasoningPreference: String
     let contextWindowTokens: Int?
     let modelTestMode: Bool
-    let reasoningConfiguration: MacReasoningConfiguration?
-    let reasoningPreference: String
-    let reasoningTier: String?
-    let modelParameters: ModelParameters?
-    let modelExecutionCapabilities: MacModelExecutionCapabilities?
-    let wireProtocol: MacModelWireProtocol?
     let executionBackend: String
     /// Nil leaves the decision to the setting that Core keeps.
     let memoryEnabled: Bool?
@@ -69,11 +73,9 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
         conversationID: String, submissionID: String = UUID().uuidString, queuedUserCommandID: String? = nil,
         userMessageID: String = UUID().uuidString, assistantMessageID: String? = nil,
         prompt: String, contextComponents: [MacCoreContextComponent] = [], sourceTools: MacDeviceDataSources? = nil, projectURL: URL, attachments: [MacPreparedAttachment] = [],
-        modelID: String? = nil, modelProfileID: String? = nil, siwcProfile: MacSiwcProfileSelection? = nil,
-        localModelEndpoint: MacMLXOpenAIService.Endpoint? = nil, endpoint: String? = nil, apiKey: String? = nil,
-        contextWindowTokens: Int? = nil, modelTestMode: Bool = false, reasoningConfiguration: MacReasoningConfiguration? = nil,
-        reasoningPreference: String = "automatic", reasoningTier: String? = nil, modelParameters: ModelParameters? = nil,
-        modelExecutionCapabilities: MacModelExecutionCapabilities? = nil, wireProtocol: MacModelWireProtocol? = nil,
+        model: MacNamedModel? = nil, modelID: String? = nil, localModelEndpoint: MacMLXOpenAIService.Endpoint? = nil,
+        modelParameters: ModelParameters? = nil, reasoningPreference: String = "automatic",
+        contextWindowTokens: Int? = nil, modelTestMode: Bool = false,
         executionBackend: String = "nola", memoryEnabled: Bool? = nil, permissionMode: ApplePermissionMode? = nil,
         isPlanMode: Bool = false, appEnvironment: MacAppEnvironment = .shared, applicationPort: MacApplicationPort = .shared,
         submissionTicket: MacRunSubmissionTicket? = nil, submissionAccepted: (@MainActor @Sendable () async -> Void)? = nil
@@ -83,12 +85,9 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
         self.assistantMessageID = assistantMessageID ?? "\(submissionID):assistant"
         self.prompt = prompt; self.contextComponents = contextComponents; self.sourceTools = sourceTools
         self.projectURL = projectURL; self.attachments = attachments
-        self.modelID = modelID; self.modelProfileID = modelProfileID; self.siwcProfile = siwcProfile
-        self.localModelEndpoint = localModelEndpoint; self.endpoint = endpoint; self.apiKey = apiKey
+        self.model = model; self.modelID = modelID; self.localModelEndpoint = localModelEndpoint
+        self.modelParameters = modelParameters; self.reasoningPreference = reasoningPreference
         self.contextWindowTokens = contextWindowTokens; self.modelTestMode = modelTestMode
-        self.reasoningConfiguration = reasoningConfiguration; self.reasoningPreference = reasoningPreference
-        self.reasoningTier = reasoningTier; self.modelParameters = modelParameters
-        self.modelExecutionCapabilities = modelExecutionCapabilities; self.wireProtocol = wireProtocol
         self.executionBackend = executionBackend; self.memoryEnabled = memoryEnabled
         self.permissionMode = permissionMode; self.isPlanMode = isPlanMode
         self.appEnvironment = appEnvironment; self.applicationPort = applicationPort
@@ -795,11 +794,6 @@ protocol MacLocalAgentRuntime: Actor {
 /// Starts Core for a run, passes its events on, and writes the person's decisions back to it.
 actor MacAgentHostRuntime: MacLocalAgentRuntime {
     static let shared = MacAgentHostRuntime()
-    private let credentialStore: MacAppleChatConfigurationStore
-
-    init(credentialStore: MacAppleChatConfigurationStore = .shared) {
-        self.credentialStore = credentialStore
-    }
 
     /// Everything that belongs to one process. It ends with the process.
     private nonisolated final class ActiveRun {
@@ -1125,8 +1119,10 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         let processSession = MacLocalAgentProcessSession(process: process, inputPipe: inputPipe,
             outputPipe: outputPipe, errorPipe: errorPipe)
         do {
-            // Last thing before the launch: the key and the local model may have changed since the message was sent.
-            try MacLocalAgentCredentialGate.check(request, localEndpoint: localEndpoint, store: credentialStore)
+            // Last thing before the launch: the local model may have changed since the message was sent.
+            if let localEndpoint {
+                try MacMLXOpenAIService.shared.validate(localEndpoint, applicationPort: request.applicationPort)
+            }
             try processSession.launch(ticket: ticket)
         } catch {
             throw MacLocalAgentRuntimeError.launchFailed(error.localizedDescription)
@@ -1421,7 +1417,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
 
     private func resolvedLocalEndpoint(for request: MacLocalAgentRunRequest) throws -> MacMLXOpenAIService.Endpoint? {
         guard MacExecutionBackendPolicy.requiresNolaModel(request.executionBackend),
-              request.wireProtocol != .siwcResponses else { return nil }
+              request.model == nil else { return nil }
         return try MacLocalModelEndpointSelection.resolve(modelID: request.modelID, captured: request.localModelEndpoint) {
             try MacMLXOpenAIService.shared.endpoint(for: $0)
         }
@@ -1431,44 +1427,18 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         var arguments = ["run", "--json", "--host-request-stdin", "--session", request.conversationID,
                          "--project", request.projectURL.path]
         if request.modelTestMode { arguments.append("--no-skills") }
-        guard request.wireProtocol != .siwcResponses else { return arguments }
-        if request.executionBackend == "nola", let endpoint = localEndpoint?.baseURL ?? request.endpoint, !endpoint.isEmpty {
-            arguments += ["--endpoint", endpoint]
-        }
+        guard request.model == nil else { return arguments }
         // Keys go through stdin only; argv is visible to process inspection and diagnostics.
+        if let localEndpoint { arguments += ["--endpoint", localEndpoint.baseURL] }
         if let modelID = localEndpoint?.modelID ?? request.modelID, !modelID.isEmpty {
             arguments += ["--model", modelID]
         }
         return arguments
     }
 
-    /// The reasoning choice in the form that this model takes. Core decides it.
-    private func reasoningSelection(for request: MacLocalAgentRunRequest, outputLimit: Int, supportsReasoning: Bool) throws -> Any? {
-        let requested: MacCanonicalJSONValue
-        if request.reasoningTier != nil {
-            requested = .null
-        } else {
-            let selection = request.reasoningConfiguration?.selection(request.reasoningPreference)
-            guard request.reasoningPreference == "automatic" || selection != nil else {
-                throw MacApplicationPortError.rejected("The reasoning preference has no declared transport selection.")
-            }
-            requested = try selection.map { try MacCanonicalJSONValue(foundationValue: $0) } ?? .null
-        }
-        let resolved = try request.applicationPort.resolveReasoning(
-            declaration: request.reasoningConfiguration,
-            wireProtocol: request.wireProtocol ?? .chatCompletions,
-            outputLimit: outputLimit,
-            supportsReasoning: supportsReasoning,
-            requested: requested,
-            tier: request.reasoningTier
-        )
-        return resolved == .null ? nil : try JSONSerialization.jsonObject(with: JSONEncoder().encode(resolved))
-    }
-
     private func initialRequestData(for request: MacLocalAgentRunRequest, localEndpoint: MacMLXOpenAIService.Endpoint?,
                                     tools: [MacCanonicalJSONValue]) throws -> Data {
         let usesNolaModel = MacExecutionBackendPolicy.requiresNolaModel(request.executionBackend)
-        let remoteCapabilities = usesNolaModel && localEndpoint == nil ? request.modelExecutionCapabilities : nil
         // Mac's canonical run command loads history itself. Share the same
         // captured-current-turn rule as iOS without injecting duplicate history.
         let turnInput = ConversationTurnInput(currentUserText: request.prompt, historySource: .coreManaged)
@@ -1479,7 +1449,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             "user_message_id": request.userMessageID,
             "assistant_message_id": request.assistantMessageID,
             "execution_backend": request.executionBackend,
-            "vision_input": remoteCapabilities?.imageInput ?? true,
             "attachments": try request.attachments.map { try $0.payload(local: true, environment: request.appEnvironment) },
             "locale": ComposerCommand.locale,
         ]
@@ -1495,14 +1464,22 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         if let lease = request.automationLease {
             payload["automation_execution_lease"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(lease))
         }
+        if let model = request.model, usesNolaModel {
+            payload["model_profile_id"] = model.profileID
+            payload["model_profile_revision"] = model.revision
+            if !model.apiKey.isEmpty { payload["api_key"] = model.apiKey }
+            return try Self.controlFrame(payload)
+        }
         if let contextWindowTokens = request.contextWindowTokens
             ?? request.modelParameters?.maxContextLength
             ?? localEndpoint?.contextWindowTokens {
             payload["context_window_tokens"] = contextWindowTokens
         }
-        if usesNolaModel {
-            try addModel(to: &payload, request: request, localEndpoint: localEndpoint, capabilities: remoteCapabilities)
-        } else {
+        if let localEndpoint {
+            payload["vision_input"] = true
+            addLocalModel(to: &payload, endpoint: localEndpoint, parameters: request.modelParameters)
+        } else if !usesNolaModel {
+            payload["vision_input"] = true
             if let modelID = request.modelID, !modelID.isEmpty { payload["execution_model"] = modelID }
             let effort = request.reasoningPreference.trimmingCharacters(in: .whitespacesAndNewlines)
             if !effort.isEmpty, effort != "automatic" { payload["reasoning_effort"] = effort }
@@ -1510,67 +1487,22 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         return try Self.controlFrame(payload)
     }
 
-    private func addModel(to payload: inout [String: Any], request: MacLocalAgentRunRequest,
-                          localEndpoint: MacMLXOpenAIService.Endpoint?, capabilities: MacModelExecutionCapabilities?) throws {
-        // Only the endpoint's explicit wire contract chooses the route. Legacy
-        // reasoning metadata must not silently switch a Chat endpoint to Responses.
-        payload["model_protocol"] = (request.wireProtocol ?? .chatCompletions).rawValue
-        if let profileID = request.modelProfileID, !profileID.isEmpty {
-            payload["model_profile_id"] = profileID
-            let parts = profileID.split(separator: ":", maxSplits: 2)
-            if parts.first == "conn", parts.count >= 2 { payload["connection_id"] = String(parts[1]) }
-        }
-        if let apiKey = (localEndpoint?.apiKey ?? request.apiKey)?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty {
-            payload["api_key"] = apiKey
-        }
-        if let capabilities {
-            var flags = [
-                "native_tool_calls": capabilities.toolCalls,
-                "vision_input": capabilities.imageInput,
-                "reasoning": capabilities.reasoning,
-                "sampling_parameters": capabilities.samplingParameters,
-                "sampling_requires_no_reasoning": capabilities.samplingRequiresNoReasoning,
-                // The Host decodes public reasoning output independently of
-                // whether this model supports requesting reasoning generation.
-                "stream_reasoning": true,
-            ]
-            flags["native_pdf_input"] = capabilities.nativePdfInput
-            payload["model_capabilities"] = flags
-        }
-        let outputLimit = request.modelParameters?.maxOutputTokens
-            ?? request.reasoningConfiguration?.outputLimit ?? ModelParameters().maxOutputTokens
-        if let tier = request.reasoningTier { payload["reasoning_tier"] = tier }
-        if let selection = try reasoningSelection(for: request, outputLimit: outputLimit,
-                                                  supportsReasoning: capabilities?.reasoning ?? false) {
-            payload["reasoning_selection"] = selection
-            payload["max_output_tokens"] = outputLimit
-        }
-        var options: [String: Any] = [:]
-        if localEndpoint == nil, (request.wireProtocol ?? .chatCompletions) == .chatCompletions,
-           let field = capabilities?.chatOutputTokenField, field != .auto {
-            options["chatOutputTokenField"] = field.rawValue
-        }
-        guard let parameters = request.modelParameters else {
-            if !options.isEmpty { payload["generation_options"] = options }
-            return
-        }
-        payload["max_output_tokens"] = parameters.maxOutputTokens
+    private func addLocalModel(to payload: inout [String: Any], endpoint: MacMLXOpenAIService.Endpoint, parameters: ModelParameters?) {
+        let apiKey = endpoint.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !apiKey.isEmpty { payload["api_key"] = apiKey }
+        guard let parameters else { return }
         // A local runtime keeps startup defaults for its lifetime. Always send the
         // resolved values, even when they happen to equal the UI defaults.
-        let includeSampling = localEndpoint != nil || capabilities?.samplingParameters != false
-        if includeSampling {
-            payload["temperature"] = parameters.temperature
-            payload["top_p"] = parameters.topP
-        }
+        payload["max_output_tokens"] = parameters.maxOutputTokens
+        payload["temperature"] = parameters.temperature
+        payload["top_p"] = parameters.topP
+        var options: [String: Any] = [:]
+        if let topK = parameters.topK { payload["top_k"] = topK; options["top_k"] = topK }
         if parameters.presencePenalty != 0 { options["presence_penalty"] = parameters.presencePenalty }
         if parameters.frequencyPenalty != 0 { options["frequency_penalty"] = parameters.frequencyPenalty }
         if let seed = parameters.seed { options["seed"] = seed }
         let stop = parameters.stopSequences.components(separatedBy: .newlines).filter { !$0.isEmpty }
         if !stop.isEmpty { options["stop"] = stop }
-        if let topK = parameters.topK, includeSampling {
-            payload["top_k"] = topK
-            options["top_k"] = topK
-        }
         if let penalty = parameters.repetitionPenalty { options["repetition_penalty"] = penalty }
         payload["generation_options"] = options
     }

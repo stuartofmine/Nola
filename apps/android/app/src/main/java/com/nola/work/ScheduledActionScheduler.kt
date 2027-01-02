@@ -95,15 +95,6 @@ class ScheduledActionScheduler @Inject constructor(
         }
     }
 
-    fun reconcileCompleted(actionId: String, occurrence: String) {
-        val request = OneTimeWorkRequestBuilder<ScheduledActionWorker>()
-            .setInputData(workDataOf(ScheduledActionWorker.KEY_ACTION_ID to actionId,
-                ScheduledActionWorker.KEY_OCCURRENCE_ID to occurrence,
-                ScheduledActionWorker.KEY_RECONCILE_ONLY to true))
-            .build()
-        workManager.enqueueUniqueWork("scheduled_receipt_$occurrence", ExistingWorkPolicy.KEEP, request)
-    }
-
     suspend fun cancel(actionId: String) {
         workManager.cancelAllWorkByTag(actionTag(actionId)).await()
     }

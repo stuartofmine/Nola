@@ -38,23 +38,9 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
 
     var symbolName: String {
         switch self {
-        case .reading: return "doc.text"
-        case .searching: return "magnifyingglass"
-        case .editing: return "pencil.line"
-        case .git: return "arrow.triangle.merge"
-        case .building: return "hammer"
-        case .testing: return "checkmark.seal"
-        case .inspectingDevice: return "iphone"
-        case .running: return "terminal"
-        case .desktop: return "macwindow"
-        case .webSearch: return "globe"
-        case .skill: return "wand.and.stars"
-        case .memory: return "brain.head.profile"
-        case .savingMemory: return "bookmark"
-        case .delegating: return "arrow.triangle.branch"
-        case .compacting: return "arrow.down.right.and.arrow.up.left"
-        case .analyzing: return "sparkles"
-        case .working: return "wrench.and.screwdriver"
+        case .running: CorePresentationPolicy.stageSymbol("command")
+        case .webSearch: CorePresentationPolicy.stageSymbol("web")
+        default: CorePresentationPolicy.stageSymbol(rawValue)
         }
     }
 

@@ -18,6 +18,7 @@
     import Slider from '../catalog/basic/Slider.svelte';
     import DateTimeInput from '../catalog/basic/DateTimeInput.svelte';
     import Icon from '../catalog/basic/Icon.svelte';
+    import Image from '../catalog/basic/Image.svelte';
     import Table from '../catalog/basic/Table.svelte';
     import Chart from '../catalog/basic/Chart.svelte';
     import Metric from '../catalog/basic/Metric.svelte';
@@ -33,7 +34,7 @@
     const presentationOnly = inheritedPresentationOnly();
     const node = $derived(context.snapshot().nodes[id]);
     const components = { Text, Row, Column, List, Card, Tabs, Modal, Divider, Button,
-        TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Icon,
+        TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Icon, Image,
         Table, Chart, Metric, Badge, Progress, Accordion, Callout };
     const Component = $derived(node ? components[node.component as keyof typeof components] : undefined);
     const slots = $derived.by(() => {
@@ -75,7 +76,6 @@
 {:else if node && Component}
     <Component {...node.props} {slots} {bindings} {actions} {validation}
         disabled={presentationOnly() || context.disabled() || node.props.disabled === true
-            || Object.keys(node.actions).length > 0 && context.actionsDisabled?.() === true
             || ['TextField', 'CheckBox', 'ChoicePicker', 'Slider', 'DateTimeInput'].includes(node.component) && !node.bindings.value} a2ui={{ id: domId }} />
 {:else if node}
     <p role="status">{unsupportedComponentMessage(node.component)}</p>

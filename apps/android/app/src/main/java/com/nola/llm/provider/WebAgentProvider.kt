@@ -18,15 +18,11 @@ import com.nola.data.remote.mobile_crypto.MobileCrypto
 import com.nola.data.remote.sse.SseEvent
 import com.nola.data.repository.*
 import com.nola.domain.model.*
-import com.nola.llm.LlmClient
-import com.nola.util.redactHostToolText
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.*
 import kotlinx.serialization.json.*
 import java.util.*
 import javax.inject.*
-import kotlin.time.Duration
 
 private val CONVERSATION_ID_REGEX = Regex("[a-zA-Z0-9_-]+")
 private val PERMISSION_CONFIG_KEYS = setOf("conversation_id", "configuration_revision", "permission_profile", "settings", "owner", "state", "active_run_id", "active_policy")
@@ -36,19 +32,10 @@ private val EXPERT_READ_OPS = setOf("directory", "role_templates", "read", "for_
 private val EXPERT_WRITE_OPS = setOf("rejoin", "configure_agent")
 private val EXPERT_HISTORY_OPS = setOf("child_conversations", "child_history", "for_conversation")
 
-fun interface WebAgentDeviceToolResolver {
-    fun resolve(
-        allowedCapabilities: Set<String>,
-        identity: AgentCoreRuntimeIdentity,
-        resultEgressAuthorized: Boolean,
-        permissionMode: AndroidAgentPermissionMode,
-    ): List<JsonElement>
-}
-
 @Singleton
 class WebAgentProvider @Inject constructor(
     internal val webHostApi: WebHostApiService,
-) : LlmClient {
+) {
     private val uiJson = NolaJson.WireWithNulls
 
     data class Config(
@@ -65,19 +52,6 @@ class WebAgentProvider @Inject constructor(
     )
 
     var config: Config? = null
-    private var summaryHost: AuxiliaryHost? = null
-
-    suspend fun freezeSummaryModel(): WebAgentProvider {
-        val captured = checkNotNull(config).copy()
-        val host = AuxiliaryHost(webHostApi, captured.hostBaseUrl, captured.token, captured.expectedHostId, captured.pinnedCertificateSha256)
-        host.prepare()
-        return WebAgentProvider(webHostApi).apply { config = captured; summaryHost = host }
-    }
-
-    internal fun frozenSummaryClient(): Pair<LlmClient, String> {
-        val captured = checkNotNull(config).copy()
-        return WebAgentProvider(webHostApi).apply { config = captured } to captured.toString()
-    }
 
     suspend fun goalControl(request: JsonObject, configuration: Config): JsonObject {
         require(request["expected_host_id"]?.jsonPrimitive?.content == configuration.expectedHostId)
@@ -230,7 +204,8 @@ class WebAgentProvider @Inject constructor(
             val receipt = checkNotNull(result.receipt)
             require(receipt.snapshot.identity == input.interaction.identity &&
                 receipt.snapshot.revision > input.interaction.expected_surface_revision &&
-                receipt.snapshot.revision - input.interaction.expected_surface_revision == 1L &&
+                // A local click counts from the state as it is now.
+                (input.interaction.action?.local == true || receipt.snapshot.revision - input.interaction.expected_surface_revision == 1L) &&
                 (receipt.queued_submission_id == null || receipt.queued_submission_id == input.submission_id))
         }
         return result
@@ -328,9 +303,9 @@ class WebAgentProvider @Inject constructor(
     }
 
     fun prepareAgentRequest(
-        input: ModelInput, conversationId: String? = null, agentMode: Boolean = true,
-        responseStyle: String = "casual", customSystemPrompt: String = "", nativeAppHostId: String = "",
-        hybridDeviceToolsEnabled: Boolean = false, hybridDeviceCapabilities: Set<String> = emptySet(),
+        input: ModelInput, conversationId: String? = null,
+        answering: JsonObject = JsonObject(emptyMap()), nativeAppHostId: String = "",
+        deviceTools: List<JsonObject> = emptyList(),
         executionBackend: String? = "nola", submissionId: String,
         currentUserDisplayText: String? = null, configuration: Config? = config,
         expectedConfigurationRevision: Long? = null, expectedParentMessageId: String? = null,
@@ -338,16 +313,15 @@ class WebAgentProvider @Inject constructor(
         expertMentions: JsonObject? = null, expertSourceEpoch: String? = null,
         mainAgentDispatch: Boolean = true, uiAction: JsonObject? = null, queuedMessageId: String? = null, replacement: JsonObject? = null,
         replacementResourceIds: List<String>? = null, replacementEpoch: String? = null,
-        sourceTools: List<JsonObject> = emptyList(),
     ): JsonObject {
         val cfg = checkNotNull(configuration)
         require(selectedExperts.isNullOrEmpty() || !expertSourceEpoch.isNullOrBlank()) { "Expert directory source is unavailable" }
         require(cfg.expectedHostId.isNotBlank() && cfg.clientId.isNotBlank())
-        val deviceBridge = if (hybridDeviceToolsEnabled) deviceBridgeAdvertisement(cfg, conversationId, hybridDeviceCapabilities, input.tools, sourceTools) else null
+        val deviceBridge = deviceBridgeAdvertisement(cfg, conversationId, deviceTools)
         val body = buildWebHostAgentRequestBody(
             messages = input.copy(attachments = emptyList()).providerMessages(), conversationId = conversationId, allowLocalDevTools = cfg.allowLocalDevTools,
-            maxIterations = cfg.maxIterations, timezone = cfg.timezone, language = cfg.language, agentMode = agentMode,
-            responseStyle = responseStyle, customSystemPrompt = customSystemPrompt,
+            maxIterations = cfg.maxIterations, timezone = cfg.timezone, language = cfg.language,
+            answering = answering,
             nativeAppHostId = nativeAppHostId.ifBlank { cfg.nativeAppHostId }, expectedHostId = cfg.expectedHostId, clientId = cfg.clientId,
             deviceBridge = deviceBridge, executionBackend = executionBackend,
             submissionId = submissionId, queuedUserCommandId = queuedUserCommandId, queuedMessageId = queuedMessageId,
@@ -393,65 +367,14 @@ class WebAgentProvider @Inject constructor(
         }
     }
 
-    internal var deviceToolResolver = WebAgentDeviceToolResolver { allowedCapabilities, identity, authorized, permissionMode ->
-        AgentCoreToolCatalog.hybridAdvertisementTools(allowedCapabilities, identity, authorized, permissionMode)
-    }
-
-    fun contextToolSchemas(
-        conversationId: String?, hybridDeviceToolsEnabled: Boolean, hybridDeviceCapabilities: Set<String>,
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto, configuration: Config? = config,
-    ): List<JsonElement> {
-        val cfg = configuration?.takeIf { hybridDeviceToolsEnabled && it.expectedHostId.isNotBlank() && it.clientId.isNotBlank() } ?: return emptyList()
-        if (conversationId.isNullOrBlank()) return emptyList()
-        return deviceToolResolver.resolve(hybridDeviceCapabilities, AgentCoreRuntimeIdentity(cfg.expectedHostId, cfg.clientId, conversationId), true, permissionMode)
-    }
-
-    internal fun deviceBridgeAdvertisement(
-        config: Config, sessionId: String?, allowedCapabilities: Set<String>, preparedTools: List<JsonElement>,
-        sourceTools: List<JsonObject> = emptyList(),
-    ): JsonObject? {
-        if (config.expectedHostId.isBlank() || config.clientId.isBlank() || sessionId.isNullOrBlank()) return null
-        val useSources = AndroidConversationDataTools.CAPABILITY in allowedCapabilities
-        val tools = buildList {
-            // Keep Core's flat descriptors intact, including source groups and future fields.
-            if (useSources) for (schema in sourceTools) {
-                require(schema["capability"] == JsonPrimitive(AndroidConversationDataTools.CAPABILITY) &&
-                    schema["platform"] == JsonPrimitive("android") && schema["read_only"] == JsonPrimitive(true) &&
-                    schema.getValue("name").jsonPrimitive.content in AndroidConversationDataTools.names)
-                add(JsonObject(schema + ("allow_result_egress" to JsonPrimitive(true))))
-            }
-            for (schema in preparedTools) {
-                val root = schema as? JsonObject ?: continue
-                val metadata = root["x_nola"] as? JsonObject ?: continue
-                if (metadata["target"] != JsonPrimitive("device")) continue
-                val capability = metadata["capability"]?.jsonPrimitive?.content ?: continue
-                if (capability !in allowedCapabilities || capability == AndroidConversationDataTools.CAPABILITY) continue
-                val name = root["function"]?.jsonObject?.get("name")?.jsonPrimitive?.content ?: continue
-                // Once source sharing is enabled, disabling the calendar source must not
-                // bring back the old calendar read. Calendar writes remain independent.
-                if (name in AndroidConversationDataTools.names &&
-                    (useSources || name != AndroidConversationDataTools.LEGACY_CALENDAR || capability != "calendar")) continue
-                add(buildJsonObject { put("schema", root); put("capability", capability); put("allow_result_egress", true) })
-            }
-        }
-        if (tools.isEmpty()) return null
+    private fun deviceBridgeAdvertisement(config: Config, sessionId: String?, tools: List<JsonObject>): JsonObject? {
+        if (tools.isEmpty() || sessionId.isNullOrBlank()) return null
         return buildJsonObject {
             put("protocol_version", 1); put("host_id", config.expectedHostId); put("client_id", config.clientId)
-            put("session_id", sessionId); put("allow_result_egress", true); put("tools", JsonArray(tools))
+            put("session_id", sessionId); put("allow_result_egress", true)
+            // Keep Core's flat descriptors intact, including source groups and future fields.
+            put("tools", JsonArray(tools.map { JsonObject(it + ("allow_result_egress" to JsonPrimitive(true))) }))
         }
-    }
-
-    override suspend fun generateSummary(input: ModelInput, timeout: Duration?): ModelOutput {
-        val collectSummary: suspend () -> ModelOutput = {
-            summaryHost?.let { host ->
-                val messages = input.canonicalMessages
-                require(messages.isNotEmpty())
-                val result = host.invoke(UUID.randomUUID().toString(), "context_summary",
-                    buildJsonObject { put("messages", JsonArray(messages)) }, timeout?.inWholeMilliseconds ?: 60_000)
-                ModelOutput(result.getValue("content").jsonPrimitive.content)
-            } ?: ModelOutput(buildString { generateSummaryStream(input).collect(::append) }.trim())
-        }
-        return if (timeout != null) withTimeout(timeout) { collectSummary() } else collectSummary()
     }
 
     suspend fun v2ChatHistory(
@@ -541,28 +464,6 @@ class WebAgentProvider @Inject constructor(
     suspend fun v2SubmitUiInteraction(conversationId: String, interaction: JsonObject, configuration: Config? = config): JsonObject =
         withConfig(configuration) { webHostApi.v2SubmitUiInteraction(it.hostBaseUrl, it.token, conversationId, interaction, it.pinnedCertificateSha256) }
 
-    override fun generateSummaryStream(input: ModelInput): Flow<String> = flow {
-        val cfg = checkNotNull(config) { "Web Agent Host is not configured" }.copy()
-        val prompt = input.messages.lastOrNull()?.get("content")?.toString().orEmpty()
-        val conversationId = webHostApi.v2CreateConversation(cfg.hostBaseUrl, cfg.token, "Summary", cfg.pinnedCertificateSha256)
-        try {
-            var emittedAny = false
-            webHostApi.v2StreamMessage(cfg.hostBaseUrl, cfg.token, conversationId, prompt, cfg.pinnedCertificateSha256,
-                attachments = input.attachments.coreAttachments()).collect { event ->
-                when (event) {
-                    is SseEvent.V2TextDelta -> if (event.delta.isNotEmpty()) { emittedAny = true; emit(event.delta) }
-                    is SseEvent.V2TurnCompleted -> if (!emittedAny && event.finalText.isNotEmpty()) { emittedAny = true; emit(event.finalText) }
-                    is SseEvent.Error -> error(redactHostToolText(event.message))
-                    else -> Unit
-                }
-            }
-        } finally {
-            runCatching { webHostApi.v2DeleteConversation(cfg.hostBaseUrl, cfg.token, conversationId, cfg.pinnedCertificateSha256) }
-        }
-    }
-
-    override suspend fun chat(message: String, systemPrompt: String?, enableThinking: Boolean, timeout: Duration?): String =
-        generateSummary(ModelInput(listOf(mapOf("role" to "user", "content" to message)), systemPrompt = systemPrompt, userPrefs = mapOf("enable_thinking" to enableThinking.toString())), timeout).text
 }
 
 internal class HostConversationPins(

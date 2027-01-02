@@ -23,6 +23,4 @@ nonisolated enum MacExecutionBackendPolicy {
         let trimmed = selectedModelID.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
-
-    static let externalContextPreparationTokens = 32_768
 }

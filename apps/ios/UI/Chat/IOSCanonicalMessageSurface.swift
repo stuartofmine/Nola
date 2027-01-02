@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
+import UIKit
 
 /// A canonical Part anchor shared by ordinary and expert messages. The owning
 /// manager resolves the real source Host; this view never borrows a parent owner.
 struct IOSCanonicalMessageSurface: View {
     @EnvironmentObject private var container: ServiceContainer
+    @Environment(\.iosChatImageRemoteHostContext) private var hostContext
+    @Environment(\.iosHostScreenshotPinnedSHA256) private var boundPinnedSHA256
     let conversationID: UUID?
     let messageID: String
     let part: IOSConversationProjectionV1.Part
@@ -57,6 +60,16 @@ struct IOSCanonicalMessageSurface: View {
     }
 
 
+    /// The same way to a picture as in the text of a reply, and the same full-screen view.
+    private var pictures: AppleUIPictures {
+        let host = hostContext, pin = host?.pinnedCertificateSHA256 ?? boundPinnedSHA256, conversation = host?.conversationID ?? conversationID?.uuidString
+        return AppleUIPictures(load: { address in
+            let image = try await ChatImageResource(uri: address, conversationID: conversation, artifactID: nil, baseURL: host?.baseURL, pin: pin, explicitToken: host?.token).load()
+            guard let picture = image.cgImage else { throw URLError(.cannotDecodeContentData) }
+            return picture
+        }, viewer: { picture, title in AnyView(ChatImageLightboxSheet(image: UIImage(cgImage: picture), title: title)) })
+    }
+
     private func belongs(_ reference: AppleUISurfaceReference) -> Bool {
         reference.identity.owner.conversation_id == (readOnlyHistoryOwner ?? conversationID?.uuidString)
             && reference.identity.owner.message_id == messageID
@@ -82,5 +95,6 @@ struct IOSCanonicalMessageSurface: View {
             default: EmptyView()
             }
         }
+        .environment(\.appleUIPictures, pictures)
     }
 }

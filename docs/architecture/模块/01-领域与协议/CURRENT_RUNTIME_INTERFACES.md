@@ -93,6 +93,9 @@ Web 和 Windows 使用以下可选 GET 参数。省略参数时保留原有响�
 
 - `/api/chat/conversations`、`/api/chat/conversations/{id}` 和非配对的 `/configuration` 子路径支持 `header_only=true`，跳过消息重建和用量统计。原生端通过 `load_conversation` 的同名参数读取会话头。
 - `/api/chat/conversations/{id}/messages?preview_only=true` 只返回最近一条非空消息的 ID、角色和最多 640 个字符。Core 优先读取末尾 16 条事件，无法确定完整轮次时回退到完整投影。
+- 会话列表的摘要只由 Core 生成：去掉 Markdown 标记，公式写成可读文字，只有界面的回复取界面的文字。原生端用 `conversation_preview` 读取，传 `text` 时按同样规则处理给定的文字。运行中或等待回应的会话显示 `live` 里的状态文字，不显示写了一半的回答。
+- Token 数量的写法以 `nola_types::token_count` 为准，各端规则相同：`1.2K`、`12K`、`1.3M`。窗口是 1024 的倍数时按 1024 计，所以 `131072` 写作 `128K`，用量和窗口能直接比较。
+- 工具属于哪一类（浏览器、电脑、MCP、技能、后台任务等）由 `tool_presentation_meta` 决定，工具图标按 `execution_stage` 选。客户端不从工具名猜测。
 - 同一消息路径使用 `window_only=true` 时，Core 默认返回最近 80 条已提交消息，单页 `limit` 范围为 1 到 500。响应保留用量，省略原始事件。将 `beforeOrdinal` 作为下一次请求的 `before_ordinal`，直到游标为空。
 - 刷新已加载范围可传 `from_ordinal`，返回从此位置到 `before_ordinal` 之前的消息，省略上界时读到末尾。该范围读取不使用单页条数限制。打开会话详情面板时才补读未展示的历史用于汇总。
 - `/progress` 和 `/runtime-snapshot` 的响应带有 `follow` 标记。下一次请求传回 `follow=<标记>&wait_ms=<毫秒>`，回答、运行或待确认事项有变化时 Host 立即返回，最长等待 25 秒。没有 `follow` 的旧 Host 按固定间隔读取。
@@ -123,7 +126,7 @@ Web 和 Windows 使用以下可选 GET 参数。省略参数时保留原有响�
 ## 会话里的专家
 
 - 专家由主对话委派执行。用户在输入框选择或提及专家时，请求携带 `expert_mentions`，Core 在组装这一轮的指令时加入专家说明，客户端不准备专家正文，也不单独发起专家运行。
-- `agent_room.role_templates` 返回内置角色目录，`agent_room.readable_templates` 返回自定义模板的 `{revision, templates: [{id, name}]}`，不含正文。
+- `agent_room.role_templates` 返回内置角色目录（唯一来源：`crates/nola-modules/src/expert_roles.rs`，含 14 种语言的名称和说明），`agent_room.readable_templates` 返回自定义模板的 `{revision, templates: [{id, name}]}`，不含正文。
 - 专家通过 `selectedPromptTemplateID` 引用角色。Core 自行解析内置角色，自定义模板不能使用内置角色的 UUID。
 - `expertReasoningEffort` 为可选项，缺省表示继承。
 - `agent_room.rejoin` 更新一位旧成员。它核对 Room 与专家的版本，在同一事务建立新上下文并替换当前成员，旧记录保留为只读历史。

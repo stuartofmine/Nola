@@ -1,38 +1,44 @@
 <script lang="ts">
     import { onMount, onDestroy } from 'svelte';
-    import { api as rawApi } from '../lib/api';
+    import { api as rawApi, errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
+    import type { ConfirmationHandle } from '../lib/confirmation';
+    import type { RemoteProfile } from '../lib/modelProfiles';
+    import { ModelSwitches } from '../lib/modelSwitches.svelte';
+    import { primaryChatModelId } from '../lib/remoteCatalogDraft';
+    import ActionMenu from './ActionMenu.svelte';
+    import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import ModelRow from './ModelRow.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import ModelSetupLabel from './ModelSetupLabel.svelte';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(rawApi);
     const endpoint = '/api/chatgpt-plan/';
     type Status = { state: 'pending' | 'connected' | 'plan_disabled' | 'signed_out'; account?: string | null;
-        error?: string | null; attemptId?: string; authorizationUrl?: string; remoteRevoked?: boolean;
-        models?: { id: string; name: string }[] };
+        error?: string | null; attemptId?: string; authorizationUrl?: string; remoteRevoked?: boolean };
 
-    let { selectedModelId = '', onChanged }: { selectedModelId?: string; onChanged: () => void } = $props();
+    /** Its models are in the shared list, so they have the same rows and switches as all others. */
+    let { profiles, onSaved, onChanged }: { profiles: RemoteProfile[]; onSaved: (profiles: RemoteProfile[]) => void; onChanged: () => void } = $props();
+    let confirmation: ConfirmationHandle;
     let snapshot = $state<Status | undefined>();
     let url = $state('');
-    let actionFailed = $state(false);
+    let actionFailed = $state(false), switchError = $state('');
     let revision = 0;
     let busy = $state(false);
-    let savingDefaultId = $state('');
     let planOpen = $state(false);
-    let modelsExpanded = $state(false);
     let unavailable = $state(false);
     let revokeUnconfirmed = $state(false);
-    let confirmLogout = $state(false);
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const connected = $derived(snapshot?.state === 'connected');
+    const models = $derived(profiles.filter(model => model.provider === 'chatgpt-plan'));
+    const defaultModel = $derived(primaryChatModelId(profiles));
+    const switches = new ModelSwitches({ api, locale: () => $locale, saved: rows => onSaved(rows),
+        problem: (_, cause) => { switchError = cause ? errorMessage(cause) : ''; } });
 
     const desktopBridge = typeof window !== 'undefined'
         ? (window as Window & { NolaDesktop?: { platform?: string; focusWindow?: () => Promise<void> } }).NolaDesktop
         : undefined;
-
-    const activePlanModel = $derived(
-        (snapshot?.models ?? []).find(m => m.id === selectedModelId)
-    );
 
     function safeAuthorizationURL(raw?: string) {
         try {
@@ -46,8 +52,8 @@
         const changed = snapshot?.state === 'pending' && next.state === 'connected';
         if (next.state !== 'pending' || !next.attemptId || next.attemptId !== snapshot?.attemptId) url = '';
         snapshot = next;
-        if (next.state === 'connected' || next.state === 'pending') planOpen = true;
         if (changed) {
+            planOpen = true;
             void desktopBridge?.focusWindow?.();
             onChanged();
         }
@@ -76,26 +82,6 @@
             if (snapshot?.state === 'pending') timer = setTimeout(read, 2500);
         }
     }
-    async function setAsDefaultChatModel(profileId: string) {
-        if (!profileId || busy || savingDefaultId) return;
-        const slash = profileId.indexOf('/');
-        const connId = slash > 0 ? profileId.slice(0, slash) : profileId;
-        const modelSlug = slash > 0 ? profileId.slice(slash + 1) : profileId;
-        savingDefaultId = profileId;
-        actionFailed = false;
-        try {
-            await api('/api/models/config', {
-                method: 'POST',
-                body: JSON.stringify({ connection_id: connId, model: modelSlug }),
-            });
-            if (!alive) return;
-            onChanged();
-        } catch {
-            if (alive) actionFailed = true;
-        } finally {
-            if (alive) savingDefaultId = '';
-        }
-    }
     async function action(name: 'start' | 'cancel' | 'disconnect' | 'refresh-models') {
         if (busy) return;
         clearTimeout(timer);
@@ -117,7 +103,6 @@
                 url = safeAuthorizationURL(next.authorizationUrl);
                 if (next.state === 'pending') timer = setTimeout(read, 1000);
             } else {
-                confirmLogout = false;
                 revokeUnconfirmed = name === 'disconnect' && next.remoteRevoked === false;
                 if (name !== 'cancel') onChanged();
             }
@@ -130,8 +115,11 @@
         }
     }
 
+    async function disconnect() {
+        if (await confirmation.ask({ title: t($locale, 'sourceAccounts.planDisconnect'), description: t($locale, 'sourceAccounts.planDisconnectBody'), confirmLabel: t($locale, 'sourceAccounts.planConfirmDisconnect'), destructive: true })) void action('disconnect');
+    }
     function handleOAuthMessage(ev: MessageEvent) {
-        if (ev.data && typeof ev.data === 'object' && (ev.data as { type?: string }).type === 'nola:chatgpt-oauth-complete') {
+        if (ev.data && typeof ev.data === 'object' && (ev.data as { type?: string }).type === 'nola:signin-complete') {
             void read();
         }
     }
@@ -153,188 +141,64 @@
     });
 </script>
 
-<details class="chatgpt-plan disclosure account-entry" bind:open={planOpen}>
-    <summary class="provider-row" aria-live="polite">
-        <ModelSetupLabel icon="person" title="ChatGPT" detail={t($locale,
-            snapshot?.state === 'connected' ? 'sourceAccounts.planConnected'
-            : snapshot?.state === 'pending' ? 'sourceAccounts.planPending'
-            : snapshot?.state === 'plan_disabled' ? 'sourceAccounts.planDisabled'
-            : 'sourceAccounts.planIntro')} />
-        {#if snapshot?.state === 'connected'}
-            <span class="status-pill">{t($locale, 'sourceAccounts.signedInBadge')}</span>
-        {/if}
-    </summary>
-    <div class="account-actions" aria-busy={busy}>
-        {#if unavailable}
-            <p role="status">{t($locale, 'sourceAccounts.planUnavailable')}</p>
-            <button type="button" onclick={() => void read()} disabled={busy}>{t($locale, 'models.reload')}</button>
-        {:else if snapshot}
-            {#if snapshot.state === 'pending'}
-                {#if url}<a class="button account-sign-in" href={url} target="_blank">{#snippet icon()}<PrototypeIcon name="person" size={16} />{/snippet}{@render icon()}{t($locale, 'sourceAccounts.planContinue')}</a>{/if}
-                <button type="button" disabled={busy || !snapshot.attemptId} onclick={() => action('cancel')}>{t($locale, 'shell.cancel')}</button>
-            {:else if snapshot.state === 'connected'}
-                <div class="connected-header">
-                    <div class="account-identity">
-                        <strong>{snapshot.account || 'ChatGPT'}</strong>
-                        {#if activePlanModel}
-                            <span class="default-pill">✓ {t($locale, 'remote.default_active')} · {activePlanModel.name}</span>
-                        {/if}
-                    </div>
-                    <div class="header-buttons">
-                        {#if !activePlanModel && snapshot.models?.length}
-                            <button
-                                type="button"
-                                class="primary set-default-cta"
-                                data-testid="chatgpt-set-default-primary"
-                                disabled={busy || !!savingDefaultId}
-                                onclick={() => void setAsDefaultChatModel(snapshot!.models![0].id)}>
-                                {t($locale, 'sourceAccounts.setDefaultChatModel')}
-                            </button>
-                        {/if}
-                        <button type="button" disabled={busy} onclick={() => action('refresh-models')}>{t($locale, 'remote.discover')}</button>
-                        <button type="button" class="button account-sign-in" disabled={busy} onclick={() => action('start')}>
-                            <PrototypeIcon name="person" size={16} />
-                            {t($locale, 'sourceAccounts.planReconnect')}
-                        </button>
-                        {#if confirmLogout}
-                            <button type="button" class="danger" disabled={busy} onclick={() => action('disconnect')}>{t($locale, 'sourceAccounts.planConfirmDisconnect')}</button>
-                            <button type="button" disabled={busy} onclick={() => { confirmLogout = false; }}>{t($locale, 'shell.cancel')}</button>
-                        {:else}
-                            <button type="button" disabled={busy} onclick={() => { confirmLogout = true; }}>{t($locale, 'sourceAccounts.planDisconnect')}</button>
-                        {/if}
-                    </div>
-                </div>
+<ConfirmationDialog bind:this={confirmation} />
+{#snippet label(detail: string)}<ModelSetupLabel icon="person" title="ChatGPT" {detail} />{/snippet}
+{#snippet signIn()}
+    <button type="button" class="account-sign-in" disabled={busy} onclick={() => action('start')}>{t($locale, 'sourceAccounts.planContinue')}</button>
+{/snippet}
+<svelte:element this={connected ? 'details' : 'section'} class="chatgpt-plan account-entry" aria-busy={busy}
+    {...connected ? { open: planOpen, ontoggle: (event: Event & { currentTarget: HTMLDetailsElement }) => { planOpen = event.currentTarget.open; } } : {}}>
+    {#if connected}
+        <summary class="provider-row">
+            {@render label([snapshot?.account, t($locale, 'modelChoice.enabledCount', { enabled: models.filter(switches.isOn).length, total: models.length })].filter(Boolean).join(' · '))}
+            <PrototypeIcon name="chevron" size={16} />
+        </summary>
+        <div class="plan-models">
+            <div class="plan-toolbar">
+                <h3>{t($locale, 'remote.models')}</h3>
+                <button type="button" disabled={busy} onclick={() => action('refresh-models')}>{t($locale, 'remote.refresh_models')}</button>
+                <ActionMenu label={`${t($locale, 'remote.more_actions')}: ChatGPT`}>
+                    <button type="button" disabled={busy} onclick={() => action('start')}>{t($locale, 'sourceAccounts.planReconnect')}</button>
+                    <button type="button" class="danger" disabled={busy} onclick={disconnect}>{t($locale, 'sourceAccounts.planDisconnect')}</button>
+                </ActionMenu>
+            </div>
+            {#each models as model (model.id)}
+                <ModelRow {model} {busy} on={switches.isOn(model)} isDefault={defaultModel === model.id}
+                    onToggle={on => switches.press(model.endpoint.id, [model], on)} onDefault={() => switches.press(model.endpoint.id, [model], true, model.modelName)} />
+            {:else}<p class="muted" role="status">{t($locale, 'modelTest.notConfigured')}</p>{/each}
+        </div>
+    {:else}
+        <div class="provider-row" aria-live="polite">
+            {@render label(t($locale, unavailable ? 'sourceAccounts.planUnavailable' : snapshot?.state === 'pending' ? 'sourceAccounts.planPending' : snapshot?.state === 'plan_disabled' ? 'sourceAccounts.planDisabled' : 'sourceAccounts.planIntro'))}
+            <div class="plan-actions">
+                {#if unavailable}<button type="button" onclick={() => void read()} disabled={busy}>{t($locale, 'models.reload')}</button>
+                {:else if snapshot?.state === 'pending'}
+                    {#if url}<a class="button account-sign-in" href={url} target="_blank">{t($locale, 'sourceAccounts.planContinue')}</a>{/if}
+                    <button type="button" disabled={busy || !snapshot.attemptId} onclick={() => action('cancel')}>{t($locale, 'shell.cancel')}</button>
+                {:else if snapshot}
+                    {@render signIn()}
+                    {#if snapshot.state === 'plan_disabled'}<button type="button" disabled={busy} onclick={disconnect}>{t($locale, 'sourceAccounts.planDisconnect')}</button>{/if}
+                {/if}
+            </div>
+        </div>
+    {/if}
+    {#if !busy && snapshot && (actionFailed || switchError || (snapshot.error && snapshot.error !== 'authorization_cancelled'))}
+        <p class="plan-error" role="alert">{switchError || t($locale, failureKey(actionFailed ? null : snapshot.error))}</p>
+    {/if}
+    {#if revokeUnconfirmed}
+        <p class="plan-error" role="alert">{t($locale, 'sourceAccounts.planRevocationUnconfirmed')}
+            <a href="https://chatgpt.com/settings/connected-apps" target="_blank" rel="noopener noreferrer">ChatGPT</a></p>
+    {/if}
+</svelte:element>
 
-                {#if !snapshot.models?.length}
-                    <p role="status">{t($locale, 'modelTest.notConfigured')}</p>
-                {:else}
-                    <details class="models-fold" bind:open={modelsExpanded}>
-                        <summary class="models-fold-summary" data-testid="chatgpt-models-toggle">
-                            <span class="models-fold-title">
-                                {t($locale, 'sourceAccounts.availableModels')}
-                                <span class="count-badge">{snapshot.models.length}</span>
-                            </span>
-                            <span class="models-fold-right">
-                                {#if activePlanModel && !modelsExpanded}
-                                    <span class="active-model-chip">{activePlanModel.name}</span>
-                                {/if}
-                                <PrototypeIcon name="chevron" size={14} />
-                            </span>
-                        </summary>
-                        <ul class="models-list">
-                            {#each snapshot.models as model (model.id)}
-                                {@const isDefault = selectedModelId === model.id}
-                                <li class:is-default={isDefault}>
-                                    <span class="model-name">{model.name}</span>
-                                    <div class="model-row-actions">
-                                        {#if isDefault}
-                                            <span class="default-badge" data-testid="chatgpt-default-active">{t($locale, 'remote.default_active')}</span>
-                                        {:else}
-                                            <button
-                                                type="button"
-                                                class="use-default-btn"
-                                                data-testid="chatgpt-set-default"
-                                                disabled={busy || savingDefaultId === model.id}
-                                                onclick={() => void setAsDefaultChatModel(model.id)}>
-                                                {t($locale, 'sourceAccounts.setDefaultChatModel')}
-                                            </button>
-                                        {/if}
-                                        <a class="test-link" href={'/model-test?profile=' + encodeURIComponent(model.id)}>{t($locale, 'modelTest.title')}</a>
-                                    </div>
-                                </li>
-                            {/each}
-                        </ul>
-                    </details>
-                {/if}
-            {:else}
-                {#if snapshot.state === 'plan_disabled' && snapshot.account}
-                    <p><strong>{snapshot.account}</strong></p>
-                {/if}
-                <button type="button" class="button account-sign-in" disabled={busy} onclick={() => action('start')}>
-                    <PrototypeIcon name="person" size={16} />
-                    {t($locale, 'sourceAccounts.planContinue')}
-                </button>
-                {#if snapshot.state === 'plan_disabled'}
-                    {#if confirmLogout}
-                        <button type="button" disabled={busy} onclick={() => action('disconnect')}>{t($locale, 'sourceAccounts.planConfirmDisconnect')}</button>
-                        <button type="button" disabled={busy} onclick={() => { confirmLogout = false; }}>{t($locale, 'shell.cancel')}</button>
-                    {:else}
-                        <button type="button" disabled={busy} onclick={() => { confirmLogout = true; }}>{t($locale, 'sourceAccounts.planDisconnect')}</button>
-                    {/if}
-                {/if}
-            {/if}
-            {#if busy}<p role="status">{t($locale, 'rooms.loading')}</p>{/if}
-            {#if !busy && (actionFailed || (snapshot.error && snapshot.error !== 'authorization_cancelled'))}
-                <p role="alert">{t($locale, failureKey(actionFailed ? null : snapshot.error))}</p>
-            {/if}
-            {#if revokeUnconfirmed}
-                <p role="alert">{t($locale, 'sourceAccounts.planRevocationUnconfirmed')}
-                    <a href="https://chatgpt.com/settings/connected-apps" target="_blank" rel="noopener noreferrer">ChatGPT</a>
-                </p>
-            {/if}
-        {:else}
-            <p role="status">{t($locale, 'rooms.loading')}</p>
-        {/if}
-    </div>
-</details>
 <style>
-    .account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 0 16px 16px; }
-    .account-actions > :is(p, ul, .connected-header, .models-fold) { flex: 1 1 100%; margin: 0; min-width: 0; }
-    .account-actions > :is(button, a) { white-space: normal; overflow-wrap: anywhere; }
-    .status-pill {
-        flex: none; padding: 3px 10px; border-radius: 999px; font-size: var(--text-caption); font-weight: 600;
-        background: color-mix(in srgb, var(--success, #198754) 14%, transparent); color: var(--success, #198754);
-    }
-    .connected-header {
-        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-        padding-top: 4px;
-    }
-    .account-identity { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-    .default-pill {
-        display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px;
-        font-size: var(--text-caption); font-weight: 600;
-        background: color-mix(in srgb, var(--accent, var(--content)) 12%, transparent); color: var(--content);
-    }
-    .header-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .account-sign-in {
-        --control-bg: var(--surface-elevated);
-        --control-hover-bg: color-mix(in srgb, var(--surface-elevated) 93%, var(--content));
-        gap: 8px;
-        min-height: var(--control-hit-size);
-        max-width: 100%;
-        font-weight: 560;
-        text-decoration: none;
-    }
-    .models-fold {
-        border: 1px solid var(--row-divider); border-radius: 12px;
-        background: var(--surface); overflow: hidden;
-    }
-    .models-fold-summary {
-        display: flex; align-items: center; justify-content: space-between; gap: 10px;
-        width: 100%; min-height: 44px; padding: 10px 14px; cursor: pointer;
-        font-weight: 560; color: var(--content); list-style: none;
-    }
-    .models-fold-summary::-webkit-details-marker { display: none; }
-    .models-fold-summary:hover { background: var(--row-hover); }
-    .models-fold-title, .models-fold-right { display: inline-flex; align-items: center; gap: 8px; }
-    .models-fold[open] .models-fold-right :global(svg) { transform: rotate(90deg); }
-    .count-badge, .active-model-chip {
-        padding: 2px 8px; border-radius: 999px; font-size: var(--text-caption);
-        background: var(--group-bg); color: var(--content); font-weight: 550;
-    }
-    .models-list { margin: 0; padding: 0 14px 6px; border-top: 1px solid var(--row-divider); }
-    .models-list li {
-        list-style: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-        gap: 10px; padding: 10px 0;
-    }
-    .models-list li + li { border-top: 1px solid var(--row-divider); }
-    .model-name { font-weight: 520; color: var(--content); }
-    .model-row-actions { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .default-badge {
-        padding: 3px 10px; border-radius: 999px; font-size: var(--text-caption); font-weight: 600;
-        background: color-mix(in srgb, var(--success, #198754) 14%, transparent); color: var(--success, #198754);
-    }
-    .use-default-btn { min-height: 32px; padding: 0 11px; font-size: var(--text-detail); font-weight: 550; }
-    .test-link { font-size: var(--text-detail); font-weight: 520; }
-    p { overflow-wrap: anywhere; }
+    .chatgpt-plan { container-type: inline-size; }
+    summary { cursor: pointer; list-style: none; } summary::-webkit-details-marker { display: none; }
+    summary > :global(.prototype-icon) { flex: none; color: var(--muted); transition: rotate var(--motion-fast) ease; } details[open] > summary > :global(.prototype-icon) { rotate: 90deg; }
+    .plan-models { padding: 0 16px 8px; }
+    .plan-toolbar { display: flex; align-items: center; gap: 8px; padding-block: 8px; border-top: 1px solid var(--hairline); } .plan-toolbar h3 { flex: 1; margin: 0; font-size: var(--text-panel); font-weight: 600; }
+    .plan-toolbar button { min-height: max(30px, var(--control-hit-size)); padding: 3px 12px; border-radius: var(--button-radius); font-size: var(--text-button); }
+    .plan-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 60%; } .plan-actions > * { min-height: var(--control-hit-size); white-space: normal; text-decoration: none; }
+    .plan-error { margin: 0; padding: 0 16px 14px; color: var(--danger); overflow-wrap: anywhere; }
+    @container (max-width: 480px) { .provider-row:is(div) { flex-wrap: wrap; } .plan-actions { flex: 1 1 100%; max-width: 100%; justify-content: flex-start; padding-inline-start: 49px; } }
 </style>

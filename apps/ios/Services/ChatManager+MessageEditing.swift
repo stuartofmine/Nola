@@ -75,7 +75,7 @@ extension ChatManager {
     private func validateEditedResend(model: ModelInfo, owner: UUID) throws {
         let parameters = try generationParameters(for: model, conversationID: owner)
         if model.isWebBackend {
-            let provider = (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider
+            let provider = host
             guard let host = model.pairedHostConnection, provider?.journalSourceHostID == host.hostID else {
                 throw IOSApplicationRuntimeError.rejected(String(localized: "chat.web_host.missing_config_notice"))
             }

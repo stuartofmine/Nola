@@ -47,6 +47,7 @@
                 </svg>
             {/if}
             <span>{item.message}</span>
+            {#if item.action}{@const action = item.action}<button type="button" class="toast-action" onclick={() => { dismissToast(item.id); action.run(); }}>{action.label}</button>{/if}
             <button type="button" class="toast-close" aria-label={t($locale, 'shell.dismiss')} onclick={() => dismissToast(item.id)}><PrototypeIcon name="close" size={13} /></button>
         </div>
     {/each}
@@ -110,6 +111,8 @@
     }
     .toast[data-tone='error'] { --toast-tint: var(--danger); }
     .toast[data-tone='success'] { --toast-tint: var(--success); }
+    .toast-action { flex: none; min-height: 32px; padding: 4px 12px; border-radius: 999px; font-size: var(--text-button); font-weight: 600; white-space: nowrap; }
+    @media (pointer: coarse) { .toast-action { min-height: 44px; margin-block: -6px; } }
     .toast-close {
         min-width: 28px;
         min-height: 28px;

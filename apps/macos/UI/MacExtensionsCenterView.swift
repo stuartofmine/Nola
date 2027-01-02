@@ -17,10 +17,10 @@ private func macExtensionAccessTitle(_ editable: Bool) -> String {
 
 private func macMCPStateText(_ state: MacMCPCapabilitySummary.State) -> String {
     switch state {
-    case .configured: macExtensionsText("mac.extensions.mcp.configured", "Configured")
+    case .configured: macExtensionsText("mac.extensions.mcp.configured", "Not checked yet")
     case .connected: macExtensionsText("mac.extensions.mcp.connected", "Connected")
-    case .authorizationRequired: macExtensionsText("mac.extensions.mcp.authorization_required", "Authorization Required")
-    case .unavailable: String(localized: "Unavailable")
+    case .authorizationRequired: macExtensionsText("mac.extensions.mcp.authorization_required", "Sign-in needed")
+    case .unavailable: macExtensionsText("mac.extensions.mcp.unavailable", "Can’t connect")
     }
 }
 
@@ -1230,6 +1230,10 @@ private struct MacExtensionDetail: View {
                         .help(macExtensionsText("mac.extensions.action.remove", "Remove")).accessibilityLabel(macExtensionsText("mac.extensions.action.remove", "Remove"))
                 }
             }.padding(.horizontal, 22).padding(.vertical, 11)
+            if let serverID = item.mcpServerID, let summary = item.mcpSummary, item.isEnabled {
+                MacMCPConnection(serverID: serverID, summary: summary, store: store)
+                    .id(serverID).padding(.horizontal, 22).padding(.bottom, 11)
+            }
             Divider()
             contentPanel
         }
@@ -1652,6 +1656,63 @@ enum MacMCPServerEditorMode: Identifiable {
     }
 }
 
+/// What the last contact with a server showed, with the ways to change it.
+private struct MacMCPConnection: View {
+    let serverID: String
+    let summary: MacMCPCapabilitySummary
+    let store: MacApplicationPort
+    @StateObject private var contact = AppleMCPContact()
+
+    private var isBusy: Bool { contact.isBusy(summary.core) }
+    private var tint: Color {
+        switch summary.state {
+        case .connected: MacDesignColor.success
+        case .authorizationRequired, .unavailable: MacDesignColor.warning
+        case .configured: .secondary
+        }
+    }
+
+    private var explanation: String? {
+        if let failure = contact.failure { return failure }
+        if contact.isInBrowser { return macExtensionsText("mac.extensions.mcp.finish_sign_in", "Finish signing in on the page that opened.") }
+        return summary.state == .unavailable ? summary.core?.error : nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if isBusy {
+                    ProgressView().controlSize(.small)
+                    Text(String(localized: "Connecting…")).foregroundStyle(.secondary)
+                } else {
+                    Circle().fill(tint).frame(width: 7, height: 7).accessibilityHidden(true)
+                    Text(macMCPSummaryText(summary)).lineLimit(2)
+                }
+                Spacer(minLength: 12)
+                if summary.state == .authorizationRequired {
+                    Button(macExtensionsText("mac.extensions.mcp.sign_in", "Sign in")) { contact.signIn(serverID, core: store) { NSWorkspace.shared.open($0) } }
+                        .buttonStyle(.nolaProminent).accessibilityIdentifier("mac.mcp.sign_in")
+                }
+                Button(macExtensionsText("mac.extensions.mcp.check_again", "Check again")) { contact.check(serverID, summary.core, core: store) }
+                    .buttonStyle(MacActionButtonStyle()).accessibilityIdentifier("mac.mcp.check")
+                if summary.core?.signedIn == true {
+                    Button(String(localized: "Sign Out")) { contact.signOut(serverID, core: store) }
+                        .buttonStyle(MacActionButtonStyle()).accessibilityIdentifier("mac.mcp.sign_out")
+                }
+            }
+            .font(.system(size: 11.5, weight: .medium)).disabled(isBusy)
+            if let explanation {
+                Text(explanation).font(.system(size: 11)).foregroundStyle(contact.failure == nil ? Color.secondary : MacDesignColor.danger)
+                    .lineLimit(6).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12).background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10))
+        .onChange(of: summary) { _, now in contact.met(now.core) }
+        .onDisappear { contact.stop() }
+    }
+}
+
+@MainActor
 private struct MacMCPReloadNotice: View {
     let message: String?
     let busy: Bool

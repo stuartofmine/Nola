@@ -1,4 +1,5 @@
 <script module lang="ts">
+    import { contextSize } from '../lib/contextSize';
     import type { LocalHardware, ModelCandidate } from '../lib/modelAcquisition';
     type Suggestions = { hardware: LocalHardware; candidates: ModelCandidate[]; recommendationSource: string; reason?: string };
     const cached = new Map<string, { received: number; value: Suggestions }>();
@@ -283,10 +284,6 @@
             }
         }
     }
-
-    function formatContextShort(tokens: number) {
-        return tokens >= 1024 && tokens % 1024 === 0 ? `${tokens / 1024}K` : tokens.toLocaleString($locale);
-    }
 </script>
 
 <section class="acquisition" aria-label={t($locale, 'local.find')}>
@@ -342,7 +339,7 @@
 
     {#if results}
         {#if results.length}
-            <p class="context-target">{t($locale, 'local.contextTarget', {tokens: targetContextTokens.toLocaleString($locale)})}</p>
+            <p class="context-target">{t($locale, 'local.contextTarget', {tokens: contextSize(targetContextTokens)})}</p>
             <ul class="candidate-list">
                 {#each results as candidate (candidateKey(candidate))}
                     {@const key = candidateKey(candidate)}
@@ -361,7 +358,7 @@
                             <a class="repository" href={repositoryUrl(source, candidate.repository)} target="_blank" rel="noopener noreferrer">{candidate.repository}</a>
                             <p class="candidate-meta muted tabular">
                                 <span>{t($locale, 'local.runtime')} · {formatUnifiedGb(candidate.estimatedMemoryBytes, $locale)}</span>
-                                <span>{t($locale, 'local.plannedContext')} · {formatContextShort(candidate.contextTokens)}</span>
+                                <span>{t($locale, 'local.plannedContext')} · {contextSize(candidate.contextTokens)}</span>
                             </p>
                             {#if activeDl}
                                 {@const pct = downloadPercentFor(activeDl)}
@@ -377,7 +374,7 @@
                                 ].filter(Boolean)}
                                 <div class="candidate-progress" aria-live="polite">
                                     <div class="candidate-progress-meta tabular">
-                                        <span>{downloadPhaseLabel(activeDl.status)}{#if (activeDl.totalBytes ?? 0) > 0 || pct > 0} · {pct}%{/if}</span>
+                                        <span>{downloadPhaseLabel(activeDl.status)}{#if (activeDl.totalBytes ?? 0) > 0 || pct > 0}{' · '}{pct}%{/if}</span>
                                         {#if metricParts.length}
                                             <span class="muted">{metricParts.join(' · ')}</span>
                                         {/if}
@@ -440,7 +437,7 @@
             </ul>
         {:else}<p class="muted" role="status">{noMatchReason || t($locale, 'local.noMatches', { engine: engineName(engine) })}</p>{/if}
         {#if recommendationSource === 'modelfit' || recommendationSource === 'mixed'}
-            <p class="attribution"><a href="https://modelfit.io/data/" rel="noopener noreferrer" target="_blank">ModelFit</a> · <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer" target="_blank">CC BY 4.0</a>{#if recommendationSource === 'mixed'} · <a href={source === 'modelscope' ? 'https://modelscope.cn/models' : 'https://huggingface.co/models'} rel="noopener noreferrer" target="_blank">{sourceName(source)}</a>{/if}</p>
+            <p class="attribution"><a href="https://modelfit.io/data/" rel="noopener noreferrer" target="_blank">ModelFit</a> · <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer" target="_blank">CC BY 4.0</a>{#if recommendationSource === 'mixed'}{' · '}<a href={source === 'modelscope' ? 'https://modelscope.cn/models' : 'https://huggingface.co/models'} rel="noopener noreferrer" target="_blank">{sourceName(source)}</a>{/if}</p>
         {:else if recommendationSource === 'hub'}
             <p class="attribution">{t($locale, 'local.catalogFallback', { source: sourceName(source) })}</p>
         {/if}

@@ -14,12 +14,10 @@
 
     let {
         selectedPath = '',
-        compact = false,
         onopen,
         onpages,
     }: {
         selectedPath?: string;
-        compact?: boolean;
         onopen?: (path: string) => void;
         onpages?: (pages: DesktopPluginPage[], removed: Set<string>) => void;
     } = $props();
@@ -67,7 +65,7 @@
 </script>
 
 {#if pages.length > 0}
-    <nav class="plugin-pages-slot" class:compact aria-label={t($locale, 'plugin.pages')}>
+    <nav class="plugin-pages-slot" aria-label={t($locale, 'plugin.pages')}>
         {#each visiblePages as page (page.id)}
             {@const path = desktopPluginPath(page.id)}
             {@const title = localizedPluginPageTitle(page, $locale)}
@@ -82,22 +80,18 @@
                 onclick={event => handleClick(event, path)}
             >
                 <PrototypeIcon name={pluginPageIcon(page.icon)} size={16} />
-                {#if !compact}
-                    <span class="plugin-title">
-                        {title}
-                        {#if duplicate && page.package}
-                            <small>{page.package}</small>
-                        {/if}
-                    </span>
-                    {#if badge > 0}
-                        <span class="plugin-badge" aria-label={String(badge)}>{badge > 99 ? '99+' : badge}</span>
+                <span class="plugin-title">
+                    {title}
+                    {#if duplicate && page.package}
+                        <small>{page.package}</small>
                     {/if}
-                {:else if badge > 0}
-                    <span class="plugin-badge-dot" aria-hidden="true"></span>
+                </span>
+                {#if badge > 0}
+                    <span class="plugin-badge" aria-label={String(badge)}>{badge > 99 ? '99+' : badge}</span>
                 {/if}
             </a>
         {/each}
-        {#if hasOverflow && !compact}
+        {#if hasOverflow}
             <button
                 type="button"
                 class="plugin-overflow-toggle"
@@ -127,10 +121,6 @@
         border-radius: 12px;
         background: color-mix(in srgb, var(--surface-subtle, var(--panel)) 50%, transparent);
         border-bottom: 0;
-    }
-    .plugin-pages-slot.compact {
-        justify-items: center;
-        gap: 4px;
     }
     .plugin-nav-item,
     .plugin-overflow-toggle {
@@ -183,13 +173,6 @@
     .plugin-nav-item[aria-current='page']:hover :global(svg) {
         color: var(--accent, var(--primary));
     }
-    .plugin-pages-slot.compact .plugin-nav-item {
-        justify-content: center;
-        width: 34px;
-        height: 34px;
-        padding: 0;
-        border-radius: 10px;
-    }
     .plugin-nav-item[aria-current='page'],
     .plugin-nav-item[aria-current='page']:hover {
         background: var(--sidebar-active-bg);
@@ -234,14 +217,5 @@
         line-height: 1;
         background: var(--surface-subtle, var(--accent-subtle));
         color: var(--content);
-    }
-    .plugin-badge-dot {
-        position: absolute;
-        top: 6px;
-        inset-inline-end: 6px;
-        width: 6px;
-        height: 6px;
-        border-radius: 999px;
-        background: var(--accent, var(--primary));
     }
 </style>

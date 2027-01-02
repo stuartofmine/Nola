@@ -17,6 +17,9 @@ class ModelParametersStore @Inject constructor(
 ) {
     private val json = NolaJson.Strict
 
+    /** Settings that this version no longer has stay in saved profiles. */
+    private fun read(raw: String): ModelParameters = NolaJson.Default.decodeFromString(raw)
+
     companion object {
         val defaultParameters = ModelParameters(
             temperature = 0.7f,
@@ -25,10 +28,6 @@ class ModelParametersStore @Inject constructor(
             maxCompletionTokens = 16_384,
             maxContextTokens = 262_144,
             compactThresholdTokens = null,
-            responseStyle = "casual",
-            enableThinking = true,
-            enableRetrieval = false,
-            streamOutput = true,
             customSystemPrompt = "",
         )
     }
@@ -47,7 +46,7 @@ class ModelParametersStore @Inject constructor(
     fun parameterSnapshot(modelID: String): ParameterSnapshot {
         val profile = checkNotNull(applicationRuntime.modelProfile(modelID)) { "Model profile is unavailable: $modelID" }
         check(profile.revision >= 0) { "Invalid model revision" }
-        val parameters = json.decodeFromString<ModelParameters>(profile.parametersJson)
+        val parameters = read(profile.parametersJson)
         val source = json.parseToJsonElement(profile.sourceJson).jsonObject
         val reasoning = source["reasoning"] as? JsonObject
         val control = (reasoning?.get("control") as? JsonPrimitive)?.contentOrNull
@@ -87,7 +86,7 @@ class ModelParametersStore @Inject constructor(
 
     suspend fun loadLocalParameters(modelID: String, contextWindow: Int): ModelParameters = withContext(Dispatchers.IO) {
         val profile = applicationRuntime.modelProfile(modelID)
-        val raw = profile?.let { json.decodeFromString<ModelParameters>(it.parametersJson) }
+        val raw = profile?.let { read(it.parametersJson) }
             ?: defaultParameters.copy(maxContextTokens = contextWindow.coerceIn(2048, 8192))
         val maxContext = contextWindow.coerceAtLeast(512)
         raw.copy(maxContextTokens = raw.maxContextTokens.coerceIn(512, maxContext))
@@ -123,22 +122,14 @@ class ModelParametersStore @Inject constructor(
         return ParameterSnapshot(params, synthetic, emptyList())
     }
 
-    suspend fun clearAll() = withContext(Dispatchers.IO) {
-        applicationRuntime.resetModelParameters(
-            profileIds = applicationRuntime.listModelProfiles().map { it.id },
-            parametersJson = json.encodeToString(defaultParameters),
-            updatedAtMs = System.currentTimeMillis(),
-        )
-    }
-
     suspend fun exportSnapshot(): Map<String, ModelParameters> = withContext(Dispatchers.IO) {
         applicationRuntime.listModelProfiles()
-            .associate { profile -> profile.id to json.decodeFromString<ModelParameters>(profile.parametersJson) }
+            .associate { profile -> profile.id to read(profile.parametersJson) }
     }
 
     private fun loadParametersNow(modelID: String): ModelParameters = applicationRuntime
         .modelProfile(modelID)
-        ?.let { json.decodeFromString<ModelParameters>(it.parametersJson) }
+        ?.let { read(it.parametersJson) }
         ?: defaultParameters
 
 }

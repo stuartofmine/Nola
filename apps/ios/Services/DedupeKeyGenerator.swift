@@ -65,50 +65,9 @@ public struct DedupeKeyGenerator {
         return f.string(from: date)
     }
     
-    /// - Parameters:
-    public static func generateSummary(
-        date: Date = Date(),
-        summaryText: String? = nil
-    ) -> String {
-        let dateFormatter = ISO8601DateFormatter()
-        dateFormatter.formatOptions = [.withFullDate]
-        let dateStr = dateFormatter.string(from: date)
-        
-        let textHash = stableHexHash(summaryText ?? "")
-        return "summary:\(dateStr):\(textHash)"
-    }
     
-    /// - Parameters:
-    public static func generateTask(
-        taskId: UUID,
-        title: String? = nil
-    ) -> String {
-        if let title = title, !title.isEmpty {
-            // Delegate to Rust for task key generation to ensure consistency
-            if let s = RustInterop.generateDedupeKey(source: "task", title: title, dateISO: nil, sourceId: taskId.uuidString) {
-                return s
-            }
-            return generate(source: "task", title: title, date: nil, sourceId: taskId.uuidString)
-        } else {
-            return "task:\(taskId.uuidString)"
-        }
-    }
     
-    /// - Parameters:
-    public static func generateURLEvent(
-        sourceId: UUID,
-        title: String,
-        date: Date? = nil
-    ) -> String {
-        return generate(source: "url", title: title, date: date, sourceId: sourceId.uuidString)
-    }
     
-    /// - Parameters:
-    public static func generateTestItem(text: String) -> String {
-        let normalizedText = normalizeString(text)
-        let textHash = stableHexHash(normalizedText)
-        return "test:\(textHash)"
-    }
     
     // MARK: - Private Helpers
     

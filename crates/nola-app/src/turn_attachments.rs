@@ -123,10 +123,6 @@ pub(crate) fn parse_media_array(raw: Option<&Value>) -> Vec<MediaAttachment> {
         .collect()
 }
 
-pub(crate) fn validated_media(name: &str, mime: &str, raw: &str) -> Option<MediaAttachment> {
-    decode_media(name, mime, raw).map(|(media, _)| media)
-}
-
 fn decode_media(name: &str, mime: &str, raw: &str) -> Option<(MediaAttachment, Vec<u8>)> {
     let (bytes, encoded) = if let Ok(bytes) = BASE64_STANDARD.decode(raw) {
         (bytes, raw.to_owned())

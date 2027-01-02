@@ -421,12 +421,15 @@ fn run_nola_agent(
     let hooks = crate::web_api::load_configured_hooks(store, workspace_dir, home.as_deref(), workspace_trusted);
 
     let session_id = native_session(&item.id);
-    if let Some(owner) = conversation_id.filter(|id| !id.trim().is_empty()) {
-        nola_store::conversation_access::bind_child(store, &session_id, owner).map_err(plain)?;
+    let owner = conversation_id.filter(|id| !id.trim().is_empty());
+    if let Some(owner) = owner { nola_store::conversation_access::bind_child(store, &session_id, owner).map_err(plain)?; }
+    let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), workspace_dir.to_owned(), home.clone()));
+    // An external agent gets these servers through the bridge of Nola.
+    if network_allowed { suite.add_server_tools(&mut reg, &policy, &session_id, cancel); }
+    if owner.is_some() {
         if let Some(tools) = &sources.tools {
             tools.install(&mut reg);
         } else {
-            let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), workspace_dir.to_owned(), home.clone()));
             nola_modules::data_sources::register_source_tools(&suite, &mut reg, false);
         }
         if let Some(control) = parent_control {
@@ -480,6 +483,7 @@ fn run_nola_agent(
     if let Some(reason) = res.stop_reason {
         return Err(match reason.as_str() {
             "max_steps" => format!("the agent used all of its {MAX_NATIVE_STEPS} steps before it finished. Send a follow-up to continue"),
+            "output_limit" => "the output limit of the model cut its reply short. Send a follow-up to continue".into(),
             "empty_reply" => "the model returned an empty reply".into(),
             "no_progress" => "the agent repeated itself without progress and was stopped".into(),
             _ => reason,

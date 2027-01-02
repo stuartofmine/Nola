@@ -49,6 +49,7 @@ struct MacModelConnectionsView: View {
         var filter = ModelFilter.all
         var options: String?
         var overrides: [String: MacModelCapabilityOverrideEditor.Draft] = [:]
+        var kept: Set<String> = []
     }
 
     private func catalogEdit(_ connection: MacModelConnectionSnapshot) -> Binding<CatalogEdit> {
@@ -89,7 +90,6 @@ struct MacModelConnectionsView: View {
         _connections = State(initialValue: cached?.connections ?? [])
         _accounts = State(initialValue: cached?.accounts ?? [])
         _enabled = State(initialValue: cached?.enabledByConnection ?? [:])
-        _savedEnabled = State(initialValue: cached?.enabledByConnection ?? [:])
         _selectedConnectionID = State(initialValue: cached?.connections.first?.id)
         _hasLoadedOnce = State(initialValue: cached != nil)
     }
@@ -97,7 +97,7 @@ struct MacModelConnectionsView: View {
     @State private var connections: [MacModelConnectionSnapshot]
     @State private var accounts: [MacModelAccountSnapshot]
     @State private var enabled: [String: Set<String>]
-    @State private var savedEnabled: [String: Set<String>]
+    @State private var switches = AppleModelSwitches()
     @State private var selectedConnectionID: String?
     @State private var hasLoadedOnce: Bool
     @State private var showsCompactDetail = false
@@ -140,16 +140,12 @@ struct MacModelConnectionsView: View {
     @State private var editSecret = ""
     @State private var editClearSecret = false
 
-    // Delete & Discard confirmation state
+    // Delete confirmation state
     @State private var deletionTarget: MacModelConnectionSnapshot?
-    @State private var confirmsDiscard = false
-    @State private var pendingSelectionID: String?
-    @State private var pendingCompactBack = false
 
     // Async execution state
     @State private var busy = false
     @State private var busyAccountIDs: Set<String> = []
-    @State private var savingSelection = false
     @State private var discovering = false
     @State private var localNetworkDenied = false
     @State private var operationTask: Task<Void, Never>?
@@ -198,13 +194,34 @@ struct MacModelConnectionsView: View {
         }
     }
 
-    private var saveSelectionTitle: String {
-        String(localized: "Apply enabled models", table: "ModelCenter")
+    private func choiceCopy(_ name: String, _ values: [String: String] = [:]) -> String { AppleModelChoiceText(.current)(name, values) }
+
+    private func isOn(_ snapshot: MacModelConnectionSnapshot) -> Bool {
+        switches.shows(snapshot.id, saved: snapshot.document.connection.enabled)
     }
 
-    private var hasModelChanges: Bool {
-        guard let id = selectedConnection?.id else { return false }
-        return enabled[id, default: []] != savedEnabled[id, default: []]
+    private func modelsOn(_ snapshot: MacModelConnectionSnapshot) -> Set<String> {
+        let saved = enabled[snapshot.id, default: []]
+        return Set((snapshot.document.catalog?.models ?? []).map(\.id).filter { switches.shows(snapshot.id, model: $0, saved: saved.contains($0)) })
+    }
+
+    /// Without models the whole connection is meant.
+    private func press(_ snapshot: MacModelConnectionSnapshot, models: [String]? = nil, on: Bool) {
+        error = nil; status = nil
+        switches.press(.init(connection_id: snapshot.id, model_ids: models, enabled: on), using: service) { change in
+            // Show what was saved until the list is read again.
+            if let models = change.model_ids {
+                if change.enabled { enabled[change.connection_id, default: []].formUnion(models) }
+                else { enabled[change.connection_id]?.subtract(models) }
+            } else if let index = connections.firstIndex(where: { $0.id == change.connection_id }) {
+                connections[index].document.connection.enabled = change.enabled
+            }
+            reload()
+        } failed: { error = $0.localizedDescription }
+    }
+
+    private func connectionSwitch(_ snapshot: MacModelConnectionSnapshot) -> Binding<Bool> {
+        Binding(get: { isOn(snapshot) }, set: { press(snapshot, on: $0) })
     }
 
     private var isEditorBusy: Bool { busy || probeRunning || !busyAccountIDs.isEmpty }
@@ -226,21 +243,13 @@ struct MacModelConnectionsView: View {
                 VStack(spacing: 0) {
                     HStack {
                         Button {
-                            guard !savingSelection else { return }
-                            if hasModelChanges {
-                                pendingSelectionID = nil
-                                pendingCompactBack = true
-                                confirmsDiscard = true
-                            } else {
-                                showsCompactDetail = false
-                            }
+                            showsCompactDetail = false
                         } label: {
                             Label(String(localized: "API Models", table: "ModelCenter"), systemImage: "chevron.backward")
                                 .foregroundStyle(Color("NolaTextPrimary"))
                         }
                         .buttonStyle(.plain)
                         .macButtonPointer()
-                        .disabled(savingSelection)
                         .accessibilityIdentifier("api-model-back")
                         Spacer()
                     }
@@ -298,33 +307,7 @@ struct MacModelConnectionsView: View {
                 target.document.connection.display_name
             ))
         }
-        .confirmationDialog(
-            String(localized: "Discard model selection changes?", table: "ModelCenter"),
-            isPresented: $confirmsDiscard
-        ) {
-            Button(String(localized: "Discard changes", table: "ModelCenter"), role: .destructive) {
-                guard !savingSelection else {
-                    pendingSelectionID = nil
-                    pendingCompactBack = false
-                    return
-                }
-                if let id = selectedConnection?.id {
-                    enabled[id] = savedEnabled[id, default: []]
-                }
-                if let next = pendingSelectionID {
-                    selectConnectionImmediately(next)
-                    pendingSelectionID = nil
-                }
-                if pendingCompactBack {
-                    pendingCompactBack = false
-                    showsCompactDetail = false
-                }
-            }
-            Button(String(localized: "Continue editing", table: "ModelCenter"), role: .cancel) {
-                pendingSelectionID = nil
-                pendingCompactBack = false
-            }
-        }
+        .modelSwitchNotice(switches)
         .sheet(item: $activeSheet, onDismiss: {
             secret = ""
             editSecret = ""
@@ -509,7 +492,7 @@ struct MacModelConnectionsView: View {
                         Text(String(localized: "No matching connections", table: "ModelCenter"))
                             .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 28)
                     } else {
-                        ForEach(filteredConnections) { sidebarConnectionRow($0).disabled(savingSelection) }
+                        ForEach(filteredConnections) { sidebarConnectionRow($0) }
                     }
                 }.padding(10)
             }
@@ -519,18 +502,16 @@ struct MacModelConnectionsView: View {
     private func sidebarConnectionRow(_ snapshot: MacModelConnectionSnapshot) -> some View {
         let connection = snapshot.document.connection
         let isSelected = selectedConnection?.id == snapshot.id, isHovered = hoveredConnectionID == snapshot.id
-        let totalModels = snapshot.document.catalog?.models.count ?? 0, enabledCount = savedEnabled[snapshot.id]?.count ?? 0
-        return Button { requestSelectConnection(snapshot.id) } label: {
+        let totalModels = snapshot.document.catalog?.models.count ?? 0, enabledCount = modelsOn(snapshot).count, on = isOn(snapshot)
+        return Button { selectConnection(snapshot.id) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Image(systemName: connection.source == "nola_chatgpt" ? "person.crop.circle.fill" : "network")
-                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(connection.enabled ? MacDesignColor.brand : .secondary)
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(on ? MacDesignColor.brand : .secondary)
                         .frame(width: 24, height: 24)
-                        .background((connection.enabled ? MacDesignColor.brand : Color.secondary).opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background((on ? MacDesignColor.brand : Color.secondary).opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     Text(connection.display_name).font(.body.weight(.semibold)).lineLimit(1)
                     Spacer(minLength: 4)
-                    Circle().fill(connection.enabled ? MacDesignColor.success : Color.secondary.opacity(0.45)).frame(width: 7, height: 7)
-                        .help(connection.enabled ? String(localized: "Enabled") : String(localized: "Disabled"))
                 }
                 Text(Self.displayHost(connection.base_url)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 6) {
@@ -539,8 +520,10 @@ struct MacModelConnectionsView: View {
                             .padding(.horizontal, 6).padding(.vertical, 2).background(MacDesignColor.subtleFill, in: Capsule())
                     }
                     Spacer(minLength: 4)
-                    if totalModels > 0 {
-                        Text("\(enabledCount)/\(totalModels) " + String(localized: "Models", table: "ModelCenter"))
+                    if !on {
+                        Text(verbatim: choiceCopy("modelOff")).font(.caption2).foregroundStyle(.secondary)
+                    } else if totalModels > 0 {
+                        Text(verbatim: choiceCopy("enabledCount", ["enabled": String(enabledCount), "total": String(totalModels)]))
                             .font(.caption2.monospacedDigit()).foregroundStyle(enabledCount > 0 ? MacDesignColor.brand : .secondary)
                     } else {
                         Text(String(localized: "Not discovered", table: "ModelCenter")).font(.caption2).foregroundStyle(.secondary)
@@ -558,7 +541,7 @@ struct MacModelConnectionsView: View {
         .onHover { hoveredConnectionID = $0 ? snapshot.id : nil }
         .accessibilityAddTraits(isSelected ? [.isSelected] : []).accessibilityIdentifier("model-connection-" + snapshot.id)
         .contextMenu {
-            if connection.enabled && connection.source != "nola_chatgpt" {
+            if on && connection.source != "nola_chatgpt" {
                 Button {
                     guard !busy else { return }
                     selectedConnectionID = snapshot.id
@@ -570,10 +553,7 @@ struct MacModelConnectionsView: View {
             if connection.source != "nola_chatgpt" {
                 Button { openEditSheet(for: snapshot) } label: { Label(String(localized: "Edit connection…", table: "ModelCenter"), systemImage: "pencil") }.disabled(isEditorBusy)
             }
-            Button { toggleEnabled(for: snapshot) } label: {
-                Label(connection.enabled ? String(localized: "Disconnect", table: "ModelCenter") : String(localized: "Reconnect", table: "ModelCenter"),
-                      systemImage: connection.enabled ? "pause.circle" : "play.circle")
-            }
+            Toggle(choiceCopy("useConnection"), isOn: connectionSwitch(snapshot))
             Divider()
             Button(role: .destructive) { deletionTarget = snapshot } label: { Label(String(localized: "Delete Connection…", table: "ModelCenter"), systemImage: "trash") }
         }
@@ -590,7 +570,7 @@ struct MacModelConnectionsView: View {
                         bannerStack
                         connectionHeaderCard(connection)
 
-                        if connection.document.connection.enabled {
+                        if isOn(connection) {
                             if connection.document.connection.source == "nola_chatgpt" {
                                 if let account = accounts.first(where: { $0.id == connection.document.connection.account_id }) {
                                     MacSiwcAccountManagementView(
@@ -608,17 +588,14 @@ struct MacModelConnectionsView: View {
                                     .macPanel()
                                 }
                             }
-                            catalogSection(connection)
                         } else {
-                            disabledConnectionBanner(connection)
+                            Label { Text(verbatim: choiceCopy("connectionOff")).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "pause.circle") }
+                                .font(.callout).foregroundStyle(.secondary)
                         }
+                        catalogSection(connection)
                     }
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                if connection.document.connection.enabled && hasModelChanges {
-                    unsavedSelectionFooter(connection)
                 }
             }
         } else {
@@ -671,20 +648,19 @@ struct MacModelConnectionsView: View {
     }
 
     private func connectionHeaderCard(_ snapshot: MacModelConnectionSnapshot) -> some View {
-        let connection = snapshot.document.connection
+        let connection = snapshot.document.connection, on = isOn(snapshot)
         let account = connection.account_id.flatMap { id in accounts.first(where: { $0.id == id }) }
         let wireLabel = connection.protocols.first.map(Self.protocolTitle) ?? "Chat Completions"
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: connection.source == "nola_chatgpt" ? "person.crop.circle.fill" : "network")
-                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(connection.enabled ? MacDesignColor.brand : .secondary)
+                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(on ? MacDesignColor.brand : .secondary)
                     .frame(width: 40, height: 40)
-                    .background((connection.enabled ? MacDesignColor.brand : Color.secondary).opacity(0.11), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .background((on ? MacDesignColor.brand : Color.secondary).opacity(0.11), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 8) {
                         Text(connection.display_name).font(.title3.weight(.semibold)).lineLimit(1)
                         MacPluginOrigin(resourceID: connection.id)
-                        statusPill(enabled: connection.enabled)
                         Text(wireLabel).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                             .padding(.horizontal, 8).padding(.vertical, 3).background(MacDesignColor.subtleFill, in: Capsule())
                     }
@@ -716,11 +692,13 @@ struct MacModelConnectionsView: View {
                         }
                     }
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 12)
+                Toggle(choiceCopy("useConnection"), isOn: connectionSwitch(snapshot)).labelsHidden().toggleStyle(.macSwitch)
+                    .help(choiceCopy("useConnection")).accessibilityIdentifier("model-connection-toggle-enabled")
             }
             Divider().opacity(0.6)
             HStack(spacing: 8) {
-                if connection.enabled && connection.source != "nola_chatgpt" {
+                if on && connection.source != "nola_chatgpt" {
                     if discovering {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
@@ -737,10 +715,6 @@ struct MacModelConnectionsView: View {
                     Button { openEditSheet(for: snapshot) } label: { Label(String(localized: "Edit", table: "ModelCenter"), systemImage: "pencil") }
                         .buttonStyle(MacActionButtonStyle()).disabled(busy).accessibilityIdentifier("model-connection-edit")
                 }
-                Button { toggleEnabled(for: snapshot) } label: {
-                    Label(connection.enabled ? String(localized: "Disconnect", table: "ModelCenter") : String(localized: "Reconnect", table: "ModelCenter"),
-                          systemImage: connection.enabled ? "pause.circle" : "play.circle")
-                }.buttonStyle(MacActionButtonStyle()).disabled(busy).accessibilityIdentifier("model-connection-toggle-enabled")
                 Spacer(minLength: 0)
                 Button(role: .destructive) { deletionTarget = snapshot } label: {
                     Label(String(localized: "Delete", table: "ModelCenter"), systemImage: "trash").foregroundStyle(MacDesignColor.danger)
@@ -749,45 +723,33 @@ struct MacModelConnectionsView: View {
         }.padding(18).macPanel()
     }
 
-    private func statusPill(enabled: Bool) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(enabled ? MacDesignColor.success : Color.secondary).frame(width: 6, height: 6)
-            Text(enabled ? String(localized: "Enabled") : String(localized: "Disabled")).font(.caption.weight(.medium)).foregroundStyle(enabled ? MacDesignColor.success : .secondary)
-        }.padding(.horizontal, 8).padding(.vertical, 3).background((enabled ? MacDesignColor.success : Color.secondary).opacity(0.10), in: Capsule())
-    }
-
-    private func disabledConnectionBanner(_ snapshot: MacModelConnectionSnapshot) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "pause.circle.fill").font(.title3).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(String(localized: "Connection is paused", table: "ModelCenter")).font(.body.weight(.semibold))
-                Text(String(localized: "This connection is disabled. Reconnect it to discover or use its models in chat.", table: "ModelCenter")).font(.callout).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Button(String(localized: "Reconnect", table: "ModelCenter")) { toggleEnabled(for: snapshot) }.buttonStyle(.nolaProminent).disabled(busy)
-        }.padding(16).macPanel()
-    }
-
     private func catalogSection(_ connection: MacModelConnectionSnapshot) -> some View {
         let edit = catalogEdit(connection)
         let modelSearch = edit.wrappedValue.search, modelFilter = edit.wrappedValue.filter
-        let allModels = connection.document.catalog?.models ?? [], enabledSet = enabled[connection.id, default: []]
+        let allModels = connection.document.catalog?.models ?? [], enabledSet = modelsOn(connection), on = isOn(connection)
         let filteredModels = allModels.filter { model in
-            (modelFilter != .enabled || enabledSet.contains(model.id))
+            (modelFilter != .enabled || enabledSet.contains(model.id) || edit.wrappedValue.kept.contains(model.id))
                 && (modelSearch.isEmpty || model.display_name.localizedCaseInsensitiveContains(modelSearch) || model.model_id.localizedCaseInsensitiveContains(modelSearch))
         }
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Text(String(localized: "Models", table: "ModelCenter")).font(.headline)
                 if !allModels.isEmpty {
-                    Text("\(enabledSet.count) / \(allModels.count)").font(.caption.monospacedDigit().weight(.medium)).foregroundStyle(.secondary)
-                        .padding(.horizontal, 8).padding(.vertical, 2).background(MacDesignColor.subtleFill, in: Capsule())
+                    Text(verbatim: choiceCopy("enabledCount", ["enabled": String(enabledSet.count), "total": String(allModels.count)]))
+                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
                 if !allModels.isEmpty {
                     Picker(String(localized: "Filter", table: "ModelCenter"), selection: edit.filter) {
                         ForEach(ModelFilter.allCases) { Text($0.title).tag($0) }
                     }.labelsHidden().pickerStyle(.segmented).frame(width: 148)
+                        .onChange(of: modelFilter) { edit.wrappedValue.kept = [] }
+                    Menu {
+                        Button(choiceCopy("enableAll")) { press(connection, models: allModels.map(\.id), on: true) }.disabled(enabledSet.count == allModels.count)
+                        Button(choiceCopy("disableAll")) { press(connection, models: allModels.map(\.id), on: false) }.disabled(enabledSet.isEmpty)
+                    } label: { Image(systemName: "ellipsis.circle").font(.system(size: 14, weight: .medium)) }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(!on)
+                        .help(String(localized: "More")).accessibilityLabel(String(localized: "More")).accessibilityIdentifier("model-connection-all")
                 }
             }
             if connection.document.connection.source == "nola_chatgpt", allModels.contains(where: { $0.reasoning_levels.contains("ultra") }) {
@@ -825,8 +787,12 @@ struct MacModelConnectionsView: View {
                             let isExpanded = edit.wrappedValue.options == model.id
                             let hasEvidence = connection.document.capability_assessments?.contains(where: { $0.model_id == model.model_id && $0.protocol == model.protocol && $0.evidence != nil }) ?? false
                             ConnectionModelRow(
-                                model: model, isEnabled: enabledSet.contains(model.id), isExpanded: isExpanded, hasVerifiedEvidence: hasEvidence,
-                                onToggle: { if $0 { enabled[connection.id, default: []].insert(model.id) } else { enabled[connection.id]?.remove(model.id) } },
+                                model: model, isEnabled: enabledSet.contains(model.id), isConnected: on, isExpanded: isExpanded, hasVerifiedEvidence: hasEvidence,
+                                onToggle: {
+                                    // A row that was just turned off stays in the filtered list, so it can be turned on again.
+                                    edit.wrappedValue.kept.insert(model.id)
+                                    press(connection, models: [model.id], on: $0)
+                                },
                                 onToggleExpand: { edit.wrappedValue.options = isExpanded ? nil : model.id },
                                 expandedContent: {
                                     modelActions(connection, model: model)
@@ -845,62 +811,15 @@ struct MacModelConnectionsView: View {
         guard !trimmed.isEmpty else { return }
         let wire = connection.document.connection.protocols.first ?? "chat_completions"
         let key = "\(wire):\(trimmed)"
-        let openOptions = edit.wrappedValue.options
-        let initialDraft = enabled[connection.id, default: []]
-        perform(savingModels: true) {
+        perform {
             let updated = try await Task.detached(priority: .userInitiated) { [service] in
                 try service.addManualModel(connection, modelID: trimmed)
             }.value
             let addedID = updated.document.catalog?.models.first {
                 $0.protocol == wire && $0.model_id.caseInsensitiveCompare(trimmed) == .orderedSame
             }?.id ?? key
-            let nextEnabled = savedEnabled[connection.id, default: []].union([addedID])
-            try await saveModelSelection(updated, chosen: nextEnabled, openOptions: openOptions,
-                                         addedID: initialDraft.contains(addedID) ? nil : addedID)
+            press(updated, models: [addedID], on: true)
             if edit.wrappedValue.manualID.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed { edit.wrappedValue.manualID = "" }
-        }
-    }
-
-    private func saveModelSelection(_ connection: MacModelConnectionSnapshot, chosen: Set<String>,
-                                    openOptions: String?, addedID: String? = nil) async throws {
-        try await Task.detached(priority: .userInitiated) { [service] in
-            try service.enable(connection, modelIDs: chosen)
-        }.value
-        let id = connection.id
-        if let addedID { enabled[id, default: []].insert(addedID) }
-        savedEnabled[id] = chosen
-        let route = CatalogRoute(connection)
-        guard !Task.isCancelled, selectedConnection.map(CatalogRoute.init) == route, !hasModelChanges else { return }
-        var edit = catalogEdits[route] ?? CatalogEdit()
-        guard edit.options == openOptions, openOptions.flatMap({ edit.overrides[$0] }) == nil else { return }
-        edit.options = nil
-        showsCompactDetail = false
-        // A split view keeps its detail pane. Return to the saved selection there,
-        // leaving the full discovery catalog one click away.
-        edit.search = ""
-        edit.filter = chosen.isEmpty ? .all : .enabled
-        catalogEdits[route] = edit
-        if !filteredConnections.contains(where: { $0.id == id }) { search = "" }
-        status = String(localized: "Enabled models are available in the chat model picker.", table: "ModelCenter")
-    }
-
-    private func unsavedSelectionFooter(_ connection: MacModelConnectionSnapshot) -> some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: 12) {
-                Label(String(format: String(localized: "Unsaved model changes (%d selected)", table: "ModelCenter"), enabled[connection.id, default: []].count),
-                      systemImage: "circle.badge.exclamationmark").font(.callout.weight(.medium)).foregroundStyle(.primary)
-                Spacer()
-                Button(String(localized: "Revert", table: "ModelCenter")) { enabled[connection.id] = savedEnabled[connection.id, default: []] }
-                    .buttonStyle(MacActionButtonStyle()).disabled(busy)
-                Button(saveSelectionTitle) {
-                    let chosen = enabled[connection.id, default: []]
-                    let openOptions = catalogEdits[CatalogRoute(connection)]?.options
-                    perform(savingModels: true) {
-                        try await saveModelSelection(connection, chosen: chosen, openOptions: openOptions)
-                    }
-                }.buttonStyle(.nolaProminent).disabled(busy).accessibilityIdentifier("model-connection-apply")
-            }.padding(.horizontal, 20).padding(.vertical, 12).background(.regularMaterial)
         }
     }
 
@@ -992,7 +911,7 @@ struct MacModelConnectionsView: View {
             reloadTask?.cancel()
             reloadGeneration &+= 1
             if !connections.contains(where: { $0.id == created.id }) { connections.append(created) }
-            selectConnectionImmediately(created.id)
+            selectConnection(created.id)
             activeSheet = nil
             status = String(localized: "model.setup.saved_discovering")
             do {
@@ -1184,12 +1103,7 @@ struct MacModelConnectionsView: View {
         editName = conn.display_name; editEndpoint = conn.base_url; editWire = conn.protocols.first ?? "chat_completions"
         editSecret = ""; editClearSecret = false; openSheet(.edit(snapshot))
     }
-    private func requestSelectConnection(_ id: String) {
-        guard !savingSelection else { return }
-        if id == selectedConnection?.id { showsCompactDetail = true; return }
-        if hasModelChanges { pendingSelectionID = id; confirmsDiscard = true } else { selectConnectionImmediately(id) }
-    }
-    private func selectConnectionImmediately(_ id: String) {
+    private func selectConnection(_ id: String) {
         selectedConnectionID = id; showsCompactDetail = true; error = nil; status = nil
     }
     private func discoverModels(for connection: MacModelConnectionSnapshot) {
@@ -1199,9 +1113,9 @@ struct MacModelConnectionsView: View {
     private func loadCatalog(for connection: MacModelConnectionSnapshot) async throws {
         discovering = true
         defer { discovering = false }
-        let count: Int
+        let before = Set(connection.document.catalog?.models.map(\.id) ?? []), count: Int
         do {
-            count = (try await service.discover(connection)).document.catalog?.models.count ?? 0
+            count = (try await service.discover(connection)).document.catalog?.models.filter { !before.contains($0.id) }.count ?? 0
         } catch {
             guard selectedConnectionID == connection.id else { return }
             if case AppleModelCatalogDiscovery.DiscoveryError.localNetworkProhibited = error {
@@ -1212,23 +1126,13 @@ struct MacModelConnectionsView: View {
         try Task.checkCancellation()
         guard selectedConnectionID == connection.id else { return }
         catalogEdits[CatalogRoute(connection)]?.filter = .all
-        status = String(format: String(localized: "Discovered %d models. Toggle the ones you want and click %@.", table: "ModelCenter"), count, saveSelectionTitle)
-    }
-    private func toggleEnabled(for connection: MacModelConnectionSnapshot) {
-        let wasEnabled = connection.document.connection.enabled
-        perform {
-            _ = try await Task.detached(priority: .userInitiated) { [service] in
-                wasEnabled ? try service.disconnect(connection) : try service.reconnect(connection)
-            }.value
-            status = wasEnabled ? String(localized: "Connection disabled. Credentials were not deleted.", table: "ModelCenter")
-                                : String(localized: "Connection enabled. Discover or enable models below.", table: "ModelCenter")
-        }
+        status = count == 0 ? choiceCopy("noNewModels") : choiceCopy("foundModels", ["count": String(count)])
     }
     private func deleteConnection(_ snapshot: MacModelConnectionSnapshot) {
         deletionTarget = nil; let removedID = snapshot.id, removedName = snapshot.document.connection.display_name
         perform {
             try await Task.detached(priority: .userInitiated) { [service] in try service.delete(snapshot, deleteAccount: true) }.value
-            enabled[removedID] = nil; savedEnabled[removedID] = nil
+            enabled[removedID] = nil
             if selectedConnectionID == removedID { selectedConnectionID = nil; showsCompactDetail = false }
             status = String(format: String(localized: "Deleted “%@”.", table: "ModelCenter"), removedName)
         }
@@ -1449,27 +1353,7 @@ struct MacModelConnectionsView: View {
     }
 
     #if DEBUG
-    static func visualDetailFixture(service: MacModelConnectionService,
-                                    connection: MacModelConnectionSnapshot) -> some View {
-        var view = Self(service: service)
-        view.refreshOnAppear = false
-        view._connections = State(initialValue: [connection])
-        view._selectedConnectionID = State(initialValue: connection.id)
-        return view.connectionDetailPane.tint(MacDesignColor.brand)
-    }
 
-    static func visualFixture(service: MacModelConnectionService,
-                              connections: [MacModelConnectionSnapshot] = [],
-                              busy: Bool = false,
-                              error: String? = nil) -> Self {
-        var view = Self(service: service)
-        view.refreshOnAppear = false
-        view._connections = State(initialValue: connections)
-        view._selectedConnectionID = State(initialValue: connections.first?.id)
-        view._busy = State(initialValue: busy)
-        view._error = State(initialValue: error)
-        return view
-    }
     #endif
 
     // MARK: - Source Import
@@ -1660,7 +1544,6 @@ struct MacModelConnectionsView: View {
     }
 
     private func reloadAsync() async {
-        guard !savingSelection else { return }
         reloadGeneration &+= 1
         let generation = reloadGeneration
         do {
@@ -1668,7 +1551,7 @@ struct MacModelConnectionsView: View {
                 try service.loadInventory()
             }.value
             guard !Task.isCancelled, generation == reloadGeneration else { return }
-            enabled = refreshedSelection(connections: inventory.connections, fresh: inventory.enabledByConnection)
+            enabled = inventory.enabledByConnection
             var retained: [CatalogRoute: CatalogEdit] = [:]
             for connection in inventory.connections {
                 let route = CatalogRoute(connection)
@@ -1681,7 +1564,6 @@ struct MacModelConnectionsView: View {
             catalogEdits = retained
             connections = inventory.connections
             accounts = inventory.accounts
-            savedEnabled = inventory.enabledByConnection
             hasLoadedOnce = true
             MacModelConnectionsCache.latest = .init(
                 owner: service.application,
@@ -1723,7 +1605,7 @@ struct MacModelConnectionsView: View {
             return
         }
         handledFocusRevision = focusRevision
-        selectConnectionImmediately(connection.id)
+        selectConnection(connection.id)
         if let catalogKey = source["catalogKey"] as? String,
            connection.document.catalog?.models.contains(where: { $0.id == catalogKey }) == true {
             let route = CatalogRoute(connection)
@@ -1735,48 +1617,21 @@ struct MacModelConnectionsView: View {
         }
     }
 
-    private func refreshedSelection(connections freshConnections: [MacModelConnectionSnapshot],
-                                    fresh: [String: Set<String>]) -> [String: Set<String>] {
-        var result = fresh
-        for connection in freshConnections {
-            let id = connection.id
-            let saved = savedEnabled[id, default: []]
-            let route = connection.document.connection
-            guard let draft = enabled[id], draft != saved,
-                  let previous = connections.first(where: { $0.id == id })?.document.connection,
-                  previous.base_url == route.base_url, previous.protocols == route.protocols,
-                  let catalog = connection.document.catalog else { continue }
-            let additions = draft.subtracting(saved).intersection(catalog.models.map(\.id))
-            result[id, default: []].subtract(saved.subtracting(draft))
-            result[id, default: []].formUnion(additions)
-        }
-        return result
-    }
-
-    private func perform(savingModels: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {
-        guard !busy, !savingModels || !confirmsDiscard else { return }
-        // Lock discard before scheduling the write. Core may notify us before
-        // enable returns, so defer rebasing until the submitted baseline is known.
-        if savingModels {
-            savingSelection = true
-            reloadGeneration &+= 1
-        }
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
         busy = true; error = nil; status = nil; localNetworkDenied = false
         operationTask = Task {
             defer { busy = false; operationTask = nil }
             do {
                 try await action()
-                savingSelection = false
                 await reloadAsync()
             } catch {
-                savingSelection = false
                 if Task.isCancelled {
                     await reloadAsync()
                     if status == nil {
                         status = String(localized: "Operation cancelled. Saved state was refreshed for review.", table: "ModelCenter")
                     }
                 } else {
-                    if savingModels { reload() }
                     self.error = error.localizedDescription
                     Logger.shared.log(
                         .error,
@@ -1791,7 +1646,7 @@ struct MacModelConnectionsView: View {
 }
 
 private struct ConnectionModelRow<ExpandedContent: View>: View {
-    let model: MacModelConnectionSnapshot.Model; let isEnabled, isExpanded, hasVerifiedEvidence: Bool
+    let model: MacModelConnectionSnapshot.Model; let isEnabled, isConnected, isExpanded, hasVerifiedEvidence: Bool
     let onToggle: (Bool) -> Void; let onToggleExpand: () -> Void; @ViewBuilder let expandedContent: () -> ExpandedContent
 
     var body: some View {
@@ -1810,12 +1665,12 @@ private struct ConnectionModelRow<ExpandedContent: View>: View {
                             if model.display_name != model.model_id {
                                 Text(model.model_id).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                             }
-                            if let ctx = model.context_window, ctx > 0 { capabilityBadge(Self.formatContext(ctx)) }
+                            if let ctx = model.context_window, ctx > 0 { capabilityBadge(ApplePromptUsage.contextSize(Int(ctx))) }
                             if model.modalities.contains("image") { capabilityBadge("Vision") }
                             if !model.reasoning_levels.isEmpty { capabilityBadge("Reasoning") }
                         }
                     }
-                }.toggleStyle(.macSwitch)
+                }.toggleStyle(.macSwitch).disabled(!isConnected)
                     .accessibilityIdentifier("model-toggle-" + model.id)
                 Spacer(minLength: 8)
                 Button(action: onToggleExpand) { Label(String(localized: "Model options", table: "ModelCenter"), systemImage: "slider.horizontal.3") }
@@ -1834,10 +1689,6 @@ private struct ConnectionModelRow<ExpandedContent: View>: View {
     private func capabilityBadge(_ text: String) -> some View {
         Text(text).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
             .padding(.horizontal, 6).padding(.vertical, 1.5).background(MacDesignColor.subtleFill, in: Capsule())
-    }
-    private static func formatContext(_ tokens: UInt64) -> String {
-        if tokens >= 1_000_000 { let m = Double(tokens) / 1_000_000.0; return m.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(m))M" : String(format: "%.1fM", m) }
-        return tokens >= 1_000 ? "\(tokens / 1_000)K" : "\(tokens)"
     }
 }
 

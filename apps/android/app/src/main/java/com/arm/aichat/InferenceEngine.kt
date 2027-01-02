@@ -16,7 +16,8 @@ interface InferenceEngine {
     /**
      * Load a model from the given path.
      *
-     * @throws UnsupportedArchitectureException if model architecture not supported
+     * @throws UnsupportedDeviceException if this device has no library to run models
+     * @throws UnsupportedArchitectureException if the model cannot be loaded
      */
     suspend fun loadModel(
         pathToModel: String,
@@ -93,3 +94,5 @@ val State.isModelLoaded: Boolean
         this is State.Generating
 
 class UnsupportedArchitectureException : Exception()
+
+class UnsupportedDeviceException(cause: Throwable) : Exception(cause)

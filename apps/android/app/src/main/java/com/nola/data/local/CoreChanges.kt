@@ -96,9 +96,9 @@ class CoreChanges internal constructor(private val runtime: AndroidApplicationRu
         }).jsonObject
         _live.value = reply["live"]?.jsonObject.orEmpty().mapValues { LiveChat.decode(it.value.jsonObject) }
         cursor = reply.getValue("cursor").jsonPrimitive.contentOrNull
-        if (since == null) return null
-        // A restored store starts a new sequence, so everything may differ.
-        if (reply.getValue("reset").jsonPrimitive.boolean) return listOf(EVERYTHING)
+        // A restored store starts a new sequence, so everything may differ. The first answer
+        // names what changed moments ago, perhaps after a screen had begun to read.
+        if (since != null && reply.getValue("reset").jsonPrimitive.boolean) return listOf(EVERYTHING)
         val topics = reply.getValue("topics").jsonArray.map { it.jsonPrimitive.content }
         return topics.takeIf { it.isNotEmpty() }
     }

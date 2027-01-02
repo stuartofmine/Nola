@@ -1572,12 +1572,6 @@ private struct MacJournalSourceView: View {
     }
 }
 
-nonisolated enum MacJournalSourceFieldPresentation {
-    static func isPrimary(_ field: String) -> Bool {
-        ["title", "name", "citation_section", "source_snippet"].contains(field)
-    }
-}
-
 @MainActor
 private struct MacJournalTaskView: View {
     let reference: MacJournalMessageReference

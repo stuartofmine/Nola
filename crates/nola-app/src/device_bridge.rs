@@ -3,14 +3,14 @@
 //! HTTP turns. A child gets only approved source readers. It never changes the
 //! conversation/run to which the client must return the response.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Weak};
 use std::time::{Duration, Instant};
 
 use nola_engine::InteractionHub;
 use nola_store::Store;
 use nola_tools::{SourceReader, ToolContext, ToolHandler, ToolRegistry};
-use nola_types::{conversation_access::DeviceRead, new_id, now_ms, CapabilityDomain, ToolExecutionResult, ToolSpec, ToolTier};
+use nola_types::{conversation_access::DeviceRead, new_id, now_ms, CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
 use serde_json::{json, Value};
 
 use crate::device_sources::{Offer, CAPABILITY};
@@ -27,6 +27,16 @@ pub(crate) struct Channel {
     pub send: Box<dyn Fn(Value) -> bool + Send + Sync>,
 }
 
+/// The schema of a tool that an app offers, with or without the `function` around it.
+fn tool_schema(raw: &Value) -> Option<ToolSchema> {
+    let function = raw.get("function").filter(|function| function.is_object()).unwrap_or(raw);
+    Some(ToolSchema {
+        name: function.str_non_empty(&["name"])?.to_owned(),
+        description: function.str_or(&["description"], "").to_owned(),
+        parameters: function.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+    })
+}
+
 pub(crate) struct Declaration {
     spec: ToolSpec,
     capability: String,
@@ -35,7 +45,7 @@ pub(crate) struct Declaration {
 
 impl Declaration {
     pub(crate) fn local(store: &Store, raw: &Value) -> Option<Self> {
-        let schema = crate::core_llm_bridge::parse_tool_schema(raw)?;
+        let schema = tool_schema(raw)?;
         if let Some(tool) = DeviceRead::named(&schema.name) {
             return Self::source(store, tool, raw, false);
         }
@@ -58,6 +68,56 @@ impl Declaration {
             spec: ToolSpec { schema, tier, domain, read_only }, source: None })
     }
 
+    /// Which permission of the phone a tool needs, by the name of the tool.
+    pub(crate) fn needs(tools: &[Self]) -> BTreeMap<String, String> {
+        tools.iter().map(|tool| (tool.spec.schema.name.clone(), tool.capability.clone())).collect()
+    }
+
+    /// What a phone can do for a chat. The phone says which of these it offers now; what they are
+    /// called, what they take and that the person is asked first is decided here. A chat on a computer
+    /// can also ask for a file, which the person then picks. On the phone they attach it.
+    pub(crate) fn actions(offered: &BTreeSet<String>, paired: bool) -> Vec<Self> {
+        let text = |about: &str| json!({"type": "string", "description": about});
+        let mut actions = vec![
+            ("clipboard", "device_clipboard_read", "Read the text in this device's clipboard.", json!({}), &[][..]),
+            ("clipboard", "device_clipboard_write", "Put text on this device's clipboard, replacing what is there.",
+                json!({"content": text("Text to put there")}), &["content"]),
+            ("location", "device_get_location", "Get the current approximate location of this device.", json!({}), &[]),
+            ("calendar", "device_create_calendar_event", "Add an event to the calendar on this device.",
+                json!({"title": text("Title"), "start_iso": text("Start as ISO 8601 with time zone"),
+                    "end_iso": text("End as ISO 8601 with time zone, at most 31 days after the start"), "notes": text("Notes, if any")}),
+                &["title", "start_iso", "end_iso"]),
+        ];
+        if paired {
+            let path = || text("Name of the file, so that the person knows which one to pick");
+            actions.push(("files_read", "device_read_file", "Read a text file that the person picks on this device.",
+                json!({"path": path()}), &["path"]));
+            actions.push(("files_write", "device_write_file", "Write text to a file that the person picks on this device, replacing what is in it.",
+                json!({"path": path(), "content": text("The whole new text of the file")}), &["path", "content"]));
+            // Reading the calendar belongs to the data sources. Without them it is part of the calendar, as in earlier versions.
+            if !offered.contains(CAPABILITY) {
+                actions.push(("calendar", DeviceRead::Calendar.name(), "Find events in the calendar on this device, by default those of the next 24 hours.",
+                    json!({"start_iso": text("Start as ISO 8601 with time zone"), "end_iso": text("End as ISO 8601 with time zone, at most 31 days after the start")}), &[]));
+            }
+        }
+        actions.into_iter().filter(|(capability, ..)| offered.contains(*capability)).map(|(capability, name, description, fields, required)| Self {
+            capability: capability.into(), source: None,
+            spec: ToolSpec {
+                schema: ToolSchema { name: name.into(), description: description.into(),
+                    parameters: json!({"type": "object", "properties": fields, "required": required, "additionalProperties": false}) },
+                // Reading is not free of charge here either: what somebody copied or where they are is theirs to share.
+                tier: ToolTier::Core, domain: CapabilityDomain::System, read_only: false,
+            },
+        }).collect()
+    }
+
+    /// How a phone describes one of its actions to the computer that runs the chat.
+    pub(crate) fn offer(&self) -> Value {
+        let schema = &self.spec.schema;
+        json!({"name": schema.name, "description": schema.description, "parameters": schema.parameters,
+            "read_only": self.spec.read_only, "domain": "system", "tier": "core", "capability": self.capability})
+    }
+
     fn source(store: &Store, tool: DeviceRead, raw: &Value, paired: bool) -> Option<Self> {
         let source = Offer::read(store, tool, raw, paired)?;
         Some(Self { spec: source.spec(), source: Some(source), capability: CAPABILITY.into() })
@@ -74,8 +134,8 @@ impl Declaration {
             (body["deviceTools"].as_array(), false), (body["device_tools"].as_array(), false),
         ];
         for (raw, trusted_source) in entries.into_iter().flat_map(|(tools, bound)| tools.into_iter().flatten().map(move |raw| (raw, bound))) {
-            let Some(mut schema) = crate::core_llm_bridge::parse_tool_schema(raw.get("schema").unwrap_or(raw))
-                .or_else(|| crate::core_llm_bridge::parse_tool_schema(&json!({"name":raw["tool_id"],
+            let Some(mut schema) = tool_schema(raw.get("schema").unwrap_or(raw))
+                .or_else(|| tool_schema(&json!({"name":raw["tool_id"],
                     "parameters":raw["parameters"],"description":raw["description"]}))) else { continue };
             let capability = raw.str_non_empty(&["capability"]).unwrap_or("none");
             if let Some(tool) = DeviceRead::named(&schema.name) {
@@ -131,6 +191,8 @@ impl Channel {
             "tool_name":name,"arguments":args,"capability":tool.capability,
             "read_only":tool.spec.read_only,"expires_at_ms":expires,
         });
+        // The phone shows this when it asks its person.
+        if let Some(asked) = nola_engine::spoken_arguments(name, args) { frame["target_preview"] = json!(asked); }
         if let Some((host, client)) = &self.peer {
             let paired = json!({
                 "id":id,"call_id":id,"host_id":host,"client_id":client,
@@ -236,7 +298,7 @@ impl ToolHandler for Proxy {
                     code
                 } else { "device_tool_failed" });
             }
-            let msg = reply.str_non_empty(&["error", "output"]).unwrap_or(code);
+            let msg = reply.str_non_empty(&["error", "output"]).or_else(|| reply["output"].str_non_empty(&["error"])).unwrap_or(code);
             return ToolExecutionResult::err_structured(code, msg, None);
         }
         let output = reply.val_any(&["result","output","payload"]).unwrap_or(&reply);

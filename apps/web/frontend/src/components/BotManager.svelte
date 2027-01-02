@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onCoreChange } from '../lib/changes';
-    import { onDestroy, onMount, tick } from 'svelte';
+    import { onDestroy, onMount, tick, untrack } from 'svelte';
     import { api as webApi, ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { avatarInitial } from '../lib/avatarInitial';
@@ -43,6 +43,7 @@
         permission_profile?: string | null;
         enabled: boolean;
         mobile_accessible?: boolean;
+        show_in_composer?: boolean;
         tags?: string[];
         capabilities?: Capabilities;
         created_at_ms: number;
@@ -109,6 +110,7 @@
     let formPermissionProfile = $state('');
     let formEnabled = $state(true);
     let formMobileAccessible = $state(false);
+    let formInComposer = $state(true);
     let formCapabilities = $state<Capabilities>({});
     let formTags = $state<string[]>([]);
     let tagInput = $state('');
@@ -201,6 +203,7 @@
             formPermissionProfile = '';
             formEnabled = true;
             formMobileAccessible = false;
+            formInComposer = true;
             formCapabilities = {};
             formTags = [];
             return;
@@ -216,6 +219,7 @@
         formPermissionProfile = bot.permission_profile ?? '';
         formEnabled = bot.enabled !== false;
         formMobileAccessible = Boolean(bot.mobile_accessible);
+        formInComposer = bot.show_in_composer !== false;
         formCapabilities = { ...bot.capabilities };
         formTags = [...(bot.tags ?? [])];
     }
@@ -247,7 +251,7 @@
             || formBackend !== (bot?.execution_backend ?? '') || formModel !== (bot?.model_override ?? '')
             || formReasoningEffort !== (bot?.reasoning_effort ?? '')
             || formPermissionProfile !== (bot?.permission_profile ?? '')
-            || formEnabled !== (bot?.enabled !== false) || formMobileAccessible !== Boolean(bot?.mobile_accessible)
+            || formEnabled !== (bot?.enabled !== false) || formMobileAccessible !== Boolean(bot?.mobile_accessible) || formInComposer !== (bot?.show_in_composer !== false)
             || Boolean(tagInput.trim()) || JSON.stringify(formTags) !== JSON.stringify(bot?.tags ?? [])
             || JSON.stringify(formCapabilities) !== JSON.stringify(bot?.capabilities ?? {});
     }
@@ -282,6 +286,18 @@
     let readVersion = 0;
     const retired = (version: number, quiet: boolean) =>
         quiet && (version !== readVersion || saving || selecting || creating || dirtyDocs || hasSettingsEdits());
+    // The chat opens the Bot that it talks to.
+    const linkedBot = () => pageLocation.read().searchParams.get('bot');
+    $effect(() => {
+        const id = linkedBot();
+        if (id && !loading) untrack(() => { if (id !== selectedBot?.id && bots.some(bot => bot.id === id)) void selectBot(id); });
+    });
+    function showInAddress(id: string) {
+        const url = pageLocation.read();
+        if (url.searchParams.get('bot') === id) return;
+        url.searchParams.set('bot', id);
+        pageLocation.replace(url);
+    }
     async function loadBots(quiet = false) {
         if (saving || selecting) return;
         const version = ++readVersion;
@@ -293,7 +309,9 @@
             if (retired(version, quiet)) return;
             bots = res.bots ?? [];
             if (creating || dirtyDocs || hasSettingsEdits()) return;
-            const target = bots.find(bot => bot.id === selectedBot?.id) ?? bots[0];
+            const linked = selectedBot ? undefined : bots.find(bot => bot.id === linkedBot());
+            const target = linked ?? bots.find(bot => bot.id === selectedBot?.id) ?? bots[0];
+            if (linked) showingDetail = true;
             if (target) await selectBot(target.id, true, quiet);
             else clearEditor();
         } catch (cause) {
@@ -326,6 +344,7 @@
             if (!refresh || botId !== selectedBot?.id) activeTab = 'overview';
             creating = false;
             selectedBot = res.bot;
+            if (!refresh) showInAddress(res.bot.id);
             docs = res.docs;
             docDrafts = { ...docs };
             conflicts = {};
@@ -516,6 +535,7 @@
                 permission_profile: formPermissionProfile.trim() || null,
                 enabled: formEnabled,
                 mobile_accessible: formMobileAccessible,
+                show_in_composer: formInComposer,
                 tags: formTags,
                 capabilities: formCapabilities,
             };
@@ -869,6 +889,13 @@
                             <IdentityColorPicker bind:value={formColor} disabled={saving} />
                         </div>
                         <label class="bot-mobile-toggle-card">
+                            <input type="checkbox" role="switch" bind:checked={formInComposer} disabled={saving} data-testid="bot-in-composer" />
+                            <span class="bot-mobile-toggle-copy">
+                                <strong>{t($locale, 'botEditor.inComposerToggle')}</strong>
+                                <small>{t($locale, 'botEditor.inComposerHint')}</small>
+                            </span>
+                        </label>
+                        <label class="bot-mobile-toggle-card">
                             <input type="checkbox" role="switch" bind:checked={formMobileAccessible} disabled={saving} />
                             <span class="bot-mobile-toggle-copy">
                                 <strong>{t($locale, 'botEditor.allowMobileToggle')}</strong>
@@ -1102,6 +1129,7 @@
                         max="4"
                         step="0.05"
                         value={cropZoom}
+                        style:--share={(cropZoom - 1) / 3}
                         oninput={(e) => onCropZoomChange(Number((e.currentTarget as HTMLInputElement).value))}
                     />
                 </label>
@@ -1247,7 +1275,6 @@
     .bot-crop-preview { width: 44px; height: 44px; flex: none; border-radius: 50%; overflow: hidden; border: 1px solid var(--glass-rim); background: #0b0c10; display: flex; align-items: center; justify-content: center; }
     .bot-crop-preview img { flex: none; max-width: none; pointer-events: none; }
     .bot-crop-slider { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: var(--text-caption); color: var(--muted); }
-    .bot-crop-slider input { width: 100%; }
     .bot-crop-actions { display: flex; justify-content: flex-end; gap: 8px; }
     .bot-conflict { display: grid; min-width: 0; gap: 10px; font-size: var(--text-detail); }
     .bot-conflict pre { max-height: 25vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 12px; background: var(--canvas); border-radius: 10px; }

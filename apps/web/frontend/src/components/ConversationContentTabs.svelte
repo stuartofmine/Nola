@@ -548,7 +548,10 @@
         .topbar-title-bar { padding-inline: 0; }
         .title-group { gap: 2px; }
         .back-to-chat-btn ~ .content-tab-strip > .content-tab-pill:first-child { display: none; }
+    }
+    @media (pointer: coarse), (max-width: 600px) {
         .content-tab-pill { height: 42px; padding-inline: 12px 0; }
+        .content-tab-pill:not(:has(.tab-close-btn)) { padding-inline-end: 8px; }
         .content-tab-btn { min-height: 40px; }
         .tab-close-btn { min-width: 40px; min-height: 40px; font-size: var(--text-dialog); }
     }

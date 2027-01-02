@@ -59,7 +59,7 @@
 
 Nola の単一バイナリ Rust エージェント（`nola run --json --atif-trajectory`）は、Hugging Face の [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite)（モデル固定・オフライン隔離での **Terminal-Bench 2.1** 87 課題 ＋ **DeepSWE v1.1** 50 課題 ＝ **計 137 課題 / 411 試行**）において独立評価されています（ATIF-v1.7 軌跡監査：[**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola)）：
 
-- **総合 3 位（解決率 `66.9%`、95% CI `62.0%–72.1%`）** — 評価対象 30 ハーネス中で**統計的トップグループ（1 位タイ群）**に入り、同一課題セットのリファレンスである **OpenCode**（`66.8%`）・**Oppi**（`66.0%`）・**Grok Build**（`65.3%`）を上回る成績を記録。
+- **総合 3 位（解決率 `66.9%`、95% CI `62.0%–72.1%`）** — 評価対象 30 ハーネス中で**統計的トップグループ（1 位タイ群）**に入り、同一課題セットの **OpenCode**（`66.8%`）・**Oppi**（`66.0%`）・**Grok Build**（`65.3%`）と同水準。差は信頼区間よりはるかに小さい。
 - `DeepSeek-V4.1-Flash (low)` 構成では **DeepSWE v1.1 で `80.0%`（`40/50`）**、総合 **`77.4%`**（1 試行あたり平均 `$0.051`）を達成。
 
 ---
@@ -206,6 +206,12 @@ cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null
 node --test apps/web/tests/real_browser_e2e.mjs
 ./scripts/run_real_e2e_suite.sh
 ```
+
+---
+
+## 謝辞
+
+Nola の構造化パッチの解析と危険なコマンドの検出は [OpenAI Codex](https://github.com/openai/codex)（Apache-2.0）を改変したものです。Bot の `soul.md` / `agents.md` / `memory.md` というファイル構成は [OpenClaw](https://github.com/openclaw/openclaw) の慣例にならっています。設計にあたっては [OpenCode](https://github.com/anomalyco/opencode) と [pi](https://github.com/earendil-works/pi) の公開ソースも参考にしました。各プロジェクトに感謝します。含まれる第三者のコードは [THIRD_PARTY_NOTICES.md](../../LICENSES/THIRD_PARTY_NOTICES.md) を参照してください。
 
 ---
 

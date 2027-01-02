@@ -5,12 +5,25 @@
         loading?: boolean; disabled?: boolean; refresh: () => void; label?: string; element?: HTMLButtonElement;
     } = $props();
     const name = $derived(label ?? t($locale, 'data_sources.action.refresh'));
+    // It turns for the person who pressed it, long enough to be seen. A page that follows a change keeps still.
+    const SEEN_MS = 400;
+    let asked = $state(false), pressed = 0;
+    $effect(() => {
+        if (!asked || loading) return;
+        const timer = setTimeout(() => { asked = false; }, SEEN_MS - (performance.now() - pressed));
+        return () => clearTimeout(timer);
+    });
+    function press() {
+        if (disabled) return;
+        asked = true; pressed = performance.now();
+        if (!loading) refresh();
+    }
 </script>
 
-<button type="button" class="refresh-button" bind:this={element} {disabled} aria-disabled={disabled || loading} aria-busy={loading}
-    aria-label={name} title={name} onclick={() => { if (!loading && !disabled) refresh(); }}>
-    <span class:pending={loading}><PrototypeIcon name="refresh" size={16} /></span>
-    {#if loading}<span class="spinner" aria-hidden="true"></span>{/if}
+<button type="button" class="refresh-button" bind:this={element} {disabled} aria-disabled={disabled || loading} aria-busy={asked}
+    aria-label={name} title={name} onclick={press}>
+    <span class:pending={asked}><PrototypeIcon name="refresh" size={16} /></span>
+    {#if asked}<span class="spinner" aria-hidden="true"></span>{/if}
 </button>
 
 <style>

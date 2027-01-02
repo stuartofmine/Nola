@@ -11,9 +11,13 @@ import SwiftUI
 struct ChatModelMenuCatalog {
     let models: [ModelInfo]
     let details: [String: String]
+    /// The names of models that are turned off. A chat that used one still says which.
+    let offNames: [String: String]
 
     init(profiles: [IOSCanonicalModelProfile]) {
-        models = profiles.compactMap(ModelSelectionManager.modelInfo(from:))
+        // Nobody can chat with a model that makes pictures or videos.
+        models = profiles.filter { $0.onlyMedia != true }.compactMap(ModelSelectionManager.modelInfo(from:))
+        offNames = Dictionary(profiles.filter { !$0.enabled }.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
         let groups = Dictionary(grouping: models.filter { !$0.isLocal && !$0.isWebBackend }) {
             $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
@@ -121,6 +125,42 @@ struct ChatModelChoices: View {
 
     private func isSelected(_ model: ModelInfo) -> Bool {
         selectedModel?.id == model.id && selectedModel?.isLocal == model.isLocal
+    }
+}
+
+/// The Bots in the menu of the header. A Bot has its own memory, so a chat with messages keeps its partner.
+struct ChatBotChoices: View {
+    let directory: IOSBotDirectory
+    let current: AppleBotReplyIdentity?
+    let onHost: Bool
+    let hasMessages: Bool
+    let onSelect: (IOSBotRecord?, Bool) -> Void
+
+    var body: some View {
+        let text = AppleModelChoiceText(.current), bots = AppleBotText(.current)
+        section(directory.hostBots.isEmpty ? "Bot" : bots("device"), directory.localBots, fromHost: false)
+        section([bots("host"), directory.hostName].compactMap { $0 }.joined(separator: " · "), directory.hostBots, fromHost: true)
+        if current != nil, !onHost, !hasMessages {
+            Button { onSelect(nil, false) } label: { Label(text("withoutBot"), systemImage: "arrow.uturn.backward") }
+                .accessibilityIdentifier("chat.bot.none")
+        }
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, _ bots: [IOSBotRecord], fromHost: Bool) -> some View {
+        if !bots.isEmpty {
+            // A Bot of the computer always starts a conversation of its own there.
+            Section(hasMessages || fromHost ? title + " · " + AppleModelChoiceText(.current)("newChat") : title) {
+                ForEach(bots) { bot in
+                    Button { onSelect(bot, fromHost) } label: {
+                        if current?.id == bot.id, onHost == fromHost { Label(bot.name, systemImage: "checkmark.circle.fill") }
+                        else { Label(bot.name, image: NolaConcept.bots.asset) }
+                    }
+                    .disabled(directory.startingBot != nil)
+                    .accessibilityIdentifier("chat.bot." + bot.id)
+                }
+            }
+        }
     }
 }
 
@@ -261,6 +301,7 @@ struct ChatTopBar: View {
     let onShowRooms: () -> Void
     let conversationSubtitle: String
     let modelConnectionLabel: String
+    var stoppedModelName: String? = nil
     let modelSourceLabel: String
     let modelTint: Color
     var hostConnectionPhase: ChatHostConnectionPhase = .notApplicable
@@ -289,6 +330,7 @@ struct ChatTopBar: View {
     var verifyConversationID: String? = nil
     var onChooseHostProject: (() -> Void)? = nil
     var botIdentity: AppleBotReplyIdentity? = nil
+    var botChoices: ChatBotChoices? = nil
     var onOpenBotSettings: (() -> Void)? = nil
 
     private var actionForeground: Color {
@@ -344,8 +386,20 @@ struct ChatTopBar: View {
     private func botHeaderButton(_ bot: AppleBotReplyIdentity) -> some View {
         let subtitle = modelConnectionLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let isHost = selectedModel?.isWebBackend == true
-        Button {
-            onOpenBotSettings?()
+        Menu {
+            botChoices
+            if isHost {
+                if let onShowHostModels {
+                    Button(action: onShowHostModels) { Label(String(localized: "chat.host_workspace.models_section"), systemImage: "desktopcomputer") }
+                }
+            } else {
+                Text(verbatim: AppleModelChoiceText(.current)("botModel", ["name": bot.name]))
+                modelChoices
+            }
+            if let onOpenBotSettings {
+                Button(action: onOpenBotSettings) { Label(AppleBotText(.current)("settings"), systemImage: "person.crop.circle") }
+                    .accessibilityIdentifier("chat.bot.settings")
+            }
         } label: {
             HStack(spacing: 8) {
                 AppleBotAvatarBadge(bot: bot, size: 26)
@@ -374,8 +428,8 @@ struct ChatTopBar: View {
                         }
                     }
                 }
-                Image(systemName: "chevron.forward")
-                    .font(.caption2.weight(.semibold))
+                Image("nola-chevron-down").renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 9, height: 9)
                     .foregroundStyle(.secondary)
             }
             .padding(.leading, 7)
@@ -385,6 +439,7 @@ struct ChatTopBar: View {
             .hubGlass(in: Capsule(style: .continuous), showShadow: false)
             .contentShape(Capsule(style: .continuous))
         }
+        .menuStyle(.button)
         .buttonStyle(.nolaTactileControl)
         .accessibilityIdentifier("chat.bot.header")
     }
@@ -520,6 +575,7 @@ struct ChatTopBar: View {
                         Divider()
                     }
                 }
+                botChoices
                 modelChoices
             } label: {
                 HStack(spacing: 6) {
@@ -600,7 +656,7 @@ struct ChatTopBar: View {
     var actionsMenu: some View {
         Menu {
             if let onSearch {
-                Button(String(localized: "chat.search.loaded.title"), systemImage: "magnifyingglass", action: onSearch)
+                Button(String(localized: "chat.search.title"), systemImage: "magnifyingglass", action: onSearch)
                     .accessibilityIdentifier("chat.topbar.search")
             }
             if let conversationActions { IOSConversationActionButtons(actions: conversationActions) }
@@ -757,7 +813,9 @@ struct ChatTopBar: View {
     }
 
     private var currentModelShortLabel: String {
-        selectedModel == nil ? NSLocalizedString("model.not_selected", value: "No model selected", comment: "No selected model") : modelConnectionLabel
+        if selectedModel != nil { return modelConnectionLabel }
+        if let stoppedModelName { return stoppedModelName + " · " + AppleModelChoiceText(.current)("modelOff") }
+        return NSLocalizedString("model.not_selected", value: "No model selected", comment: "No selected model")
     }
 
     private var currentModelDetail: String? {
@@ -778,17 +836,4 @@ struct ChatTopBar: View {
         )
     }
 
-    private func headerIconButton(systemImage: String, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(.primary)
-                .frame(width: 44, height: 44)
-                .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
-        .accessibilityLabel(accessibilityLabel)
-        .help(accessibilityLabel)
-    }
 }

@@ -331,7 +331,8 @@ Core reducer 的直接 fixture 应位于 Rust 层；原生纵向 fixture 必须�
 不能仅将调用点改名或把旧接口留作 fallback。纯值接口保留各自所有者，不因共享文件名而误删。
 
 Swift 已移除可变 `AgentCoreV2Runtime` 与无消费者裸 dispatch/recovery envelope。纯上下文函数由
-`AgentCoreContextEngine` 核 context ABI 1，纯策略由 `AgentCoreToolPolicyResolver` 核 policy ABI 1；
+`AgentCoreContextEngine` 核 context ABI 1。手机能提供的工具、每次调用是否询问用户都由 Core 在回合内决定，
+客户端只报告自己具备的能力（剪贴板、位置、日历）并执行收到的请求，没有独立的工具目录和策略接口；
 执行入口可用性及打开数据库由 `IOSApplicationRuntime` 同时核 Application ABI 1 与服务协议 49。
 PersonalIntelligence 只核自己的 ABI 1，不借裸 Core 或 Application 的版本号。
 原 Swift reducer 权限往返 fixture 已改为隔离 Application 数据库，保留同资源会话授权重用、

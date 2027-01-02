@@ -4,16 +4,17 @@
 //! plus OAuth 2.1 PKCE/DCR token lifecycle wired to `nola-store::Vault`.
 
 mod common;
+pub mod loopback;
 pub mod oauth;
 pub mod transport;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 
 use common::{non_empty_str, KeyedLocks};
 
-use nola_store::Vault;
+use nola_store::{Store, Vault};
 use nola_tools::{ToolContext, ToolHandler};
 use nola_types::{
     sha256_hex, CapabilityDomain, McpServerConfig, ToolExecutionResult, ToolSchema, ToolSpec,
@@ -22,12 +23,7 @@ use nola_types::{
 use serde_json::{json, Value};
 use thiserror::Error;
 
-pub use oauth::{
-    discover_oauth_metadata, exchange_authorization_code, register_dynamic_client,
-    run_interactive_oauth_flow_with_options,
-    validate_browser_launch_url, DynamicClientRegistration, McpOAuthManager, OAuthMetadata,
-    OAuthTokenSet, PkceChallenge, DEFAULT_OAUTH_CALLBACK_TIMEOUT,
-};
+pub use oauth::{sign_in, McpOAuthManager, SignIn};
 pub use transport::{
     McpConnection, McpPrompt, McpPromptArgument, McpPromptMessage, McpResource,
     McpResourceContent, McpResourceTemplate, ProgressCallback,
@@ -41,12 +37,25 @@ pub enum McpError {
     Rpc { code: i64, message: String },
     #[error("mcp oauth error: {0}")]
     OAuth(String),
+    /// Nothing works until a person signs in to this server.
+    #[error("mcp sign-in needed: {0}")]
+    SignInNeeded(String),
     #[error("mcp request cancelled: {0}")]
     Cancelled(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+impl McpError {
+    /// What went wrong, without the words for a log.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Transport(text) | Self::OAuth(text) | Self::SignInNeeded(text) | Self::Cancelled(text) => text.clone(),
+            other => other.to_string(),
+        }
+    }
 }
 
 /// Canonical digest identifying an MCP server connection.
@@ -78,18 +87,24 @@ pub struct McpToolInfo {
     pub read_only: bool,
 }
 
+pub type McpTools = Vec<Arc<dyn ToolHandler>>;
+
 /// Manages active pooled MCP connections and OAuth token refreshes.
 pub struct McpManager {
     connections: Mutex<BTreeMap<String, (String, Arc<McpConnection>)>>,
     connect_locks: KeyedLocks,
-    discovering: Mutex<BTreeSet<String>>,
+    /// Everyone who waits for the tools of one server configuration. One thread asks for all of them.
+    discovering: Mutex<BTreeMap<String, Vec<mpsc::Sender<McpTools>>>>,
     disconnected: Mutex<BTreeSet<String>>,
     oauth: Option<Arc<McpOAuthManager>>,
+    store: Option<Store>,
 }
 
 impl McpManager {
-    pub fn new(vault: Option<Arc<Vault>>) -> Self {
+    /// With a `store`, the state of every server is written there for all pages and programs.
+    pub fn new(vault: Option<Arc<Vault>>, store: Option<Store>) -> Self {
         Self {
+            store,
             connections: Mutex::new(BTreeMap::new()),
             connect_locks: KeyedLocks::new(),
             discovering: Mutex::default(),
@@ -111,17 +126,14 @@ impl McpManager {
         drop(removed);
     }
 
-    pub fn evict_prefix(&self, prefix: &str) {
-        let removed: Vec<_> = {
-            let mut map = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-            let keys: Vec<String> = map
-                .keys()
-                .filter(|k| k.starts_with(prefix))
-                .cloned()
-                .collect();
-            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
-        };
-        drop(removed);
+    /// Closes the connections of servers that were removed, switched off or changed. A running call keeps its own.
+    pub fn keep_only(&self, servers: &[McpServerConfig]) {
+        let known: BTreeMap<&str, String> = servers.iter().filter(|s| s.enabled).map(|s| (s.id.as_str(), connection_digest(s))).collect();
+        let mut map = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        let gone: Vec<_> = map.iter().filter(|(id, (digest, _))| known.get(id.as_str()) != Some(digest)).map(|(id, _)| id.clone()).collect();
+        let closed: Vec<_> = gone.iter().filter_map(|id| map.remove(id)).collect();
+        drop(map);
+        drop(closed);
     }
 
     fn evict_if_transport_err(&self, server_id: &str, err: &McpError) {
@@ -322,27 +334,75 @@ impl McpManager {
         res
     }
 
-    /// Limit the caller's wait. A timed-out worker keeps its slot until the transport returns.
-    pub fn discover_tools_bounded(
-        self: &Arc<Self>, server: McpServerConfig, timeout: std::time::Duration,
-    ) -> Option<Vec<Arc<dyn ToolHandler>>> {
-        struct Slot(Arc<McpManager>, String);
-        impl Drop for Slot {
-            fn drop(&mut self) {
-                self.0.discovering.lock().unwrap().remove(&self.1);
+    /// Asks a server for its tools. Nobody has to wait for the answer: it is pooled and its state is recorded.
+    /// Callers that ask at the same time share one request, so none of them goes without tools.
+    /// The channel closes when the state is written.
+    pub fn discover(self: &Arc<Self>, server: McpServerConfig) -> mpsc::Receiver<McpTools> {
+        struct Waiting(Arc<McpManager>, String);
+        impl Waiting {
+            fn take(&self) -> Vec<mpsc::Sender<McpTools>> {
+                self.0.discovering.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1).unwrap_or_default()
             }
         }
-        if !self.discovering.lock().unwrap().insert(server.id.clone()) {
-            return None;
+        // Also after a panic nobody waits for a thread that is gone.
+        impl Drop for Waiting { fn drop(&mut self) { self.take(); } }
+        let (tx, rx) = mpsc::channel();
+        let key = connection_digest(&server);
+        {
+            let mut all = self.discovering.lock().unwrap_or_else(|e| e.into_inner());
+            let others = all.entry(key.clone()).or_default();
+            others.push(tx);
+            if others.len() > 1 { return rx; }
         }
-        let slot = Slot(Arc::clone(self), server.id.clone());
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new().spawn(move || {
-            let result = slot.0.discover_tools(&server);
-            drop(slot);
-            let _ = tx.send(result.ok());
-        }).ok()?;
-        rx.recv_timeout(timeout).ok().flatten()
+        let waiting = Waiting(Arc::clone(self), key);
+        let _ = std::thread::Builder::new().name("nola-mcp-discover".into()).spawn(move || {
+            let result = waiting.0.discover_tools(&server);
+            let waiters = waiting.take();
+            for waiter in &waiters { let _ = waiter.send(result.as_ref().map(Clone::clone).unwrap_or_default()); }
+            waiting.0.record(&server, result.err().as_ref());
+            drop(waiters);
+        });
+        rx
+    }
+
+    /// Writes what this contact showed. A server that changed meanwhile gets its own answer.
+    pub fn record(&self, server: &McpServerConfig, error: Option<&McpError>) {
+        let Some(store) = self.store.as_ref().filter(|_| !matches!(error, Some(McpError::Cancelled(_)))) else { return };
+        let mut state = match error {
+            Some(error) => json!({
+                "availability": if matches!(error, McpError::SignInNeeded(_)) { "authorization_required" } else { "unavailable" },
+                "error": error.reason().chars().take(600).collect::<String>(),
+            }),
+            None => {
+                let Ok(conn) = self.get_connection(&server.id) else { return };
+                let named = |items: Vec<(String, Option<String>)>| items.into_iter()
+                    .map(|(name, about)| (name, json!({"description": about.unwrap_or_default().chars().take(200).collect::<String>()})))
+                    .collect::<serde_json::Map<_, _>>();
+                let (resources, templates) = if conn.supports_resources() {
+                    (conn.list_resources().unwrap_or_default(), conn.list_resource_templates().unwrap_or_default())
+                } else { Default::default() };
+                let prompts = if conn.supports_prompts() { conn.list_prompts().unwrap_or_default() } else { Vec::new() };
+                json!({
+                    "availability": "available",
+                    "protocol_version": conn.protocol_version(),
+                    "tools": named(conn.list_tools().unwrap_or_default().iter()
+                        .filter_map(|tool| Some((non_empty_str(tool, "name")?, non_empty_str(tool, "description")))).collect()),
+                    "resources": named(resources.into_iter().map(|r| (r.name, r.description)).collect()),
+                    "resource_templates": named(templates.into_iter().map(|r| (r.name, r.description)).collect()),
+                    "prompts": named(prompts.into_iter().map(|p| (p.name, p.description)).collect()),
+                })
+            }
+        };
+        state["signed_in"] = json!(self.oauth.as_ref().is_some_and(|oauth| oauth.signed_in(&server.id)));
+        let key = nola_store::db::mcp_status_key(&server.id);
+        let _ = store.with_write_tx(|tx| {
+            let current = server.id.starts_with("plugin:")
+                || tx.mcp_record(&server.id)?.is_some_and(|row| connection_digest(&row.config) == connection_digest(server));
+            let known = tx.get_kv(&key)?;
+            if let Some(at) = known.as_ref().map(|known| &known["checked_at_ms"]).filter(|at| !at.is_null()) { state["checked_at_ms"] = at.clone(); }
+            if current && known.as_ref() != Some(&state) { tx.set_kv(&key, &state)?; }
+            Ok(())
+        });
     }
 
     /// List tools exposed by an MCP server and return `ToolHandler` adapters for `ToolRegistry`.
@@ -353,7 +413,7 @@ impl McpManager {
         cfg: &McpServerConfig,
     ) -> Result<Vec<Arc<dyn ToolHandler>>, McpError> {
         let conn = self.connect(cfg)?;
-        let raw_tools = conn.list_tools()?;
+        let raw_tools = conn.list_tools().inspect_err(|error| self.evict_if_transport_err(&cfg.id, error))?;
         let mut out: Vec<Arc<dyn ToolHandler>> = Vec::new();
         let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let server_prefix = sanitize_ident(&cfg.id);
@@ -690,6 +750,15 @@ struct McpToolAdapter {
     info: McpToolInfo,
 }
 
+impl McpToolAdapter {
+    fn failed(&self, code: &str, error: &McpError) -> ToolExecutionResult {
+        if !matches!(error, McpError::SignInNeeded(_)) { return ToolExecutionResult::err_structured(code, error.to_string(), None); }
+        self.manager.record(&self.config, Some(error));
+        ToolExecutionResult::err_structured("mcp_sign_in_needed",
+            format!("The person must sign in to '{}' again, on the MCP page of Nola. Do not retry before that.", self.config.name), None)
+    }
+}
+
 impl ToolHandler for McpToolAdapter {
     fn mcp_identity(&self) -> Option<(&str, &str, &str)> {
         Some((&self.config.id, "tool", &self.info.original_name))
@@ -713,9 +782,7 @@ impl ToolHandler for McpToolAdapter {
         }
         let conn = match self.manager.connect(&self.config) {
             Ok(c) => c,
-            Err(e) => {
-                return ToolExecutionResult::err_structured("mcp_connect_error", e.to_string(), None)
-            }
+            Err(e) => return self.failed("mcp_connect_error", &e),
         };
         match conn.call_tool_with_options(&self.info.original_name, args, ctx.cancel.clone(), None) {
             Ok(result) => {
@@ -750,7 +817,7 @@ impl ToolHandler for McpToolAdapter {
             }
             Err(e) => {
                 self.manager.evict_if_transport_err(&self.config.id, &e);
-                ToolExecutionResult::err_structured("mcp_call_error", e.to_string(), None)
+                self.failed("mcp_call_error", &e)
             }
         }
     }

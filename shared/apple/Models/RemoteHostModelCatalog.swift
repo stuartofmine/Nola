@@ -17,6 +17,8 @@ nonisolated enum AppleRemoteHostModelCatalog {
         let revision: UInt64
         let displayName: String
         let modelName: String
+        /// Core's answer: it only makes pictures or videos, so nobody can chat with it.
+        var onlyMedia = false
     }
     static func profiles(settings: [String: Any], expectedHostID: String?) throws -> [Profile] {
         struct Record: Decodable {
@@ -24,6 +26,7 @@ nonisolated enum AppleRemoteHostModelCatalog {
             let revision: UInt64
             let display_name: String
             let model_name: String
+            let only_media: Bool?
         }
         guard let hostID = (settings["host_identity"] as? [String: Any])?["id"] as? String,
               !hostID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -35,6 +38,6 @@ nonisolated enum AppleRemoteHostModelCatalog {
             throw Failure.invalidCatalog
         }
         return decoded.map { Profile(hostID: hostID, profileID: $0.profile_id, revision: $0.revision,
-                                     displayName: $0.display_name, modelName: $0.model_name) }
+                                     displayName: $0.display_name, modelName: $0.model_name, onlyMedia: $0.only_media == true) }
     }
 }

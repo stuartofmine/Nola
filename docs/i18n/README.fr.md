@@ -59,7 +59,7 @@ Les applications cloud ne peuvent pas accéder sereinement à vos dépôts locau
 
 Le binaire Rust autonome de Nola (`nola run --json --atif-trajectory`) est évalué indépendamment sur le [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite) de Hugging Face sur **137 tâches réelles d'ingénierie logicielle (411 essais)** issues de **Terminal-Bench 2.1** (87) et **DeepSWE v1.1** (50) à poids fixes et réseau isolé ([**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola)) :
 
-- **3e au classement général (`66.9%`, IC 95 % `62.0%–72.1%`)** — statistiquement dans le **groupe de tête (#1)** parmi 30 *harnesses* évalués, devant les références **OpenCode** (`66.8%`), **Oppi** (`66.0%`) et **Grok Build** (`65.3%`) sur le même sous-ensemble.
+- **3e au classement général (`66.9%`, IC 95 % `62.0%–72.1%`)** — statistiquement dans le **groupe de tête (#1)** parmi 30 *harnesses* évalués, au même niveau que **OpenCode** (`66.8%`), **Oppi** (`66.0%`) et **Grok Build** (`65.3%`) sur les mêmes tâches : les écarts sont bien inférieurs à l'intervalle de confiance.
 - **`80.0%` (`40/50`) sur DeepSWE v1.1** et **`77.4%` au global** avec `DeepSeek-V4.1-Flash (low)` pour seulement `$0.051` par essai.
 
 ---
@@ -205,6 +205,12 @@ cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null
 node --test apps/web/tests/real_browser_e2e.mjs
 ./scripts/run_real_e2e_suite.sh
 ```
+
+---
+
+## Remerciements
+
+L'analyse des patchs structurés et la détection des commandes dangereuses de Nola sont adaptées d'[OpenAI Codex](https://github.com/openai/codex) (Apache-2.0). Les fichiers `soul.md` / `agents.md` / `memory.md` d'un Bot suivent la convention d'[OpenClaw](https://github.com/openclaw/openclaw). Le code public d'[OpenCode](https://github.com/anomalyco/opencode) et de [pi](https://github.com/earendil-works/pi) a servi de référence pendant la conception. Merci à tous ces projets. Code tiers inclus : [THIRD_PARTY_NOTICES.md](../../LICENSES/THIRD_PARTY_NOTICES.md).
 
 ---
 

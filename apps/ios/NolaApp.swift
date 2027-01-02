@@ -164,21 +164,6 @@ struct NolaApp: App {
                   try service.credential(connectionID: connectionID, endpoint: endpoint, wireProtocol: wire).secret == secret else {
                 fatalError("Cloud fixture native credential verification failed")
             }
-            if environment["NOLA_REAL_IOS_UI_EXPERT_CAPTURE"] == "1" {
-                let custom = "Prefer accurate plain numbered astronomy sentences without headings."
-                var parameters = ModelParametersStore(applicationPort: runtime).loadParameters(for: model.id, isLocal: false)
-                parameters.responseStyle = .professional
-                parameters.customSystemPrompt = custom
-                try ModelParametersStore(applicationPort: runtime).saveParameters(parameters, for: model.id, isLocal: false)
-                // Expectations only: the runner creates the actual owned
-                // template resource by operating the production editor.
-                let expected: [String: Any] = ["templateName": "Native Capture Template",
-                    "templateContent": "Use accurate astronomy facts and preserve the user's BEGIN and END markers.", "customInstruction": custom,
-                    "styleInstruction": PromptTemplates.agentResponseStyle(.professional)]
-                let output = root.appendingPathComponent("native-capture-fixture.json")
-                try JSONSerialization.data(withJSONObject: expected, options: [.sortedKeys]).write(to: output, options: .atomic)
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: output.path)
-            }
         } catch {
             // Never include provider input or credentials in launch diagnostics.
             fatalError("Isolated cloud fixture credential publication failed")
@@ -234,7 +219,7 @@ struct NolaApp: App {
         ModelSelectionManager.addModel(hostModel)
         ModelSelectionManager.saveSelectedModel(hostModel)
         container.chatManager.selectModel(hostModel)
-        container.llmClient = ModelService(provider: provider)
+        container.host = provider
     }
 
     #endif

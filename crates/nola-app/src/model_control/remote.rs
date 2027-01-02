@@ -109,8 +109,9 @@ pub(super) fn catalog_entry(model: &Value, id: &str) -> ModelEntry {
         frequency_penalty: params["frequencyPenalty"].as_f64(),
         seed: params["seed"].as_i64(),
         stop_sequences: params["stopSequences"].as_str().filter(|text| !text.is_empty()).map(str::to_owned),
-        // Models with budgets name their levels concise, balanced and detailed.
-        reasoning_effort: crate::runtime_state::normalize_reasoning_effort(reasoning.str_any(&["defaultPreference", "defaultEffort"])),
+        // Models with budgets name their levels concise, balanced and detailed. A native client keeps the level with the other parameters.
+        reasoning_effort: crate::runtime_state::normalize_reasoning_effort(reasoning.str_any(&["defaultPreference", "defaultEffort"]))
+            .or_else(|| crate::conversation_model::read_level(params, || serde_json::from_value(reasoning["budgets"].clone()).ok())?),
         thinking_budgets: (reasoning["control"] == "budget").then(|| serde_json::from_value(reasoning["budgets"].clone()).ok()).flatten(),
         chat_output_token_field: capabilities.as_ref().and_then(|caps| caps.chat_output_token_field),
         sampling_requires_no_reasoning: capabilities.as_ref().is_some_and(|caps| caps.sampling_requires_no_reasoning),
@@ -133,22 +134,35 @@ fn profile_endpoint_valid(endpoint: &str) -> bool {
 pub(crate) fn native_budget(store: &Store, name: &str) -> Option<nola_types::ModelRouteConfig> {
     let id = name.strip_prefix("configured:").unwrap_or(name);
     let row = store.get_module_record::<Value>("model", id).ok()??;
+    let mut route = native_entry(&row)?.declared_route(row["model_name"].as_str()?, false);
+    route.connection_id = format!("configured:{id}");
+    route.endpoint.clear();
+    Some(route)
+}
+
+/// The same model with its address. The key comes with the request.
+pub(crate) fn native_route(store: &Store, cfg: &crate::config::AppliedConfig, row: &Value) -> Result<nola_types::ModelRouteConfig, String> {
+    let (Some(connection), Some(model)) = (native_entry(row), row["model_name"].as_str()) else { return Err("model_not_configured".into()) };
+    let mut route = connection.declared_route(model, cfg.network_policy.as_deref() != Some("deny"));
+    route.data_tier = nola_store::data_tier::connection_tier(store, &route.connection_id).map_err(|e| e.to_string())?;
+    Ok(route)
+}
+
+fn native_entry(row: &Value) -> Option<ConnectionConfig> {
     if row["runtime"] != "remote" || row["enabled"] == false || !row["deleted_at_ms"].is_null() { return None; }
     let mut source: Value = serde_json::from_str(row["source_json"].as_str()?).ok()?;
     if source.str_non_empty(&["connectionID"]).is_some() || source["endpointEnabled"] != true
         || source["modelEnabled"] != true || !active_chat_profile(&source) { return None; }
     let model = row.str_non_empty(&["model_name"])?;
     source["parameters"] = serde_json::from_str(row["parameters_json"].as_str().unwrap_or("{}")).ok()?;
-    let connection = ConnectionConfig {
-        id: format!("configured:{id}"),
-        endpoint: source.str_non_empty(&["baseURL"]).filter(|url| profile_endpoint_valid(url))?.to_owned(),
+    let address = source.str_non_empty(&["baseURL"]).filter(|url| profile_endpoint_valid(url))?;
+    Some(ConnectionConfig {
+        id: source.str_non_empty(&["endpointID"]).unwrap_or(address).to_owned(),
+        endpoint: address.to_owned(),
         protocol: source.str_non_empty(&["wireProtocol"]).map(str::to_owned),
         models: vec![catalog_entry(&source, model)],
         ..Default::default()
-    };
-    let mut route = connection.declared_route(model, false);
-    route.endpoint.clear();
-    Some(route)
+    })
 }
 
 fn drop_test_page_declarations(rows: &mut Vec<Value>, redeclared: &[(&str, &str, &str)], connection: &str) {
@@ -156,6 +170,8 @@ fn drop_test_page_declarations(rows: &mut Vec<Value>, redeclared: &[(&str, &str,
         crate::model_catalog::set_assessment(rows, model, protocol, "user_override", Value::Null);
     }
 }
+
+fn valid_key(key: &str) -> bool { !key.is_empty() && key.len() <= 8192 && key.bytes().all(|b| b.is_ascii_graphic()) }
 
 /// Replace only editable endpoints. The revision map covers removals as well as edits.
 pub fn replace_remote_catalog(
@@ -178,8 +194,10 @@ pub fn replace_remote_catalog(
     let mut revision = 0;
     let mut count = 0;
     let mut shown = HashMap::new();
+    let mut listed = HashSet::new();
     for profile in editable {
         let id = profile["id"].as_str().ok_or_else(conflict)?;
+        listed.extend(profile["endpoint"]["id"].as_str());
         shown.insert(id, &profile["executionCapabilities"]);
         if expected.get(id) != Some(&profile["revision"]) { return Err(conflict()); }
         revision = revision.max(profile["revision"].as_i64().ok_or_else(conflict)?);
@@ -196,6 +214,7 @@ pub fn replace_remote_catalog(
     let mut profiles = Vec::new();
     let mut profile_ids = HashSet::new();
     let mut best = None;
+    let mut rekeyed: Option<&str> = None;
     for (ep_idx, ep) in endpoints.iter().enumerate() {
         let id = ep.str_non_empty(&["id"]).ok_or_else(invalid)?;
         let protocol = ep.str_non_empty(&["wireProtocol"]).and_then(nola_types::ModelProtocol::parse)
@@ -209,8 +228,19 @@ pub fn replace_remote_catalog(
         }
         let endpoint = ep.str_non_empty(&["baseURL"]).ok_or_else(invalid)?;
         if !profile_endpoint_valid(endpoint) && conn.endpoint != endpoint { return Err(invalid()); }
-        conn.validate_endpoint_edit(endpoint, cfg.connection_extras.get(id), false)
+        // An address and its key are one edit, so an old key never goes to another server.
+        let key = ep.get("apiKey").filter(|key| !key.is_null())
+            .map(|key| key.as_str().map(str::trim).filter(|key| valid_key(key)).ok_or((400, json!({"error":"invalid_credential_request"})))).transpose()?;
+        let clears = ep["clearApiKey"] == true;
+        let changes_key = key.is_some() || clears;
+        if changes_key && (key.is_some() && clears || rekeyed.replace(id).is_some()) { return Err(invalid()); }
+        conn.validate_endpoint_edit(endpoint, cfg.connection_extras.get(id), changes_key)
             .map_err(|code| (400, json!({"error":code})))?;
+        if changes_key {
+            conn.api_key = key.map(str::to_owned);
+            conn.api_key_env = None;
+            if let Some(extras) = cfg.connection_extras.get_mut(id) { extras.credential_ref = None; }
+        }
         conn.endpoint = endpoint.into();
         conn.protocol = Some(protocol.as_str().into());
         let before = std::mem::take(&mut conn.models);
@@ -254,7 +284,10 @@ pub fn replace_remote_catalog(
             .map(|m| m.id.clone()).collect::<Vec<_>>()));
         cfg.llm.connections.push(conn);
     }
-    let removed = previous.into_keys().collect::<Vec<_>>();
+    // An endpoint without models is in no list, so its absence here is no wish to remove it.
+    let (gone, unlisted): (BTreeMap<_, _>, BTreeMap<_, _>) = previous.into_iter().partition(|(id, _)| listed.contains(id.as_str()));
+    preserved.extend(unlisted.into_values());
+    let removed = gone.into_keys().collect::<Vec<_>>();
     for id in &removed { cfg.connection_extras.remove(id); }
     let preserved_default = cfg.llm.default_model.take().filter(|d| {
         preserved.iter().any(|c| c.id == d.connection)
@@ -303,7 +336,8 @@ pub fn replace_remote_catalog(
             super::profiles::remove_connection(tx, id, now)?;
             super::edit::bump_credential_revision(tx, id)?;
         }
-        let config = prepare_model_edit(&vault, &cfg, before.as_ref(), None).map_err(StoreError::Other)?;
+        if let Some(id) = rekeyed { super::edit::bump_credential_revision(tx, id)?; }
+        let config = prepare_model_edit(&vault, &cfg, before.as_ref(), rekeyed).map_err(StoreError::Other)?;
         tx.set_kv(KV_APPLIED_CONFIG, &config)?;
         tx.set_kv(PROFILES, &Value::Array(profiles))?;
         Ok(true)
@@ -353,8 +387,7 @@ pub fn update_endpoint_credential(
     let conn = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id).ok_or_else(missing)?;
     conn.api_key = match (body["action"].as_str(), body.get("secret")) {
         (Some("clear"), None) => None,
-        (Some("replace"), Some(Value::String(key))) if !key.is_empty() && key.len() <= 8192
-            && key.bytes().all(|b| b.is_ascii_graphic()) => Some(key.clone()),
+        (Some("replace"), Some(Value::String(key))) if valid_key(key) => Some(key.clone()),
         _ => return Err((400, json!({"error":"invalid_credential_request"}))),
     };
     conn.api_key_env = None;

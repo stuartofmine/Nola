@@ -21,7 +21,9 @@ struct SettingsView: View {
     @AppStorage("aggregateCalendarNotifications") private var aggregateCalendarNotifications = true
     @AppStorage("notificationFrequency") private var notificationFrequency = "daily"
     @State private var archiveSaveFailed = false
+    @State private var compactionSaveFailed = false
     private var archiveDays: ApplePreferenceControl<Int> { container.archiveDaysControl }
+    private var compaction: ApplePreferenceControl<Int> { container.compactionControl }
     private var archiveSelection: Binding<Int> {
         archiveDays.binding(in: container.applicationRuntime) { saved in
             archiveSaveFailed = !saved
@@ -39,12 +41,13 @@ struct SettingsView: View {
                 content
             }
         }
-        .task { await archiveDays.refresh(from: container.applicationRuntime) }
+        .task { await refreshConversationControls() }
+        .onCoreChange([.settings]) { Task { await refreshConversationControls() } }
         .task { await refreshNotificationAuthorization() }
         .onChange(of: enableNotifications) { _, enabled in Task { await updateNotificationPreference(enabled: enabled) } }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
-            Task { await archiveDays.refresh(from: container.applicationRuntime) }
+            Task { await refreshConversationControls() }
             Task { await refreshNotificationAuthorization(returningToApp: true) }
         }
     }
@@ -127,6 +130,9 @@ struct SettingsView: View {
             settingsPage(title: NSLocalizedString(category.titleKey, comment: "General settings"), showsHeading: false) {
                 settingsSectionTitle(NSLocalizedString("settings.navigation.appearance", comment: "Appearance section"))
                 NolaSettingsCard { appearanceControls }
+                IOSAnsweringSection(core: container.applicationRuntime)
+                settingsSectionTitle(NSLocalizedString("personal.intelligence.source.conversations", value: "Conversations", comment: "Conversation settings section"))
+                NolaSettingsCard { conversationControls }
                 settingsSectionTitle(NSLocalizedString("settings.language", value: "Language", comment: "Language section"))
                 NolaSettingsCard {
                     Button {
@@ -249,33 +255,56 @@ struct SettingsView: View {
             NolaDivider()
             Text(AppleUIFontPreference.pickerTitle).font(.body.weight(.medium))
             AppleUIFontPicker().labelsHidden().pickerStyle(.segmented)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+    }
+
+    private var conversationControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            conversationChoice(
+                NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive inactive conversations setting"),
+                archiveDays, selection: archiveSelection, saveFailed: archiveSaveFailed, identifier: "settings.conversations.autoArchive",
+                choices: CorePresentationPolicy.archiveChoices(including: archiveDays.value).map { days in
+                    .init(id: days, title: days == 0
+                        ? NSLocalizedString("settings.conversations.auto_archive_off", value: "Never", comment: "Disable auto-archive")
+                        : String(format: NSLocalizedString("settings.conversations.auto_archive_days", value: "After %d days without user input", comment: "Auto-archive threshold in days"), days))
+                }
+            )
+            NolaDivider()
+            conversationChoice(
+                NSLocalizedString("chat.more_settings.auto_compact_trigger", value: "Auto-compact trigger", comment: "Auto-compact threshold setting"),
+                compaction, selection: compaction.binding(in: container.applicationRuntime) { compactionSaveFailed = !$0 },
+                saveFailed: compactionSaveFailed, identifier: "chat.preferences.compaction",
+                choices: CorePresentationPolicy.compactionChoices(including: compaction.value).map { .init(id: $0, title: "\($0)%") }
+            )
             NolaDivider()
             Text(AppleRemoteHostTimeoutPreference.pickerTitle).font(.body.weight(.medium))
             AppleRemoteHostTimeoutPicker().labelsHidden().pickerStyle(.segmented)
-            NolaDivider()
-            VStack(alignment: .leading, spacing: 6) {
-                let title = NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive inactive conversations setting")
-                Text(title).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                NolaMenuField(
-                    title: title,
-                    selection: archiveSelection,
-                    choices: CorePresentationPolicy.archiveChoices(including: archiveDays.value).map { days in
-                        .init(id: days, title: days == 0
-                            ? NSLocalizedString("settings.conversations.auto_archive_off", value: "Never", comment: "Disable auto-archive")
-                            : String(format: NSLocalizedString("settings.conversations.auto_archive_days", value: "After %d days without user input", comment: "Auto-archive threshold in days"), days))
-                    }
-                )
-                .disabled(!archiveDays.canEdit)
-                .accessibilityIdentifier("settings.conversations.autoArchive")
-                if archiveDays.readFailed {
-                    Text("settings.preference.read_failed").font(.footnote).foregroundStyle(.secondary)
-                    Button("common.retry") { Task { await archiveDays.refresh(from: container.applicationRuntime) } }
-                } else if archiveSaveFailed {
-                    Text("settings.preference.save_failed").font(.footnote).foregroundStyle(.secondary)
-                }
-            }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
+    }
+
+    private func conversationChoice(
+        _ title: String, _ control: ApplePreferenceControl<Int>, selection: Binding<Int>, saveFailed: Bool,
+        identifier: String, choices: [NolaMenuField<Int>.Choice]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            NolaMenuField(title: title, selection: selection, choices: choices)
+                .disabled(!control.canEdit)
+                .accessibilityIdentifier(identifier)
+            if control.readFailed {
+                Text("settings.preference.read_failed").font(.footnote).foregroundStyle(.secondary)
+                Button("common.retry") { Task { await control.refresh(from: container.applicationRuntime) } }
+            } else if saveFailed {
+                Text("settings.preference.save_failed").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func refreshConversationControls() async {
+        await archiveDays.refresh(from: container.applicationRuntime)
+        await compaction.refresh(from: container.applicationRuntime)
     }
 
     private func settingsPage<Content: View>(title: String, showsHeading: Bool = true, topInset: CGFloat = DesignTokens.spacing_lg, @ViewBuilder content: () -> Content) -> some View {
@@ -447,6 +476,8 @@ struct SettingsView: View {
             }
             if !runtime.clearIntelligence() { ok = false; logger.log(.warn, "SettingsView", "Failed to clear PersonalIntelligenceCore store") }
             attempt("Failed to clear uploaded documents") { _ = try runtime.deleteProductSetting(key: "assistant.uploaded_documents") }
+            attempt("Failed to clear prompt templates") { _ = try runtime.deleteProductSetting(key: "prompt.templates") }
+            attempt("Failed to clear custom instructions") { _ = try runtime.saveAnswering(instructions: "") }
             attempt("Failed to clear memories") {
                 let memories = try runtime.listMemories()
                 if !memories.isEmpty { _ = try runtime.replaceMemories(expected: memories, candidates: [], deletedAtMs: clearedAtMs) }
@@ -485,12 +516,6 @@ struct SettingsView: View {
             do { try notificationManager.clearAll() }
             catch { completelyCleared = false; container.logger.log(.warn, "SettingsView", "Failed to clear notifications", metadata: ["error": error.localizedDescription]) }
         }
-        if let promptTemplates = container.promptTemplates {
-            for template in promptTemplates.templates where !template.isBuiltIn {
-                do { try promptTemplates.deleteTemplate(id: template.id) }
-                catch { completelyCleared = false; container.logger.log(.warn, "SettingsView", "Failed to clear custom prompt template", metadata: ["error": error.localizedDescription]) }
-            }
-        }
         for localModel in Array(container.modelDownloader.downloadedModels) {
             do { try await container.modelDownloader.deleteModelAsync(localModel) }
             catch { completelyCleared = false; container.logger.log(.warn, "SettingsView", "Failed to delete local model", metadata: ["error": error.localizedDescription]) }
@@ -509,10 +534,8 @@ struct SettingsView: View {
         _ = KeychainService.delete(service: "nola.llm", account: "baseURL")
         _ = KeychainService.delete(service: "nola.llm", account: "apiKey")
         container.chatManager.selectedModelInfo = nil
-        container.useLocalModel = false
         container.configurationModel = nil
         container.reconfigureIfPossible(selectedModel: nil)
-        container.summaryStorage.clearAllSummaries()
         return completelyCleared
     }
 
@@ -559,7 +582,7 @@ private struct NolaSettingsStatusBanner: View {
     }
 }
 
-private struct NolaSettingsCard<Content: View>: View {
+struct NolaSettingsCard<Content: View>: View {
     private let content: Content
     private let tint: Color?
 
@@ -707,10 +730,6 @@ private struct NolaSettingsDivider: View {
 
 // MARK: - Mobile Bots Settings View
 
-nonisolated private struct IOSBotListCommand: Encodable, Sendable {
-    let type = "bots_list"
-}
-
 nonisolated private struct IOSBotGetCommand: Encodable, Sendable {
     let type = "bot_get"
     let bot_id: String
@@ -751,6 +770,7 @@ nonisolated private struct IOSBotUpsertCommand: Encodable, Sendable, Equatable {
     let permission_profile: String?
     let tags: [String]
     let enabled: Bool
+    let show_in_composer: Bool
     let capabilities: AppleBotCapabilities
 }
 
@@ -784,103 +804,27 @@ nonisolated struct IOSBotAck: Decodable, Sendable {
     let ok: Bool?
 }
 
-nonisolated private struct IOSBotConversationCreateCommand: Encodable, Sendable {
-    let type = "bot_conversation_create"
-    let bot_id: String
-    let conversation_id: String
-}
-
-nonisolated struct IOSBotRecord: Decodable, Identifiable, Equatable, Sendable {
-    let id: String
-    let name: String
-    let description: String
-    let avatar_color: String?
-    let avatar_image: String?
-    let workspace_path: String?
-    let model_override: String?
-    /// Core: the chosen model was removed or turned off.
-    let model_missing: Bool?
-    let reasoning_effort: String?
-    let permission_profile: String?
-    let enabled: Bool?
-    let updated_at_ms: Int64?
-    let mobile_accessible: Bool?
-    let tags: [String]?
-    let capabilities: AppleBotCapabilities?
-}
-
-nonisolated private struct IOSBotListEnvelope: Decodable, Sendable {
-    let bots: [IOSBotRecord]
-}
-
-nonisolated private struct IOSBotConversationCreated: Decodable, Sendable {
-    let conversation_id: String
-    let bot: IOSBotRecord?
-}
-
-nonisolated enum IOSRemoteBotAPI {
-    static func list(_ client: AppleRemoteHostEndpoint) async throws -> [IOSBotRecord] {
-        let response = try await AppleRemoteHostHTTP.sendDecodable(
-            IOSBotListEnvelope.self, endpoint: client, url: client.url(path: "bots"), timeout: 10
-        )
-        return response.bots
-    }
-
-    static func create(_ client: AppleRemoteHostEndpoint, botID: String, id: UUID) async throws -> IOSHostBotBinding {
-        guard !botID.isEmpty, ![".", ".."].contains(botID), !botID.contains("/") else {
-            throw URLError(.badURL)
-        }
-        let url = client.url(path: "bots").appending(component: botID).appending(component: "conversations")
-        let receipt = try await AppleRemoteHostHTTP.sendDecodable(
-            IOSBotConversationCreated.self, endpoint: client, url: url, method: "POST", timeout: 15,
-            jsonBody: ["conversation_id": id.uuidString], encryptBody: true
-        )
-        guard UUID(uuidString: receipt.conversation_id) == id,
-              let bot = receipt.bot, bot.id == botID,
-              let permission = ApplePermissionMode(rawValue: bot.permission_profile ?? "workspace_auto")
-        else { throw URLError(.badServerResponse) }
-        return IOSHostBotBinding(
-            conversationID: id,
-            identity: AppleBotReplyIdentity(id: bot.id, name: bot.name, avatarColor: bot.avatar_color, avatarImage: bot.avatar_image),
-            permission: permission, modelOverride: bot.model_override
-        )
-    }
-}
-
 private struct IOSBotsSettingsView: View {
     var onOpenConversation: ((String) -> Void)?
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
-    @State private var localBots: [IOSBotRecord] = []
-    @State private var hostBots: [IOSBotRecord] = []
-    @State private var connectedHostName: String?
-    @State private var listedHostID: String?
-    @State private var loadRevision = 0
-    @State private var pendingHostBot: (host: String, binding: IOSHostBotBinding)?
-    @State private var loading = true
-    @State private var startingBot: (id: String, fromHost: Bool)?
-    @State private var errorMessage: String?
+    @State private var directory = IOSBotDirectory()
     @State private var showsCreateSheet = false
     @State private var editingBotID: String?
 
     @Environment(\.locale) private var locale
     private var botCopy: AppleBotText { AppleBotText(locale) }
 
-    private func activeHostCredentials() -> (hostID: String, baseURL: URL, token: String, name: String, pinnedSHA256: String?)? {
-        guard let host = WebAgentProvider.activePairedHostCredentials(), !host.hostID.isEmpty else { return nil }
-        return (host.hostID, host.baseURL, host.token, host.displayName, host.pinnedCertificateSHA256)
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let errorMessage, !errorMessage.isEmpty {
+                if let errorMessage = directory.errorMessage, !errorMessage.isEmpty {
                     NolaSettingsStatusBanner(message: errorMessage, isError: true) {
-                        self.errorMessage = nil
+                        directory.errorMessage = nil
                     }
                 }
 
-                if loading && localBots.isEmpty && hostBots.isEmpty {
+                if directory.loading && directory.localBots.isEmpty && directory.hostBots.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
                         Text(botCopy("loading"))
@@ -889,7 +833,7 @@ private struct IOSBotsSettingsView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 32)
-                } else if localBots.isEmpty && hostBots.isEmpty {
+                } else if directory.localBots.isEmpty && directory.hostBots.isEmpty {
                     NolaEmptyPage(icon: "cpu", title: LocalizedStringKey(botCopy("empty")), message: LocalizedStringKey(botCopy("emptyMobile"))) {
                         Button { showsCreateSheet = true } label: {
                             Label(botCopy("newBot"), systemImage: "plus")
@@ -897,32 +841,32 @@ private struct IOSBotsSettingsView: View {
                         .accessibilityIdentifier("settings.bots.add")
                     }
                 } else {
-                    if !localBots.isEmpty {
+                    if !directory.localBots.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            if !hostBots.isEmpty {
+                            if !directory.hostBots.isEmpty {
                                 Text(botCopy("device"))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 4)
                             }
-                            ForEach(localBots) { bot in
+                            ForEach(directory.localBots) { bot in
                                 botRowCard(bot, isHostBot: false)
                             }
                         }
                     }
 
-                    if !hostBots.isEmpty {
+                    if !directory.hostBots.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 6) {
                                 Image(systemName: "desktopcomputer")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.secondary)
-                                Text([botCopy("host"), connectedHostName].compactMap { $0 }.joined(separator: " · "))
+                                Text([botCopy("host"), directory.hostName].compactMap { $0 }.joined(separator: " · "))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                             }
                             .padding(.horizontal, 4)
-                            ForEach(hostBots) { bot in
+                            ForEach(directory.hostBots) { bot in
                                 botRowCard(bot, isHostBot: true)
                             }
                         }
@@ -949,7 +893,7 @@ private struct IOSBotsSettingsView: View {
         .sheet(isPresented: $showsCreateSheet) {
             IOSBotSettingsEditorSheet(botID: nil) {
                 NotificationCenter.default.post(name: Notification.Name("NolaIOSBotDidChange"), object: nil)
-                Task { await loadBots() }
+                Task { await directory.load(container) }
             }
             .environmentObject(container)
         }
@@ -960,14 +904,14 @@ private struct IOSBotsSettingsView: View {
             if let bid = editingBotID {
                 IOSBotSettingsEditorSheet(botID: bid) {
                     NotificationCenter.default.post(name: Notification.Name("NolaIOSBotDidChange"), object: nil)
-                    Task { await loadBots() }
+                    Task { await directory.load(container) }
                 }
                 .environmentObject(container)
             }
         }
-        .task { await loadBots(retry: false) }
-        .onCoreChange([.agents, .models]) { Task { await loadBots(retry: false) } }
-        .refreshable { await loadBots(retry: true) }
+        .task { await directory.load(container, retry: false) }
+        .onCoreChange([.agents, .models]) { Task { await directory.load(container, retry: false) } }
+        .refreshable { await directory.load(container, retry: true) }
     }
 
     @ViewBuilder
@@ -1038,7 +982,7 @@ private struct IOSBotsSettingsView: View {
                 Task { await startConversation(with: bot, isHostBot: isHostBot) }
             } label: {
                 HStack(spacing: 6) {
-                    if startingBot?.id == bot.id && startingBot?.fromHost == isHostBot {
+                    if directory.startingBot?.id == bot.id && directory.startingBot?.fromHost == isHostBot {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: bot.enabled == false ? "pause.circle.fill" : "bubble.left.and.bubble.right.fill")
@@ -1050,132 +994,17 @@ private struct IOSBotsSettingsView: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
-            .disabled(startingBot != nil || bot.enabled == false)
+            .disabled(directory.startingBot != nil || bot.enabled == false)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), showShadow: true)
     }
 
-    private func loadBots(retry: Bool = false) async {
-        loadRevision &+= 1
-        let revision = loadRevision
-        loading = true
-        errorMessage = nil
-        defer { if loadRevision == revision { loading = false } }
-
-        do {
-            let envelope: IOSBotListEnvelope = try await container.applicationRuntime.executeQueryAsync(IOSBotListCommand())
-            guard !Task.isCancelled, revision == loadRevision else { return }
-            localBots = envelope.bots
-        } catch {
-            guard !Task.isCancelled, revision == loadRevision else { return }
-            errorMessage = error.localizedDescription
-        }
-        // Local bots are ready immediately; do not block local Bot creation while probing a remote Host.
-        if loadRevision == revision { loading = false }
-
-        guard let host = activeHostCredentials() else {
-            clearHostBots()
-            return
-        }
-        if listedHostID != host.hostID { clearHostBots() }
-        do {
-            let client = try WebAgentProvider.makeEndpoint(
-                baseURL: host.baseURL, token: host.token, pinnedCertificateSHA256: host.pinnedSHA256
-            )
-            let bots = try await IOSHostReadGate.read(from: host.baseURL, retry: retry) {
-                try await IOSRemoteBotAPI.list(client)
-            }
-            guard !Task.isCancelled, revision == loadRevision else { return }
-            guard activeHostCredentials()?.hostID == host.hostID else {
-                clearHostBots()
-                return
-            }
-            hostBots = bots
-            listedHostID = host.hostID
-            connectedHostName = host.name
-        } catch {
-            guard !Task.isCancelled, revision == loadRevision else { return }
-            clearHostBots()
-        }
-    }
-
-    private func clearHostBots() {
-        hostBots = []
-        listedHostID = nil
-        connectedHostName = nil
-    }
-
-    private func startHostConversation(with bot: IOSBotRecord) async throws -> String {
-        guard let host = activeHostCredentials(), host.hostID == listedHostID,
-              let store = container.conversationStore as? any ConfiguredConversationCreationStore else {
-            throw URLError(.notConnectedToInternet)
-        }
-        let settings = try await WebAgentProvider.fetchHostAgentSettings(
-            baseURL: host.baseURL, token: host.token, pinnedCertificateSHA256: host.pinnedSHA256,
-            modelsOnly: true, expectedHostID: host.hostID, retry: true
-        )
-        guard settings.host_identity?.id == host.hostID,
-              settings.host_identity?.permission_protocol_version == WebAgentProvider.hostPermissionProtocolVersion,
-              activeHostCredentials()?.hostID == host.hostID else {
-            throw URLError(.badServerResponse)
-        }
-        let binding: IOSHostBotBinding
-        let recovering: Bool
-        if let pending = pendingHostBot, pending.host == host.hostID, pending.binding.identity.id == bot.id {
-            binding = pending.binding
-            recovering = true
-        } else {
-            recovering = false
-            let client = try WebAgentProvider.makeEndpoint(
-                baseURL: host.baseURL, token: host.token, pinnedCertificateSHA256: host.pinnedSHA256
-            )
-            binding = try await IOSRemoteBotAPI.create(client, botID: bot.id, id: UUID())
-            pendingHostBot = (host.hostID, binding)
-        }
-        guard let current = activeHostCredentials(), current.hostID == host.hostID,
-              current.baseURL == host.baseURL, current.pinnedSHA256 == host.pinnedSHA256 else {
-            throw URLError(.notConnectedToInternet)
-        }
-        let model = ModelSelectionManager.webBackendModel(
-            baseURL: host.baseURL.absoluteString, pinnedCertificateSHA256: host.pinnedSHA256
-        )
-        let parameters = ModelParametersStore.shared.loadParameters(for: model.id, isLocal: false)
-        try await Task.detached(priority: .userInitiated) {
-            try store.attachHostBot(binding, model: model, parameters: parameters, recovering: recovering)
-        }.value
-        pendingHostBot = nil
-        return binding.conversationID.uuidString
-    }
-
     private func startConversation(with bot: IOSBotRecord, isHostBot: Bool) async {
-        guard startingBot == nil, bot.enabled != false else { return }
-        startingBot = (bot.id, isHostBot)
-        errorMessage = nil
-        defer { startingBot = nil }
-        do {
-            let convID: String
-            if isHostBot {
-                convID = try await startHostConversation(with: bot)
-            } else {
-                let clientConvID = UUID().uuidString
-                let created: IOSBotConversationCreated = try await container.applicationRuntime.executeMutationAsync(
-                    IOSBotConversationCreateCommand(bot_id: bot.id, conversation_id: clientConvID)
-                )
-                convID = created.conversation_id
-                // The same Core header resolver initializes the model when
-                // opening any unconfigured Bot conversation, including this one.
-            }
-            dismiss()
-            onOpenConversation?(convID)
-        } catch IOSApplicationRuntimeError.rejected("bot_paused") {
-            errorMessage = botCopy("paused")
-        } catch IOSApplicationRuntimeError.rejected("bot_settings_changed") {
-            errorMessage = botCopy("createFailed")
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+        guard let id = await directory.start(bot, fromHost: isHostBot, container) else { return }
+        dismiss()
+        onOpenConversation?(id)
     }
 }
 
@@ -1200,6 +1029,7 @@ struct IOSBotSettingsEditorSheet: View {
     @State private var capabilities = AppleBotCapabilities()
     @State private var tagsText = ""
     @State private var enabled = true
+    @State private var showInComposer = true
     @State private var modelOverride = ""
     @State private var reasoningEffort = ""
     @State private var permissionProfile = ""
@@ -1236,7 +1066,7 @@ struct IOSBotSettingsEditorSheet: View {
             description: description.trimmingCharacters(in: .whitespacesAndNewlines),
             avatar_color: color.rawValue, avatar_image: avatarImage ?? "", model_override: modelOverride,
             reasoning_effort: reasoningEffort, permission_profile: permissionProfile,
-            tags: tags, enabled: enabled, capabilities: capabilities
+            tags: tags, enabled: enabled, show_in_composer: showInComposer, capabilities: capabilities
         )
     }
 
@@ -1492,6 +1322,9 @@ struct IOSBotSettingsEditorSheet: View {
             }
         }
         Section {
+            Toggle(botCopy("inComposerToggle"), isOn: $showInComposer).accessibilityIdentifier("settings.bots.composer")
+        } footer: { Text(botCopy("inComposerHint")) }
+        Section {
             Picker(botCopy("permissionProfile"), selection: $permissionProfile) {
                 Text(botCopy("inherit")).tag("")
                 ForEach(ApplePermissionMode.allCases) { mode in
@@ -1562,6 +1395,7 @@ struct IOSBotSettingsEditorSheet: View {
         let bot = detail.bot
         settingsRevision = bot.updated_at_ms
         enabled = bot.enabled ?? true
+        showInComposer = bot.show_in_composer ?? true
         name = bot.name
         description = bot.description
         color = .init(core: bot.avatar_color)

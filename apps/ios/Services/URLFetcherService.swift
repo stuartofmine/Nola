@@ -352,20 +352,6 @@ extension URLDataSource: ReadableDataSource {
 }
 
 extension URLFetcherService {
-    public func detectFormatAndPreview(urlString: String, preferredFormat: URLDataFormat? = nil, securityBookmarkData: Data? = nil) async throws -> (format: URLDataFormat, preview: [RawEvent], description: String?) {
-        guard let url = URL(string: urlString) else { throw URLFetcherError.invalidURL }
-        if url.isFileURL {
-            var source = URLDataSource(url: urlString, format: preferredFormat ?? .html, kind: url.hasDirectoryPath ? .folder : .file, name: url.lastPathComponent.isEmpty ? "Local Data Source" : url.lastPathComponent)
-            source.securityBookmarkData = securityBookmarkData
-            let preview = try localFileEvents(from: source, limit: 5)
-            let desc = url.hasDirectoryPath
-                ? (preview.isEmpty ? nil : String(format: NSLocalizedString("sources.folder.count", comment: "Folder preview count"), preview.count))
-                : String(format: NSLocalizedString("sources.file.read", comment: "File preview"), url.lastPathComponent)
-            return (preferredFormat ?? .html, preview, desc)
-        }
-        return try await detectRemoteFormat(url, preferredFormat: preferredFormat)
-    }
-
     /// Capture one bounded read for the preview, record count and validation
     /// contract. A second fetch could see a different version of a live feed.
     func validateDraft(_ draft: URLDataSource, preferredFormat: URLDataFormat?) async throws
@@ -633,21 +619,6 @@ public final class URLFetcherService: ObservableObject {
         let actor = AgentCoreResourceAccess.localPrincipal(), ownerID = source.accessOwnerID ?? actor.id
         let resource = AgentCoreManagedResourceIdentity(kind: .dataSource, resourceID: source.id.uuidString.lowercased(), owner: .init(kind: "local_user", id: ownerID), revision: max(1, source.accessRevision), contentDigest: nil)
         return AgentCoreResourceAccess.evaluate(resource: resource, permission: permission, grants: source.accessGrants, actor: actor)?.allowed ?? (ownerID == actor.id)
-    }
-
-    @MainActor
-    public func addSource(_ source: URLDataSource) throws {
-        let effectiveLimit = max(1, maxURLs)
-        guard sources.count < effectiveLimit else { throw URLFetcherError.tooManySources(max: effectiveLimit) }
-        guard let url = URL(string: source.url) else { throw URLFetcherError.invalidURL }
-        if url.scheme != "https" { logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.5a5f0ecf", comment: "AUTOGEN"), metadata: ["url": source.url]) }
-        var (normalized, didChange) = validatedScheduleFields(for: source)
-        normalized = sourceOwnedByLocalPrincipal(normalized)
-        if didChange {
-            logger.log(.info, "URLFetcher", "Normalized schedule fields on add", metadata: ["name": normalized.name, "id": normalized.id.uuidString, "freq": normalized.scheduleFrequency ?? "nil", "timeISO": normalized.scheduledTimeISO ?? "nil"])
-        }
-        sources.append(normalized); persistSource(normalized); notifySourcesUpdated()
-        logger.log(.info, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.371f0e30", comment: "AUTOGEN"), metadata: ["name": source.name, "url": source.url])
     }
 
     @MainActor
@@ -993,8 +964,6 @@ public final class URLFetcherService: ObservableObject {
         return fileURL.lastPathComponent
     }
 
-    public func shouldFetchNow(_ source: URLDataSource) -> Bool { source.dueOccurrence(at: .now) != nil }
-    public func getScheduledSources() -> [URLDataSource] { sources.filter { $0.isScheduledAutomation && shouldFetchNow($0) } }
     public func getConfiguredScheduledSources() -> [URLDataSource] { sources.filter { $0.enabled && $0.isScheduledAutomation } }
 
     public func fetchAllEvents() async throws -> [RawEvent] {

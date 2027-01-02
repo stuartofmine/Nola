@@ -2048,7 +2048,7 @@ fn try_handle_im_slash_command_inner(
             }
             Some(lines.join("\n"))
         }
-        "/compact" => match nola_engine::compact_session_now(store, None, None, &cur_sid) {
+        "/compact" => match crate::compact(store, &cur_sid) {
             Ok(val) => {
                 let get_u64 = |k: &str| val.get(k).and_then(Value::as_u64).unwrap_or(0).to_string();
                 let (before_msgs, after_msgs, tok_before, tok_after) = (get_u64("before_messages"), get_u64("after_messages"), get_u64("tokens_before"), get_u64("tokens_after"));

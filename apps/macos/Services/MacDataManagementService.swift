@@ -512,7 +512,6 @@ final class MacDataManagementService {
             try automationStore.replaceAllThrowing(backup.automations)
             restoreSettings(backup.settings)
             try restoreProductSettings(backup.productSettings)
-            try MacPromptLibrary.service.reloadFromPersistence()
             try MacWebSourceStore.shared.replaceAllThrowing(backup.webSources)
             await MacNotificationHistoryRepository.shared.replaceAll(backup.notifications)
             NotificationCenter.default.post(name: .nolaMacPersistentDataDidChange, object: nil)
@@ -537,8 +536,6 @@ final class MacDataManagementService {
         var clearedSuccessfully = false
         do {
             try canonicalRepository.clear()
-            try MacPromptLibrary.service.replaceCustomTemplates([])
-            try MacPromptLibrary.setDefaultTemplateID(nil)
             activityStore.clear()
             try automationStore.replaceAllThrowing([])
             try MacWebSourceStore.shared.replaceAllThrowing([])

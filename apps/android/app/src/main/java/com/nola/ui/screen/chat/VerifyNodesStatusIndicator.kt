@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaAlertDialog
+import com.nola.ui.components.NolaModalBottomSheet
 import com.nola.ui.components.NolaRadius
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
@@ -230,7 +232,7 @@ internal fun VerifyNodesStatusIndicator(
         }
     }
     if (!expanded) return
-    ModalBottomSheet(
+    NolaModalBottomSheet(
         onDismissRequest = ::close,
         sheetState = rememberModalBottomSheetState(
             skipPartiallyExpanded = true,
@@ -250,14 +252,14 @@ internal fun VerifyNodesStatusIndicator(
                     refresh++
                 },
             )
-            return@ModalBottomSheet
+            return@NolaModalBottomSheet
         }
         if (currentPage == VerifyPage.Pairing) {
             WorkerPairingContent(
                 target, viewModel, operation,
                 onDone = { page = VerifyPage.Runs; refresh++ },
             )
-            return@ModalBottomSheet
+            return@NolaModalBottomSheet
         }
         confirming?.let { action ->
             val run = action.run
@@ -271,7 +273,7 @@ internal fun VerifyNodesStatusIndicator(
                 VerifyDecision.APPROVE -> "reviewNote"
                 VerifyDecision.REQUEST_CHANGES -> "changesNotice"
             }
-            AlertDialog(
+            NolaAlertDialog(
                 onDismissRequest = { confirming = null },
                 title = { Text(copy(titleKey)) },
                 text = {

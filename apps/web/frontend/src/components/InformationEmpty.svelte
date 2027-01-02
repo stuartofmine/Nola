@@ -10,12 +10,14 @@
         page?: boolean;
         children?: Snippet;
     } = $props();
+    // A heading ends without a full stop. Some of these words are whole sentences elsewhere.
+    const heading = $derived(title && !/[.。।؟?!！].*\S[.。।]$/s.test(title) ? title.replace(/([^.])[.。।]$/, '$1') : title);
 </script>
 
 <div class="information-empty" class:page>
     <span class="nola-empty-icon" aria-hidden="true"><PrototypeIcon name={icon} size={22} /></span>
     <div class="text" role="status">
-        {#if title}<strong>{title}</strong>{/if}
+        {#if heading}<strong>{heading}</strong>{/if}
         {#if detail}<p>{detail}</p>{/if}
     </div>
     {#if children}<div class="actions">{@render children()}</div>{/if}

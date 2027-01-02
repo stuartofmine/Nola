@@ -94,18 +94,6 @@ impl From<StoreError> for nola_types::CanonicalError {
     fn from(err: StoreError) -> Self { Self::from(&err) }
 }
 
-/// Sync outbox/change-log record persisted in `sync_changes`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyncChangeRecord {
-    pub id: String,
-    pub scope: String,
-    pub entity_kind: String,
-    pub entity_id: String,
-    pub payload_json: String,
-    pub created_at_ms: i64,
-    pub resolved: bool,
-}
-
 /// Document chunk input/storage record persisted in `doc_chunks`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocChunkRecord {
@@ -656,6 +644,7 @@ pub struct ConversationDirectoryEntry {
     pub session: Session,
     pub meta: Value,
     pub settings: Option<Value>,
+    pub knowledge: Option<Value>,
     pub last_user_message_at_ms: Option<i64>,
 }
 
@@ -877,13 +866,6 @@ fn row_to_memory_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
     })
 }
 
-fn row_to_sync_change(r: &rusqlite::Row<'_>) -> rusqlite::Result<SyncChangeRecord> {
-    Ok(SyncChangeRecord {
-        id: r.get(0)?, scope: r.get(1)?, entity_kind: r.get(2)?, entity_id: r.get(3)?,
-        payload_json: r.get(4)?, created_at_ms: r.get(5)?, resolved: r.get::<_, i64>(6)? != 0,
-    })
-}
-
 fn row_to_doc_chunk_hit(r: &rusqlite::Row<'_>, with_score: bool) -> rusqlite::Result<DocChunkHit> {
     Ok(DocChunkHit {
         id: r.get(0)?, source_id: r.get(1)?, path: r.get(2)?, chunk_index: r.get(3)?,
@@ -910,8 +892,8 @@ fn row_to_code_edge(r: &rusqlite::Row<'_>) -> rusqlite::Result<CodeEdgeRow> {
 /// Things people set up and later look for in the same place. They are listed newest
 /// first, and changing one does not move it. Upserts keep the row, so its rowid is
 /// the order of creation.
-const KINDS_THAT_KEEP_THEIR_PLACE: [&str; 7] =
-    ["automation", "bot", "data_source", "expert_peer", "messaging_channel", "plugin", "skill"];
+const KINDS_THAT_KEEP_THEIR_PLACE: [&str; 8] =
+    ["automation", "bot", "data_source", "expert_peer", "messaging_channel", "model", "plugin", "skill"];
 
 fn list_module_records_conn<T: DeserializeOwned>(conn: &Connection, kind: &str) -> Result<Vec<T>, StoreError> {
     let sql = if KINDS_THAT_KEEP_THEIR_PLACE.contains(&kind) {
@@ -1003,6 +985,9 @@ pub struct McpRecord {
     pub revision: i64,
 }
 
+/// What the last contact with a server showed. Gone as soon as the server is edited or removed.
+pub fn mcp_status_key(id: &str) -> String { format!("mcp_status:{id}") }
+
 impl McpRecord {
     pub fn new(config: McpServerConfig) -> Self {
         Self { config, created_at_ms: now_ms(), extras: Default::default(), revision: 0 }
@@ -1012,6 +997,10 @@ impl McpRecord {
 fn decode_mcp_row((raw, revision): (String, i64)) -> Result<McpRecord, StoreError> {
     let mut record: McpRecord = serde_json::from_str(&raw)?;
     record.revision = revision;
+    // Older records kept the time limit among the unknown fields.
+    for key in ["timeout_ms", "timeoutMs"] {
+        if let Some(limit) = record.extras.remove(key) { record.config.timeout_ms = record.config.timeout_ms.or(limit.as_u64()); }
+    }
     Ok(record)
 }
 
@@ -1209,6 +1198,7 @@ impl StoreTx<'_> {
             params![&record.config.id, serde_json::to_string(record)?, now_ms()],
             |row| row.get(0),
         )?;
+        self.delete_kv(&mcp_status_key(&record.config.id))?;
         Ok(())
     }
 
@@ -1218,6 +1208,7 @@ impl StoreTx<'_> {
             .optional()?;
         if let Some(revision) = revision {
             self.set_kv(&format!("mcp_deleted:{id}"), &Value::from(revision))?;
+            self.delete_kv(&mcp_status_key(id))?;
         }
         Ok(revision.is_some())
     }
@@ -1402,13 +1393,13 @@ impl Store {
         self.instance_id
     }
 
-    /// SQLite compares data_version only on the same connection. The writer
-    /// therefore observes commits from other Store handles or processes, while
-    /// local writes use the normal mutation invalidation path. A cache lookup
+    /// Differs after every commit: the first number after one from another Store handle or process,
+    /// the second after one of this handle, also from a thread in the background. A cache lookup
     /// must never queue behind a write or hold the writer during a rebuild.
-    pub fn external_data_version(&self) -> Option<i64> {
+    pub fn data_version(&self) -> Option<(i64, i64)> {
         let conn = self.conn.try_lock().ok()?;
-        conn.query_row("PRAGMA main.data_version", [], |row| row.get(0)).ok()
+        let number = |sql| conn.query_row(sql, [], |row| row.get(0)).ok();
+        Some((number("PRAGMA main.data_version")?, number("SELECT total_changes()")?))
     }
 
     /// Open or create a persistent SQLite WAL database at `path`.
@@ -1538,9 +1529,6 @@ impl Store {
                  CREATE INDEX IF NOT EXISTS idx_module_durable_task_parent ON module_records (json_extract(json, '$.parent_session_id')) WHERE kind = 'durable_task' AND json_valid(json);
                  CREATE INDEX IF NOT EXISTS idx_module_orch_run_conv ON module_records (json_extract(json, '$.conversation_id')) WHERE kind = 'orchestration_run' AND json_valid(json);
                  CREATE INDEX IF NOT EXISTS idx_module_orch_item_run ON module_records (json_extract(json, '$.run_id')) WHERE kind = 'orchestration_work_item' AND json_valid(json);
-                 CREATE TABLE IF NOT EXISTS sync_changes (id TEXT PRIMARY KEY, scope TEXT NOT NULL, entity_kind TEXT NOT NULL, entity_id TEXT NOT NULL, payload_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
-                 CREATE INDEX IF NOT EXISTS idx_sync_changes_pending ON sync_changes (resolved, created_at_ms ASC);
-                 CREATE TABLE IF NOT EXISTS sync_cursors (peer_id TEXT PRIMARY KEY, cursor TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS doc_chunks (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, path TEXT NOT NULL, chunk_index INTEGER NOT NULL, content TEXT NOT NULL, sha256 TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
                  CREATE INDEX IF NOT EXISTS idx_doc_chunks_source ON doc_chunks (source_id, path, chunk_index);
                  CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(id UNINDEXED, source_id UNINDEXED, path, content, tokenize='unicode61');
@@ -1660,10 +1648,6 @@ impl Store {
 
     fn write_affected(&self, sql: &str, params: impl rusqlite::Params) -> Result<bool, StoreError> {
         self.with_write_conn(|conn| exec_affected(conn, sql, params))
-    }
-
-    fn write_exec(&self, sql: &str, params: impl rusqlite::Params) -> Result<(), StoreError> {
-        self.with_write_conn(|conn| { conn.prepare_cached(sql)?.execute(params)?; Ok(()) })
     }
 
     fn run_write_tx<T>(&self, f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StoreError>) -> Result<T, StoreError> {
@@ -1810,20 +1794,22 @@ impl Store {
         let rows = self.read_vec(
             &format!("SELECT page.*, m.value_json, c.value_json,
                         (SELECT MAX(created_at_ms) FROM events
-                         WHERE scope = page.id AND kind IN ('user_message', 'chat_user', 'messaging_inbound'))
+                         WHERE scope = page.id AND kind IN ('user_message', 'chat_user', 'messaging_inbound')), n.value_json
                       FROM (SELECT {SESSION_COLS} FROM sessions WHERE {SESSION_FILTER}
                             ORDER BY updated_at_ms DESC, id LIMIT ?1 OFFSET ?5) page
                       LEFT JOIN kv m ON m.key = 'conv_meta:' || page.id
                       LEFT JOIN kv c ON c.key = 'conv_settings:' || page.id
+                      LEFT JOIN kv n ON n.key = 'conv_knowledge:' || page.id
                       ORDER BY page.updated_at_ms DESC, page.id"),
             params![limit as i64, roots_only, roots_only, include_automation && !roots_only, offset as i64],
-            |row| Ok((row_to_session(row)?, row.get::<_, Option<String>>(7)?, row.get::<_, Option<String>>(8)?, row.get(9)?)),
+            |row| Ok((row_to_session(row)?, row.get::<_, Option<String>>(7)?, row.get::<_, Option<String>>(8)?, row.get(9)?, row.get::<_, Option<String>>(10)?)),
         )?;
-        rows.into_iter().map(|(session, meta, settings, last_user_message_at_ms)| {
+        rows.into_iter().map(|(session, meta, settings, last_user_message_at_ms, knowledge)| {
             Ok(ConversationDirectoryEntry {
                 session, last_user_message_at_ms,
                 meta: meta.as_deref().map(serde_json::from_str).transpose()?.unwrap_or(Value::Null),
                 settings: settings.as_deref().map(serde_json::from_str).transpose()?,
+                knowledge: knowledge.as_deref().map(serde_json::from_str).transpose()?,
             })
         }).collect()
     }
@@ -2597,44 +2583,6 @@ impl Store {
 
     pub fn delete_module_record(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
         self.write_affected("DELETE FROM module_records WHERE kind = ?1 AND id = ?2", params![kind, id])
-    }
-
-    // --- Sync Engine (Changes & Peer Cursors) ---
-
-    pub fn record_sync_change(&self, r: &SyncChangeRecord) -> Result<(), StoreError> {
-        self.write_exec(
-            "INSERT INTO sync_changes (id, scope, entity_kind, entity_id, payload_json, created_at_ms, resolved)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET scope = excluded.scope, entity_kind = excluded.entity_kind,
-               entity_id = excluded.entity_id, payload_json = excluded.payload_json,
-               created_at_ms = excluded.created_at_ms, resolved = excluded.resolved",
-            params![r.id, r.scope, r.entity_kind, r.entity_id, r.payload_json, r.created_at_ms, i64::from(r.resolved)],
-        )
-    }
-
-    pub fn list_pending_sync_changes(&self, scope: Option<&str>, limit: usize) -> Result<Vec<SyncChangeRecord>, StoreError> {
-        self.read_vec(
-            "SELECT id, scope, entity_kind, entity_id, payload_json, created_at_ms, resolved
-             FROM sync_changes WHERE resolved = 0 AND (?1 IS NULL OR scope = ?1)
-             ORDER BY created_at_ms ASC, id ASC LIMIT ?2",
-            params![scope, limit.max(1) as i64], row_to_sync_change,
-        )
-    }
-
-    pub fn resolve_sync_change(&self, id: &str) -> Result<bool, StoreError> {
-        self.write_affected("UPDATE sync_changes SET resolved = 1 WHERE id = ?1", params![id])
-    }
-
-    pub fn get_sync_cursor(&self, peer_id: &str) -> Result<Option<String>, StoreError> {
-        self.read_opt("SELECT cursor FROM sync_cursors WHERE peer_id = ?1", params![peer_id], |r| r.get(0))
-    }
-
-    pub fn save_sync_cursor(&self, peer_id: &str, cursor: &str) -> Result<(), StoreError> {
-        self.write_exec(
-            "INSERT INTO sync_cursors (peer_id, cursor, updated_at_ms) VALUES (?1, ?2, ?3)
-             ON CONFLICT(peer_id) DO UPDATE SET cursor = excluded.cursor, updated_at_ms = excluded.updated_at_ms",
-            params![peer_id, cursor, now_ms()],
-        )
     }
 
     // --- Data Source Document Chunks FTS5 (RAG) ---

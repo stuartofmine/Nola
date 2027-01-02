@@ -59,7 +59,7 @@
 
 Единый бинарный Rust-агент Nola (`nola run --json --atif-trajectory`) прошёл независимое тестирование на [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite) от Hugging Face на **137 реальных инженерных задачах (411 прогонов)** из **Terminal-Bench 2.1** (87) и **DeepSWE v1.1** (50) при фиксированных моделях и сетевой изоляции ([**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola)):
 
-- **#3 в общем зачёте (`66.9%`, 95% ДИ `62.0%–72.1%`)** — статистически в **лидирующей группе (#1)** среди 30 протестированных агентных систем, опережая на тех же задачах эталонные **OpenCode** (`66.8%`), **Oppi** (`66.0%`) и **Grok Build** (`65.3%`).
+- **#3 в общем зачёте (`66.9%`, 95% ДИ `62.0%–72.1%`)** — статистически в **лидирующей группе (#1)** среди 30 протестированных агентных систем, наравне с **OpenCode** (`66.8%`), **Oppi** (`66.0%`) и **Grok Build** (`65.3%`) на тех же задачах: различия намного меньше доверительного интервала.
 - **`80.0%` (`40/50`) на DeepSWE v1.1** и **`77.4%` в сумме** в связке с `DeepSeek-V4.1-Flash (low)` при средней стоимости `$0.051` за прогон.
 
 ---
@@ -205,6 +205,12 @@ cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null
 node --test apps/web/tests/real_browser_e2e.mjs
 ./scripts/run_real_e2e_suite.sh
 ```
+
+---
+
+## Благодарности
+
+Разбор структурированных патчей и обнаружение опасных команд в Nola адаптированы из [OpenAI Codex](https://github.com/openai/codex) (Apache-2.0). Файлы `soul.md` / `agents.md` / `memory.md` у ботов следуют соглашению [OpenClaw](https://github.com/openclaw/openclaw). При проектировании мы также опирались на открытый исходный код [OpenCode](https://github.com/anomalyco/opencode) и [pi](https://github.com/earendil-works/pi). Спасибо всем этим проектам. Сторонний код в составе Nola: [THIRD_PARTY_NOTICES.md](../../LICENSES/THIRD_PARTY_NOTICES.md).
 
 ---
 

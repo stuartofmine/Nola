@@ -221,6 +221,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     func submitUIInteraction(_ input: AppleUISubmission<MacCanonicalJSONValue>) async -> AppleUISubmissionOutcome<MacCanonicalJSONValue> {
         do {
             let source = try uiIntentSource(identity: input.interaction.identity)
+            // A click that only changes the interface sends nothing, so there is nothing to look up after a break.
+            if input.interaction.action?.isLocal == true { return await deliverUIInteraction(input, source: source) }
             let journal = try uiIntentJournal()
             try journal.stage(input, source: source)
             let outcome = await deliverUIInteraction(input, source: source)
@@ -672,7 +674,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         guard let targetID = conversationID ?? selectedConversationID else { return }
         attachmentImportNotices[targetID] = nil
     }
-    var selectedPromptTemplateID: UUID?
     /// The folder that Core keeps for the selected chat. Nil means the chat's own private folder.
     var workspaceURL: URL? {
         guard executionHost == .local,
@@ -680,7 +681,11 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         return URL(fileURLWithPath: root)
     }
     var knowledgeByConversation: [String: MacConversationKnowledge]
+    /// The notes in Core that the shown ones began from. Core compares them on a save.
+    private var savedKnowledge: [String: MacConversationKnowledge] = [:]
     private(set) var knowledgeSavePendingConversationIDs: Set<String> = []
+    /// Notes that were also changed elsewhere. Only the person decides which text stays.
+    private(set) var knowledgeConflictConversationIDs: Set<String> = []
     private(set) var knowledgeSaveFailedConversationIDs: Set<String> = []
     var isRunning = false
     private(set) var remoteHostIsConfigured = false
@@ -904,10 +909,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                     ?? MacAppEnvironment.shared.sessionWorkspaceURL(for: owner)
                 var request = MacLocalAgentRunRequest(conversationID: owner,
                     prompt: intent.control.objective ?? "", projectURL: workspace,
-                    modelID: provider?.model ?? model, modelProfileID: provider?.profileID,
-                    siwcProfile: provider?.siwcProfile, localModelEndpoint: localEndpoint, endpoint: provider?.baseURL.absoluteString,
-                    apiKey: provider?.apiKey, modelExecutionCapabilities: provider?.executionCapabilities,
-                    wireProtocol: provider?.wireProtocol, applicationPort: modelApplication)
+                    model: provider?.named, modelID: provider == nil ? model : nil,
+                    localModelEndpoint: localEndpoint, applicationPort: modelApplication)
                 request.goalControl = intent.control
                 var generation = runCoordinator.begin(
                     identity: .init(conversationID: owner, runID: nil, assistantMessageID: UUID()))
@@ -988,7 +991,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     }
 
     @ObservationIgnored private let logger = Logger.shared
-    @ObservationIgnored let promptTemplateService = MacPromptLibrary.service
     @ObservationIgnored lazy var webSourceStore = MacWebSourceStore.shared
     @ObservationIgnored private lazy var platformDataService = MacPlatformDataService.shared
     private(set) var activeConversationID: String?
@@ -1258,6 +1260,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 return (archive.conversation.id, knowledge)
             }
         )
+        savedKnowledge = knowledgeByConversation
         if initial.isPersisted,
            !archives.contains(where: { $0.conversation.id == initial.id }) {
             if let revision = try? self.canonicalRepository?.ensureConversation(initial),
@@ -1280,7 +1283,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
 
     var configuredModelOptions: [MacChatModelOption] {
         if executionHost == .remote {
-            return remoteModelProfiles.map { profile in
+            return remoteModelProfiles.filter { !$0.onlyMedia }.map { profile in
                 let duplicatedLabel = remoteModelProfiles.filter { $0.displayName == profile.displayName }.count > 1
                 return MacChatModelOption(source: .connectedHost, modelID: profile.modelName,
                     displayName: duplicatedLabel ? "\(profile.displayName) · \(profile.profileID)" : profile.displayName,
@@ -1371,8 +1374,16 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         #endif
         if let profileID = modelSelectionResolution.profileID,
            let matched = availableModelOptions.first(where: { ($0.configurationID ?? $0.modelID) == profileID }) { return matched }
+        // A chat that named a model keeps it. Another one never steps in for a model that is off or gone.
+        if case .unavailable = modelSelectionResolution { return nil }
         if availableModelOptions.count == 1 { return availableModelOptions[0] }
         return nil
+    }
+
+    /// The name of a model that this conversation chose and somebody turned off.
+    var stoppedModelName: String? {
+        guard case let .unavailable(profileID, _, .disabled) = modelSelectionResolution else { return nil }
+        return localModelCatalog?.entries.first { $0.candidate.profileID == profileID }?.option.displayName
     }
 
     var executionHost: MacExecutionHost {
@@ -1868,31 +1879,15 @@ final class MacWorkspaceModel: MacConversationResourceReading {
 
     func refreshModelConfiguration() { modelConfigurationRevision &+= 1 }
 
-    var style: MacResponseStyle {
-        get {
-            guard let rawValue = selectedConversation?.responseStyleRawValue,
-                  let value = MacResponseStyle(rawValue: rawValue) else { return .balanced }
-            return value
-        }
-        set {
-            updateSelectedConversation { $0.responseStyleRawValue = newValue.rawValue }
-        }
+    /// The reply style of this chat, or nil for the one of all chats.
+    var responseStyle: String? {
+        get { selectedConversation?.responseStyleRawValue }
+        set { updateSelectedConversation { $0.responseStyleRawValue = newValue } }
     }
 
     var contextLimit: Int {
-        get {
-            appleCoreResolveContextWindow(
-                selectedRemoteConfiguration?.contextWindowTokens ?? defaultModelParameters.maxContextLength)
-        }
-        set {
-            guard let selectedConversationID,
-                  let index = conversations.firstIndex(where: { $0.id == selectedConversationID }) else { return }
-            conversations[index].contextLimitOverride = newValue
-            contextSnapshotsByConversation[selectedConversationID] = nil
-            latestContextSnapshotsByConversation[selectedConversationID] = nil
-            refreshEstimatedContextSnapshot(conversationID: selectedConversationID)
-            scheduleArchiveSave(conversationID: selectedConversationID, refreshContext: false)
-        }
+        appleCoreResolveContextWindow(
+            selectedRemoteConfiguration?.contextWindowTokens ?? defaultModelParameters.maxContextLength)
     }
 
     typealias ContextDisplaySnapshot = MacConversationContextSnapshot
@@ -1908,7 +1903,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     var contextWindowTokens: Int {
         guard let selectedConversationID else { return contextLimit }
         return contextSnapshotsByConversation[selectedConversationID]?.contextWindowTokens
-            ?? selectedConversation?.contextLimitOverride ?? contextLimit
+            ?? contextLimit
     }
 
     var contextPromptLimit: Int {
@@ -1931,8 +1926,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     var contextUsageText: String {
         guard contextUsageIsAvailable else { return String(localized: "Context not measured") }
         let prefix = contextUsageIsEstimated ? "~" : ""
-        return String(format: String(localized: "Context %@ / %@"), "\(prefix)\(ApplePromptUsage.tokens(contextUsed))",
-            ApplePromptUsage.tokens(contextPromptLimit))
+        return String(format: String(localized: "Context %@ / %@"), "\(prefix)\(ApplePromptUsage.tokens(contextUsed, of: contextPromptLimit))",
+            ApplePromptUsage.contextSize(contextPromptLimit))
     }
 
     var promptUsage: ApplePromptUsage { ApplePromptUsage(used: contextUsed, limit: contextPromptLimit) }
@@ -2718,6 +2713,11 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         return knowledgeSaveFailedConversationIDs.contains(selectedConversationID)
     }
 
+    var selectedKnowledgeChangedElsewhere: Bool {
+        guard let selectedConversationID else { return false }
+        return knowledgeConflictConversationIDs.contains(selectedConversationID)
+    }
+
     var selectedKnowledgeHasPendingChanges: Bool {
         guard let selectedConversationID else { return false }
         return knowledgeSavePendingConversationIDs.contains(selectedConversationID)
@@ -2726,6 +2726,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     func retrySelectedKnowledgeSave() {
         guard let selectedConversationID, selectedKnowledgeSaveFailed else { return }
         knowledgeSaveFailedConversationIDs.remove(selectedConversationID)
+        knowledgeConflictConversationIDs.remove(selectedConversationID)
         knowledgeSavePendingConversationIDs.insert(selectedConversationID)
         persistArchiveNow(conversationID: selectedConversationID, configurationEdit: false)
     }
@@ -2736,12 +2737,61 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     }
 
     func flushPendingKnowledgeSave(conversationID: String) {
-        guard knowledgeSavePendingConversationIDs.contains(conversationID) else { return }
+        guard savesKnowledge(conversationID) else { return }
         persistArchiveNow(conversationID: conversationID, configurationEdit: false)
     }
 
+    private func savesKnowledge(_ conversationID: String) -> Bool {
+        knowledgeSavePendingConversationIDs.contains(conversationID) && !knowledgeConflictConversationIDs.contains(conversationID)
+    }
+
+    /// A later edit begins from the text being saved now, not from the one before.
+    private func beginKnowledgeSave(_ conversationID: String) -> MacKnowledgeEdit {
+        let edit = MacKnowledgeEdit(knowledge: knowledgeByConversation[conversationID] ?? .empty, base: savedKnowledge[conversationID] ?? .empty)
+        savedKnowledge[conversationID] = edit.knowledge
+        return edit
+    }
+
+    /// Shows a change from elsewhere. A text that was edited here keeps the edit and its base.
+    /// A save in progress brings the stored notes with its answer.
+    private func followKnowledge(_ stored: MacConversationKnowledge, conversationID: String) {
+        guard !savesKnowledge(conversationID) else { return }
+        var edit = knowledgeByConversation[conversationID] ?? .empty, base = savedKnowledge[conversationID] ?? .empty
+        let shown = edit
+        for text in MacConversationKnowledge.texts where edit[keyPath: text] == base[keyPath: text] {
+            edit[keyPath: text] = stored[keyPath: text]
+            base[keyPath: text] = stored[keyPath: text]
+        }
+        savedKnowledge[conversationID] = base
+        if edit != shown { knowledgeByConversation[conversationID] = edit }
+    }
+
+    /// Edits that arrived while `sent` was being saved stay, and so does a refused edit.
+    private func finishKnowledgeSave(_ sent: MacKnowledgeEdit, receipt: MacConversationSaveReceipt?, conversationID: String) {
+        // The answer of a newer save counts.
+        guard savedKnowledge[conversationID] == sent.knowledge else { return }
+        guard let receipt, let stored = receipt.knowledge else { savedKnowledge[conversationID] = sent.base; return }
+        var current = knowledgeByConversation[conversationID] ?? .empty
+        for text in MacConversationKnowledge.texts where current[keyPath: text] == sent.knowledge[keyPath: text]
+            && (!receipt.refused || sent.knowledge[keyPath: text] == sent.base[keyPath: text]) {
+            current[keyPath: text] = stored[keyPath: text]
+        }
+        if !receipt.refused { current.updatedAt = .now }
+        savedKnowledge[conversationID] = stored
+        knowledgeByConversation[conversationID] = current
+        if receipt.refused {
+            knowledgeConflictConversationIDs.insert(conversationID)
+            knowledgeSaveFailedConversationIDs.insert(conversationID)
+        } else {
+            knowledgeSaveFailedConversationIDs.remove(conversationID)
+            if MacConversationKnowledge.texts.allSatisfy({ current[keyPath: $0] == stored[keyPath: $0] }) {
+                knowledgeSavePendingConversationIDs.remove(conversationID)
+            }
+        }
+    }
+
     private func flushKnowledgeSynchronouslyIfNeeded(conversationID: String) {
-        guard knowledgeSavePendingConversationIDs.contains(conversationID) else { return }
+        guard savesKnowledge(conversationID) else { return }
         archiveScheduler.cancelPending(conversationID: conversationID)
         guard var conversation = conversations.first(where: { $0.id == conversationID }) else { return }
         guard let canonicalRepository else {
@@ -2762,25 +2812,19 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 return
             }
         }
-        var knowledgeToSave = knowledgeByConversation[conversationID] ?? .empty
-        knowledgeToSave.updatedAt = .now
+        let edit = beginKnowledgeSave(conversationID)
         _ = archiveScheduler.invalidate(conversationID: conversationID)
         do {
-            try canonicalRepository.saveMetadata(conversation: conversation, knowledge: knowledgeToSave)
+            let receipt = try canonicalRepository.saveMetadata(conversation: conversation, knowledge: edit)
             if let reloaded = try? canonicalRepository.loadSidebar(eagerConversationID: conversationID)
                 .first(where: { $0.conversation.id == conversationID })?.conversation.configurationRevision,
                let index = conversations.firstIndex(where: { $0.id == conversationID }) {
                 conversations[index].configurationRevision = reloaded
             }
-            if var current = knowledgeByConversation[conversationID],
-               current.keyPointsMarkdown == knowledgeToSave.keyPointsMarkdown,
-               current.wikiMarkdown == knowledgeToSave.wikiMarkdown {
-                current.updatedAt = knowledgeToSave.updatedAt
-                knowledgeByConversation[conversationID] = current
-            }
-            knowledgeSaveFailedConversationIDs.remove(conversationID)
-            knowledgeSavePendingConversationIDs.remove(conversationID)
+            finishKnowledgeSave(edit, receipt: receipt, conversationID: conversationID)
+            if scheduledConfigurationOwners.contains(conversationID), let error = receipt.settingsError { modelConfigurationErrors[conversationID] = error }
         } catch {
+            finishKnowledgeSave(edit, receipt: nil, conversationID: conversationID)
             knowledgeSaveFailedConversationIDs.insert(conversationID)
             logger.log("Synchronous knowledge flush failed before send", level: .error,
                 category: "MacConversationStore", metadata: [
@@ -2794,9 +2838,11 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         guard let conversationID = selectedConversationID else { return }
         archiveScheduler.invalidate(conversationID: conversationID)
         scheduledConfigurationOwners.remove(conversationID)
-        let savedKnowledge = (try? canonicalRepository?.loadSidebar(eagerConversationID: conversationID))?
+        let stored = (try? canonicalRepository?.loadSidebar(eagerConversationID: conversationID))?
             .first(where: { $0.conversation.id == conversationID })?.knowledge
-        knowledgeByConversation[conversationID] = savedKnowledge
+        knowledgeByConversation[conversationID] = stored
+        savedKnowledge[conversationID] = stored
+        knowledgeConflictConversationIDs.remove(conversationID)
         knowledgeSavePendingConversationIDs.remove(conversationID)
         knowledgeSaveFailedConversationIDs.remove(conversationID)
         resumeConfigurationWaitersIfSettled(conversationID)
@@ -2931,8 +2977,9 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         }
         guard changed else { return }
         knowledgeByConversation[selectedConversationID] = knowledge
-        knowledgeSaveFailedConversationIDs.remove(selectedConversationID)
         knowledgeSavePendingConversationIDs.insert(selectedConversationID)
+        guard !knowledgeConflictConversationIDs.contains(selectedConversationID) else { return }
+        knowledgeSaveFailedConversationIDs.remove(selectedConversationID)
         scheduleArchiveSave(conversationID: selectedConversationID, refreshContext: false, configurationEdit: false)
     }
 
@@ -3041,40 +3088,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             return
         }
         guard contextSnapshotsByConversation[conversationID]?.isEstimated != false else { return }
-        let rendered = renderedMessages(conversationID: conversationID)
-        let messages = rendered.map { message in
-            MacCoreContextMessage(id: message.id.uuidString, role: message.role == .user ? "user" : "assistant",
-                content: message.text)
-        }
-        var components: [MacCoreContextComponent] = []
-        let template: PromptTemplate?
-        do { template = try conversation.promptTemplateID.map { try promptTemplateService.instructionTemplate(id: $0) } }
-        catch {
-            contextSnapshotsByConversation[conversationID] = nil
-            logger.log("Selected prompt template is unavailable for context estimation", level: .warn, category: "MacChatContext")
-            return
-        }
-        let prompt = template?.content.replacingOccurrences(of: PromptVariable.context.rawValue,
-            with: "the current user request").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !prompt.isEmpty {
-            components.append(MacCoreContextComponent(kind: "prompt_template", id: "macos:prompt-template", content: prompt)
-            )
-        }
-        let conversationMemoryEnabled = conversation.memoryEnabledOverride ?? canonicalRepository?.memoryEnabledDefault ?? false
-        let preferences = conversationMemoryEnabled
-            ? (canonicalRepository?.userPreferences ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        if !preferences.isEmpty {
-            components.append(MacCoreContextComponent(kind: "user_preference", id: "macos:user-preferences",
-                    content: preferences))
-        }
-        let conversationLimit = estimatedContextWindowTokens(for: conversation)
-        let metrics = MacContextCore.metrics(messages: messages, components: components,
-                                             contextWindowTokens: conversationLimit)
-        let usedTokens = metrics?.totalPromptTokens ?? MacContextTokenEstimator.estimate(
-            messages: rendered, draft: "", promptTemplate: prompt, userPreferences: preferences)
-        let promptTokenLimit = metrics?.promptTokenLimit ?? max(1, conversationLimit - 4_096)
-        applyContextSnapshot(ContextDisplaySnapshot(usedTokens: usedTokens, contextWindowTokens: conversationLimit,
-                promptTokenLimit: promptTokenLimit, isEstimated: true), conversationID: conversationID)
+        // Nothing is sent before the first message, which also saves the chat.
+        let window = estimatedContextWindowTokens(for: conversation)
+        applyContextSnapshot(ContextDisplaySnapshot(usedTokens: 0, contextWindowTokens: window,
+                promptTokenLimit: max(1, window - 4_096), isEstimated: true), conversationID: conversationID)
     }
 
     var selectedMessages: [MacChatMessage] {
@@ -3379,17 +3396,11 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         updateUserInputWaits(durable + live, for: owner)
     }
 
-    var activeModelName: String { selectedModelOption?.displayName ?? String(localized: "Not configured") }
+    var activeModelName: String {
+        selectedModelOption?.displayName ?? stoppedModelName.map { $0 + " · " + AppleModelChoiceText(.current)("modelOff") } ?? String(localized: "Not configured")
+    }
 
     var activeHostName: String { executionHost.title }
-
-    var selectedPromptTemplateName: String {
-        guard let selectedPromptTemplateID,
-              let template = promptTemplateService.templateMetadata(id: selectedPromptTemplateID) else {
-            return String(localized: "None")
-        }
-        return template.name
-    }
 
     var usesSessionSandbox: Bool { workspaceURL == nil }
 
@@ -3547,6 +3558,59 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         }
     }
 
+    /// The Bots that a person can pick beside the message field.
+    private(set) var composerBots: [MacBotRecord] = []
+    @ObservationIgnored private var choosingBot = false
+
+    func refreshComposerBots() async {
+        let port = modelApplication
+        guard let bots = try? await Task.detached(priority: .utility, operation: { try port.botsList(inComposer: true) }).value,
+              bots != composerBots else { return }
+        composerBots = bots
+    }
+
+    /// A conversation without messages changes its partner. One with messages stays as it is, and
+    /// the Bot answers in another one, which takes over the message being written.
+    func chooseBot(_ botID: String?) {
+        guard let canonicalRepository, let owner = selectedConversationID, !choosingBot, !continuity.locked(owner),
+              selectedConversation?.botId != botID else { return }
+        choosingBot = true
+        let port = modelApplication, known = selectedConversation?.isPersisted == true ? owner : nil, started = ProcessInfo.processInfo.systemUptime
+        Task { @MainActor in
+            defer { choosingBot = false }
+            do {
+                // An edit that is still being saved belongs to the earlier partner.
+                try? await waitForModelConfigurationCommit(conversationID: owner)
+                if !loadedDraftIDs.contains(owner) { await restoreDraft(conversationID: owner) }
+                let id = try await Task.detached(priority: .userInitiated) { try port.chooseBot(botID, conversationID: known) }.value
+                guard let next = try await canonicalRepository.loadAsync(conversationID: id)?.conversation else { throw MacApplicationPortError.invalidResponse }
+                if let mode = try? ApplePermissionMode.configured(next.permissionModeRawValue, default: defaultPermissionMode) { committedPermissionModes[id] = mode }
+                let stays = selectedConversationID == owner
+                if id == owner, let index = conversations.firstIndex(where: { $0.id == owner }) {
+                    let browser = conversations[index].browserSnapshot
+                    conversations[index] = next
+                    conversations[index].browserSnapshot = browser
+                    guard stays else { return }
+                    refreshModelConfiguration()
+                    syncActivePermissionForSelectedConversation()
+                    refreshSelectedContextUsage()
+                    return
+                }
+                let text = draftsByConversation[owner], mentions = mentionsByConversation[owner], files = attachmentsByConversation[owner]
+                installNewConversation(next, select: stays, started: started)
+                guard stays else { return }
+                for (place, text, mentions, files) in [(id, text, mentions, files), (owner, nil, nil, nil)] {
+                    draftsByConversation[place] = text
+                    mentionsByConversation[place] = mentions
+                    attachmentsByConversation[place] = files ?? []
+                    persistDraft(conversationID: place, attachmentsChanged: true)
+                }
+            } catch MacApplicationServiceError.rejected("bot_paused") {
+                conversationOperationError = AppleBotText(.current)("paused")
+            } catch { conversationOperationError = error.localizedDescription }
+        }
+    }
+
     private func reportCreateFailure(_ error: Error, started: TimeInterval) {
         let failure = error as NSError
         logger.log(.error, "MacConversation", "Create failed", metadata: [
@@ -3575,7 +3639,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         newlyCreatedEmptyConversationID = conversation.id
         selectedConversationID = conversation.id
         clearLoadingIndicator()
-        selectedPromptTemplateID = conversation.promptTemplateID
     }
 
     func ensureConversationPresent(id: String) {
@@ -3672,12 +3735,11 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 archive.knowledge.map { (archive.conversation.id, $0) }
             }
         )
-        for conversationID in knowledgeSavePendingConversationIDs {
-            if let pendingKnowledge = knowledgeByConversation[conversationID] {
-                restoredKnowledge[conversationID] = pendingKnowledge
-            }
-        }
+        let storedKnowledge = restoredKnowledge
+        for conversationID in knowledgeSavePendingConversationIDs { restoredKnowledge[conversationID] = knowledgeByConversation[conversationID] }
         knowledgeByConversation = restoredKnowledge
+        // Unsaved notes keep the text they began from.
+        savedKnowledge = storedKnowledge.merging(savedKnowledge.filter { knowledgeSavePendingConversationIDs.contains($0.key) }) { $1 }
         if let selectedConversationID,
            conversations.contains(where: { $0.id == selectedConversationID }) {
             let wasAlreadySelected = self.selectedConversationID == selectedConversationID
@@ -3709,7 +3771,9 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         let listed = Set(conversations.filter(\.isPersisted).map(\.id))
         guard let update = try? await canonicalRepository.sidebarChanges(), !Task.isCancelled else { return }
         var rows = conversations, reconfigured = false
-        for row in update.changed where !deletingConversationIDs.contains(row.id) {
+        for stored in update.changed where !deletingConversationIDs.contains(stored.conversation.id) {
+            let row = stored.conversation
+            if let knowledge = stored.knowledge { followKnowledge(knowledge, conversationID: row.id) }
             if let index = rows.firstIndex(where: { $0.id == row.id }) {
                 // A rename in progress types into its own draft.
                 rows[index].title = row.title
@@ -3865,6 +3929,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         draftRepository?.delete(conversation.id) { _ in }
         terminalTranscriptRevisions[conversation.id] = nil
         knowledgeByConversation[conversation.id] = nil
+        savedKnowledge[conversation.id] = nil
+        knowledgeConflictConversationIDs.remove(conversation.id)
         knowledgeSavePendingConversationIDs.remove(conversation.id)
         knowledgeSaveFailedConversationIDs.remove(conversation.id)
         permissionResolutionErrors[conversation.id] = nil
@@ -3914,12 +3980,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         defer { recordLoadPhase("returned") }
         #endif
         guard isPresentationAttached else { return }
-        if let conversation = selectedConversation, conversation.promptTemplateSelectionIsExplicit == true {
-            selectedPromptTemplateID = conversation.promptTemplateID
-        } else {
-            do { selectedPromptTemplateID = try selectedConversation?.promptTemplateID ?? MacPromptLibrary.defaultTemplateID() }
-            catch { conversationOperationError = error.localizedDescription }
-        }
         guard let selectedConversationID else { return }
         guard selectedConversation?.isPersisted == true else {
             if contextSnapshotsByConversation[selectedConversationID] == nil {
@@ -3997,12 +4057,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         }
         if let projectionUsage = archive.contextUsage, projectionUsage.windowTokens > 0 {
             applyCanonicalContextUsage(projectionUsage, conversationID: selectedConversationID)
-        } else if let estimatedUsedTokens = archive.estimatedUsedTokens, estimatedUsedTokens > 0,
-                  (contextSnapshotsByConversation[selectedConversationID]?.usedTokens ?? 0) == 0,
-                  let conversation = conversations.first(where: { $0.id == selectedConversationID }) {
-            let window = estimatedContextWindowTokens(for: conversation)
-            contextSnapshotsByConversation[selectedConversationID] = ContextDisplaySnapshot(
-                usedTokens: estimatedUsedTokens, contextWindowTokens: window, promptTokenLimit: max(1, window - 4_096), isEstimated: true)
         }
         markConversationResident(selectedConversationID)
         #if DEBUG
@@ -4116,15 +4170,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             journalMessageReferences[evictedID] = nil
             conversationWindowCache.evict(conversationID: evictedID)
         }
-    }
-
-    func selectPromptTemplate(_ id: UUID?) {
-        selectedPromptTemplateID = id
-        guard let selectedConversationID,
-              let index = conversations.firstIndex(where: { $0.id == selectedConversationID }) else { return }
-        conversations[index].promptTemplateID = id
-        conversations[index].promptTemplateSelectionIsExplicit = true
-        scheduleArchiveSave(conversationID: selectedConversationID)
     }
 
     func conversationResource(_ part: AppleConversationResource.Part, conversationID: String,
@@ -4373,19 +4418,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 String(localized: "The selected chat model is unavailable. Choose a model or restore the default in the model menu.", table: "ModelCenter"))
             return
         }
-        let runResponseStyle = style
-        let managedTemplate: MacCoreContextComponent?
-        do {
-            if selectedConversation?.promptTemplateSelectionIsExplicit != true, selectedConversation?.promptTemplateID == nil {
-                selectedPromptTemplateID = try MacPromptLibrary.defaultTemplateID()
-            }
-            if let id = selectedPromptTemplateID {
-                let template = try promptTemplateService.instructionTemplate(id: id)
-                managedTemplate = .init(kind: "prompt_template", id: "prompt_template:\(template.id)",
-                    content: template.content.replacingOccurrences(of: PromptVariable.context.rawValue, with: "the current user request"),
-                    source: .init(title: template.name))
-            } else { managedTemplate = nil }
-        } catch { recordPreDispatchFailure("prompt_template_error", String(localized: "Prompt Library"), error.localizedDescription); return }
         let runRemoteTarget: MacRemoteSubmissionTarget?
         do {
             if editedTurn?.replacement != nil {
@@ -4404,30 +4436,15 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         let runRemoteConfiguration: MacAppleChatConfiguration?
         do {
             runRemoteConfiguration = runExecutionHost != .remote && MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) && runSelectedModel?.isLocal != true
-                ? try MacAppleChatConfigurationStore(applicationPort: modelApplication).loadThrowing(model: runSelectedModel?.configurationID ?? runSelectedModel?.modelID)
-                : nil
+                ? try modelConfiguration(runSelectedModel?.configurationID ?? runSelectedModel?.modelID) : nil
         } catch { recordPreDispatchFailure("model_configuration_error", String(localized: "Model"), error.localizedDescription); return }
-        let runWireProtocol = conversationModelOverride.wireProtocol ?? runRemoteConfiguration?.wireProtocol ?? .chatCompletions
         var runModelParameters = conversationModelOverride.applying(to: runRemoteConfiguration?.parameters ?? defaultModelParameters)
-        if conversationModelOverride.maxContextLength == nil, let limit = selectedConversation?.contextLimitOverride {
-            runModelParameters.maxContextLength = limit
-        }
-        var runReasoningConfiguration = runExecutionBackend == "nola" && runSelectedModel?.isLocal != true
-            ? runRemoteConfiguration?.reasoning ?? .init() : MacReasoningConfiguration()
-        runReasoningConfiguration.responses = runWireProtocol.usesResponsesTransport
-        runReasoningConfiguration.outputLimit = runModelParameters.maxOutputTokens
-        let runReasoningPreference: String
-        if runExecutionBackend != "nola" {
-            let convOverrideEffort = conversationModelOverride.reasoningPreference?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let convOverrideEffort, !convOverrideEffort.isEmpty, convOverrideEffort != "automatic" {
-                runReasoningPreference = convOverrideEffort
-            } else {
-                let preferredExternal = MacAssistantPreferences.preferredExternalReasoningEffort(for: runExecutionBackend)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                runReasoningPreference = (preferredExternal?.isEmpty == false && preferredExternal != "automatic") ? preferredExternal! : "automatic"
-            }
-        } else {
-            let raw = runModelParameters.reasoningPreference ?? "automatic"
-            runReasoningPreference = (raw == "automatic" || runReasoningConfiguration.options.contains(raw)) ? raw : "automatic"
+        // Core knows how much its own model thinks in this chat. Another agent is told.
+        var runReasoningPreference = "automatic"
+        if !MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) {
+            runReasoningPreference = [conversationModelOverride.reasoningPreference, MacAssistantPreferences.preferredExternalReasoningEffort(for: runExecutionBackend)]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty && $0 != "automatic" } ?? "automatic"
         }
         let runIsPlanMode = isPlanMode
         let runPermissionMode: ApplePermissionMode
@@ -4540,39 +4557,24 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         traceReducersByConversation[selectedConversationID] = MacConversationTraceReducer()
         let runMemoryEnabled = memoryEnabled
         let runRetrievalEnabled = retrievalEnabled
-        var runContextWindowTokens: Int
-        if runExecutionHost == .remote || !MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) {
-            runContextWindowTokens = MacExecutionBackendPolicy.externalContextPreparationTokens
-        } else if let runModelID, let localProfile = MacLocalModelProfile.resolve(runModelID) {
-            if let runningEndpoint = try? MacMLXOpenAIService.shared.endpoint(for: localProfile) {
-                runContextWindowTokens = runningEndpoint.contextWindowTokens
+        if runExecutionHost == .local, MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend),
+           let runModelID, let localProfile = MacLocalModelProfile.resolve(runModelID) {
+            let window: Int
+            if let running = try? MacMLXOpenAIService.shared.endpoint(for: localProfile) {
+                window = running.contextWindowTokens
             } else {
                 let parameters = MacLocalModelConfigurationStore(applicationPort: modelApplication).parameters(for: localProfile)
-                runContextWindowTokens = min(max(localProfile.configurableContext.lowerBound, parameters.maxContextLength), localProfile.nativeContextTokens)
+                window = min(max(localProfile.configurableContext.lowerBound, parameters.maxContextLength), localProfile.nativeContextTokens)
             }
-        } else { runContextWindowTokens = runRemoteConfiguration?.contextWindowTokens ?? contextWindowTokens }
-        if MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) {
-            runContextWindowTokens = runSelectedModel?.isLocal == true ? min(runContextWindowTokens, runModelParameters.maxContextLength) : runModelParameters.maxContextLength
-            runModelParameters.maxContextLength = runContextWindowTokens
-        }
-        if runExecutionHost == .local, MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend),
-           let runModelID, MacLocalModelProfile.resolve(runModelID) != nil, contextWindowTokens != runContextWindowTokens {
-            publishContextSnapshot(ContextDisplaySnapshot(usedTokens: min(contextUsed, runContextWindowTokens),
-                contextWindowTokens: runContextWindowTokens, promptTokenLimit: max(1, runContextWindowTokens - 4_096), isEstimated: true),
-                conversationID: selectedConversationID)
+            runModelParameters.maxContextLength = min(window, runModelParameters.maxContextLength)
+            let limit = runModelParameters.maxContextLength
+            if contextWindowTokens != limit {
+                publishContextSnapshot(ContextDisplaySnapshot(usedTokens: min(contextUsed, limit), contextWindowTokens: limit,
+                    promptTokenLimit: max(1, limit - 4_096), isEstimated: true), conversationID: selectedConversationID)
+            }
         }
         let prompt = text.isEmpty ? String(localized: "Review the attached files.") : text
-        var capturedComponents = [MacCoreContextComponent(kind: "prompt_template", id: "macos:response-depth", content: runResponseStyle.responseInstruction)]
-        let customInstructions = runModelParameters.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !customInstructions.isEmpty {
-            capturedComponents.append(.init(kind: "prompt_template", id: "macos:user-custom-instructions", content: customInstructions))
-        }
-        if let mainExpertSelectionComponent { capturedComponents.append(mainExpertSelectionComponent) }
-        if let managedTemplate { capturedComponents.append(managedTemplate) }
-        let userPreferences = runMemoryEnabled ? (canonicalRepository?.userPreferences ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        if !userPreferences.isEmpty {
-            capturedComponents.append(MacCoreContextComponent(kind: "user_preference", id: "macos:user-preferences", content: userPreferences))
-        }
+        var capturedComponents = mainExpertSelectionComponent.map { [$0] } ?? []
         if runIsPlanMode { capturedComponents.append(MacPlanModePolicy.coreContextComponent) }
         // Core cannot know the models of another computer and counts them as cloud models.
         let transfer = continuity.transferRevision(selectedConversationID)
@@ -4613,8 +4615,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                     modelIntent: runRemoteModelIntent, memoryEnabled: runMemoryEnabled, snapshot: snapshot,
                     submissionTicket: submissionTicket, executionBackend: runExecutionBackend, assistantMessageID: assistantMessageID, generationID: generationID)
             } else {
-                await runLocally(reasoningPreference: runReasoningPreference, reasoningConfiguration: runReasoningConfiguration,
-                    modelParameters: runModelParameters, wireProtocol: runWireProtocol, permissionMode: runPermissionMode,
+                await runLocally(reasoningPreference: runReasoningPreference,
+                    modelParameters: runModelParameters, permissionMode: runPermissionMode,
                     isPlanMode: runIsPlanMode, conversationID: selectedConversationID,
                     submissionID: submissionID, prompt: prompt, contextComponents: coreComponents,
                     attachmentURLs: attachmentURLs, modelID: runModelID ?? "", provider: runRemoteConfiguration,
@@ -4629,6 +4631,13 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             }
           }
         })
+    }
+
+    private func modelConfiguration(_ name: String?) throws -> MacAppleChatConfiguration {
+        guard let configuration = try MacAppleChatConfigurationStore(applicationPort: modelApplication).loadThrowing(model: name) else {
+            throw MacRemoteModelRoutingError.selectedModelUnavailable
+        }
+        return configuration
     }
 
     private func prepareSubmissionContext(_ snapshot: MacRunSubmissionSnapshot) async throws -> [MacCoreContextComponent] {
@@ -5690,8 +5699,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         return request.expiresAt.map { Int64(Date().timeIntervalSince1970) < $0 } ?? true
     }
 
-    private func runLocally(reasoningPreference: String, reasoningConfiguration: MacReasoningConfiguration,
-        modelParameters: ModelParameters, wireProtocol: MacModelWireProtocol, permissionMode: ApplePermissionMode,
+    private func runLocally(reasoningPreference: String,
+        modelParameters: ModelParameters, permissionMode: ApplePermissionMode,
         isPlanMode: Bool, conversationID: String, submissionID: String, prompt: String,
         contextComponents: [MacCoreContextComponent], attachmentURLs: [URL], modelID: String,
         provider: MacAppleChatConfiguration?, snapshot: MacRunSubmissionSnapshot, submissionTicket: MacRunSubmissionTicket,
@@ -5718,7 +5727,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                     ? "nola-model" : "external-executor", ])
         do {
             try submissionTicket.checkPreparation()
-            if MacExecutionBackendPolicy.requiresNolaModel(executionBackend), wireProtocol != .siwcResponses,
+            if MacExecutionBackendPolicy.requiresNolaModel(executionBackend), provider == nil,
                let profile = MacLocalModelProfile.resolve(modelID),
                !MacMLXOpenAIService.shared.isRunning(profile) {
                 try await observeLocalModelStartup(profile, conversationID: conversationID, messageID: assistantMessageID)
@@ -5726,7 +5735,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             // Pin the ready local instance before asynchronous workspace resolution.
             // A restart during preparation must invalidate this submission rather
             // than silently route frozen generation parameters to a new instance.
-            let localModelEndpoint = try MacExecutionBackendPolicy.requiresNolaModel(executionBackend)
+            let localModelEndpoint = try MacExecutionBackendPolicy.requiresNolaModel(executionBackend) && provider == nil
                 ? MacLocalModelEndpointSelection.resolve(modelID: effectiveModelID) {
                     try MacMLXOpenAIService.shared.endpoint(for: $0)
                 } : nil
@@ -5743,11 +5752,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 contextComponents: contextComponents, sourceTools: snapshot.sourceTools,
                 projectURL: snapshot.workspaceURL ?? MacAppEnvironment.shared.sessionWorkspaceURL(for: conversationID),
                 attachments: snapshot.preparedAttachments,
-                modelID: effectiveModelID, modelProfileID: provider?.profileID, siwcProfile: provider?.siwcProfile,
-                localModelEndpoint: localModelEndpoint, endpoint: provider?.baseURL.absoluteString, apiKey: provider?.apiKey,
-                contextWindowTokens: modelParameters.maxContextLength, reasoningConfiguration: reasoningConfiguration,
-                reasoningPreference: reasoningPreference, modelParameters: modelParameters,
-                modelExecutionCapabilities: provider?.executionCapabilities, wireProtocol: wireProtocol,
+                model: provider?.named, modelID: provider == nil ? effectiveModelID : nil, localModelEndpoint: localModelEndpoint,
+                modelParameters: localModelEndpoint == nil ? nil : modelParameters, reasoningPreference: reasoningPreference,
                 executionBackend: executionBackend, memoryEnabled: memoryEnabled,
                 permissionMode: snapshot.conversation.configurationRevision == nil ? permissionMode : nil,
                 isPlanMode: isPlanMode, applicationPort: modelApplication, submissionTicket: submissionTicket,
@@ -7514,7 +7520,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         // makes long tool runs increasingly expensive. Terminal events call
         // this again after `isRunning` clears, producing one coherent commit.
         if isActiveRun, !configurationEdit,
-           !knowledgeSavePendingConversationIDs.contains(conversationID) { return }
+           !savesKnowledge(conversationID) { return }
         if refreshContext { refreshEstimatedContextSnapshot(conversationID: conversationID) }
         if configurationEdit,
            conversations.first(where: { $0.id == conversationID })?.isPersisted == true {
@@ -7538,7 +7544,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         let hadScheduledConfiguration = scheduledConfigurationOwners.remove(conversationID) != nil
         defer { resumeConfigurationWaitersIfSettled(conversationID) }
         guard var conversation = conversations.first(where: { $0.id == conversationID }) else { return }
-        let savesKnowledge = knowledgeSavePendingConversationIDs.contains(conversationID)
+        let savesKnowledge = self.savesKnowledge(conversationID)
         let tracksConfigWrite = configurationEdit || hadScheduledConfiguration || !savesKnowledge
         if savesKnowledge { knowledgeSaveFailedConversationIDs.remove(conversationID) }
         // A composer draft is transient UI state until Core commits the first
@@ -7567,11 +7573,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 return
             }
         }
-        // A candidate timestamp belongs to the write. Do not display it as a
-        // saved timestamp until this exact edit receives its commit receipt.
-        var knowledgeToSave = savesKnowledge ? knowledgeByConversation[conversationID] : nil
-        knowledgeToSave?.updatedAt = .now
-        let submittedKnowledge = knowledgeToSave
+        let submittedKnowledge = savesKnowledge ? beginKnowledgeSave(conversationID) : nil
         let submittedConfigurationRevision = conversation.configurationRevision
         let saveRevision = archiveScheduler.invalidate(conversationID: conversationID)
         if let canonicalRepository {
@@ -7590,7 +7592,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 ) { [weak self] result in
                     guard let self else { return }
                     self.metadataConfigurationPendingWrites[conversationID]?.remove(writeID)
-                    if tracksConfigWrite, case .failure(let error) = result { self.modelConfigurationErrors[conversationID] = error }
+                    if tracksConfigWrite, let error = result.settingsError { self.modelConfigurationErrors[conversationID] = error }
+                    if let submittedKnowledge { self.finishKnowledgeSave(submittedKnowledge, receipt: try? result.get(), conversationID: conversationID) }
                     defer { self.resumeConfigurationWaitersIfSettled(conversationID) }
                     guard self.archiveScheduler.isCurrent(conversationID: conversationID, revision: saveRevision),
                           self.conversations.contains(where: { $0.id == conversationID }) else { return }
@@ -7599,18 +7602,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                         self.logger.log("Canonical conversation commit failed", level: .error,
                             category: "MacConversationStore", metadata: ["conversation": String(conversationID.prefix(12)),
                                        "error": error.localizedDescription])
-                        return
-                    }
-                    if savesKnowledge {
-                        // Never overwrite newer user edits that arrived while this save was in flight.
-                        if var current = self.knowledgeByConversation[conversationID],
-                           current.keyPointsMarkdown == submittedKnowledge?.keyPointsMarkdown,
-                           current.wikiMarkdown == submittedKnowledge?.wikiMarkdown {
-                            current.updatedAt = submittedKnowledge?.updatedAt
-                            self.knowledgeByConversation[conversationID] = current
-                            self.knowledgeSaveFailedConversationIDs.remove(conversationID)
-                            self.knowledgeSavePendingConversationIDs.remove(conversationID)
-                        }
                     }
                 }
             } catch {
@@ -7620,7 +7611,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 logger.log("Canonical conversation commit failed", level: .error, category: "MacConversationStore",
                     metadata: [
                         "conversation": String(conversationID.prefix(12)), "error": error.localizedDescription, ])
-                if savesKnowledge { knowledgeSaveFailedConversationIDs.insert(conversationID) }
+                if let submittedKnowledge {
+                    finishKnowledgeSave(submittedKnowledge, receipt: nil, conversationID: conversationID)
+                    knowledgeSaveFailedConversationIDs.insert(conversationID)
+                }
             }
         } else if savesKnowledge { knowledgeSaveFailedConversationIDs.insert(conversationID) }
     }

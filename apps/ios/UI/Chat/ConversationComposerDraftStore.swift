@@ -152,6 +152,20 @@ struct ConversationComposerDraftStore {
         }
     }
 
+    /// Another conversation takes over the message being written. It is saved there before it leaves here.
+    mutating func handOver(to conversationID: UUID) {
+        let from = selected, target = Owner.conversation(conversationID)
+        guard from != target, var moved = persistedDraft(from), moved.importID == nil,
+              !moved.text.isEmpty || !moved.attachments.isEmpty else { return }
+        moved.configuration = nil
+        do { try repository?.save(moved, owner: target) }
+        catch { persistenceError = error.localizedDescription; return }
+        drafts[target] = moved
+        beforeSideQuestion[from] = nil
+        drafts[from] = Draft()
+        persist(from)
+    }
+
     mutating func bindPending(to conversationID: UUID) throws {
         guard case .unsent = selected else { return }
         let draft = current

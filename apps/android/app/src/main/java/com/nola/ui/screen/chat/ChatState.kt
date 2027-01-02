@@ -136,7 +136,6 @@ data class ChatUiState(
     val contextUsage: Float = 0f,
     val contextTokens: Int = 0,
     val contextMaxTokens: Int = 32000,
-    val agentMode: Boolean = false,
     val planMode: Boolean = false,
     val permissionMode: com.nola.core.AndroidAgentPermissionMode = com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto,
     val permissionSaving: Boolean = false,
@@ -155,11 +154,12 @@ data class ChatUiState(
     val configurationRevision: Long = 0,
     val executionHostBinding: com.nola.domain.model.ExecutionHostBinding? = null,
     val availableModels: List<ModelInfo> = emptyList(),
+    /** The chat named this model, and it was turned off or removed since. */
+    val stoppedModelName: String? = null,
     val modelCatalogLoaded: Boolean = false,
     val executionBackends: List<ExecutionBackendDto> = emptyList(),
     val currentExecutionBackend: String = "nola",
     val responseStyleOverride: String? = null,
-    val sessionMemory: String = "",
     val knowledgePoints: String = "",
     val conversationWiki: String = "",
     val longTermMemory: String = "",
@@ -177,7 +177,6 @@ data class ChatUiState(
     val selectedDataSourceIds: List<String> = emptyList(),
     val selectableSourceIds: Set<String> = emptySet(),
     val restrictedSourceActions: Map<String, RestrictedSourceAction> = emptyMap(),
-    val autoCompactTriggerPercent: Int = com.nola.data.local.CorePresentationPolicy.autoCompactDefault,
     val currentParameters: ModelParameters = ModelParameters(),
     val generationOverride: ConversationGenerationOverride = ConversationGenerationOverride(),
     val contextUsageDetail: com.nola.domain.model.ContextUsage? = null,
@@ -234,7 +233,6 @@ data class ChatUiState(
                 return if (owner.key.conversationId == conversationId) "active" else "pending"
         }
     }
-    val responseStyle: String get() = responseStyleOverride ?: currentParameters.responseStyle
     val effectiveGenerationParameters: ModelParameters get() = generationOverride.applyingTo(currentParameters)
     val permissionRequest: HostAgentPermissionRequest?
         get() = hostPermissionQueue.firstOrNull()
@@ -415,6 +413,10 @@ internal fun ChatUiState.applyCanonicalContextUsage(
         contextUsageDetail = (contextUsageDetail ?: ContextUsage(
             totalTokens = used, maxTokens = limit, usagePercent = fraction * 100f, breakdown = ContextBreakdown(),
         )).copy(totalTokens = used, maxTokens = limit, usagePercent = fraction * 100f,
+            breakdown = usage.breakdown.let { parts ->
+                fun part(name: String) = parts?.int("${name}_tokens") ?: 0
+                ContextBreakdown(part("system"), part("tools"), part("memory"), part("history"))
+            },
             contextIsEstimated = usage.estimated, measuredRequestId = usage.measurement?.str("request_id"),
             cacheDiagnosticRequestId = usage.promptCacheMeasurement?.str("request_id"),
             cacheDiagnosticAttemptId = usage.promptCacheMeasurement?.str("attempt_id"),

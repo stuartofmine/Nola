@@ -1,9 +1,5 @@
 package com.nola.di
 
-import com.nola.data.repository.ChatRepository
-import com.nola.data.repository.ChatRepositoryImpl
-import com.nola.data.repository.ContextRepository
-import com.nola.data.repository.ContextRepositoryImpl
 import com.nola.data.repository.ConversationRepository
 import com.nola.data.repository.ConversationRepositoryImpl
 import com.nola.data.repository.ModelRepository
@@ -24,12 +20,6 @@ abstract class RepositoryModule {
 
     @Binds @Singleton
     abstract fun bindConversationRepo(impl: ConversationRepositoryImpl): ConversationRepository
-
-    @Binds @Singleton
-    abstract fun bindChatRepo(impl: ChatRepositoryImpl): ChatRepository
-
-    @Binds @Singleton
-    abstract fun bindContextRepo(impl: ContextRepositoryImpl): ContextRepository
 
     @Binds @Singleton
     abstract fun bindModelRepo(impl: ModelRepositoryImpl): ModelRepository

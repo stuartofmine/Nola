@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Native model profiles. Web endpoint drafts have a different owner and schema.
 use super::connections::{build_connection_snapshot, configured_connection_record, normalize_chatgpt_connection_name, normalize_wire_protocol};
+use crate::conversation_model::{clear_level, read_level, write_level};
 use crate::json_args::{pick_i64, pick_str_non_empty, JsonValueExt, StorageErrExt};
 use crate::model_catalog::{ProfileIndex, wire_protocol};
 use nola_store::{Store, StoreTx, StoreError};
@@ -106,6 +107,8 @@ impl Accepts {
     }
 }
 
+fn budgets(entry: &Value) -> Option<[u64; 3]> { serde_json::from_value(entry["thinking_budgets"].clone()).ok() }
+
 const PARAMETERS_MOVED: &str = "model_parameters_in_catalog";
 const WEB_PROFILES: &str = "web_model_profiles";
 
@@ -136,6 +139,8 @@ impl Catalog {
             params.remove(snake);
             if let Some(value) = entry.get(snake).filter(|v| !v.is_null()) { params.insert(camel.into(), value.clone()); }
         }
+        clear_level(&mut params);
+        if let Some(level) = entry["reasoning_effort"].as_str() { write_level(&mut params, level, budgets(entry)); }
         set_native_parameters(row, params);
     }
 
@@ -153,6 +158,17 @@ impl Catalog {
             entry.insert(snake.into(), next);
             changed = true;
         }
+        let params = Value::Object(params);
+        // A client that says nothing about thinking leaves it as it is.
+        if let Some(level) = read_level(&params, || serde_json::from_value(entry.get("thinking_budgets")?.clone()).ok()) {
+            let next = json!(level);
+            if entry.get("reasoning_effort").unwrap_or(&Value::Null) != &next {
+                entry.insert("reasoning_effort".into(), next);
+                changed = true;
+            }
+        }
+        let Value::Object(mut params) = params else { return None };
+        clear_level(&mut params);
         set_native_parameters(row, params);
         changed.then_some(connection)
     }
@@ -237,8 +253,9 @@ fn set_native_parameters(row: &mut Value, params: serde_json::Map<String, Value>
 /// them. Keep what the user set there: only an endpoint saved from Web, or a
 /// row the user never filled in, already has its current value in the catalog.
 /// The second step takes what only the saved Web form knew, so no run could follow it.
+/// The third takes the thinking level that a native client had set for the model itself.
 pub(crate) fn move_parameters_to_catalog(store: &Store) -> Outcome<()> {
-    if store.get_kv(PARAMETERS_MOVED).storage_err()?.is_some_and(|step| step == 2) { return Ok(()); }
+    if store.get_kv(PARAMETERS_MOVED).storage_err()?.is_some_and(|step| step == 3) { return Ok(()); }
     store.with_write_tx(|tx| {
         let mut catalog = Catalog::read(tx)?;
         let web = tx.get_kv(WEB_PROFILES)?.unwrap_or(Value::Null);
@@ -271,11 +288,12 @@ pub(crate) fn move_parameters_to_catalog(store: &Store) -> Outcome<()> {
                     params.insert(camel.into(), value.clone());
                 }
             }
+            if entry["reasoning_effort"].is_string() { write_level(&mut params, entry["reasoning_effort"].as_str().unwrap_or_default(), budgets(&entry)); }
             set_native_parameters(&mut row, params);
             touched.extend(catalog.absorb(&mut row));
         }
         if let (false, Some(config)) = (touched.is_empty(), &catalog.0) { tx.set_kv(crate::config::KV_APPLIED_CONFIG, config)?; }
-        tx.set_kv(PARAMETERS_MOVED, &json!(2))
+        tx.set_kv(PARAMETERS_MOVED, &json!(3))
     }).storage_err()?;
     crate::web_api::invalidate_read_caches(store.instance_id());
     Ok(())
@@ -330,15 +348,6 @@ pub(crate) fn native_endpoints(store: &Store) -> Outcome<Vec<NativeEndpoint>> {
     Ok(found)
 }
 
-/// The saved address that a native client means when it only sends where to call. When several
-/// accounts use the same address and model, the one that may receive the least counts.
-pub(crate) fn native_endpoint_id(store: &Store, address: &str, model: &str) -> Result<Option<String>, String> {
-    let tiers = nola_store::data_tier::connection_tiers(store).map_err(|e| e.to_string())?;
-    let same = |item: &NativeEndpoint| item.address.trim_end_matches('/') == address.trim_end_matches('/') && item.models.iter().any(|m| m == model);
-    Ok(native_endpoints(store).map_err(|(_, detail)| detail)?.into_iter().filter(same).map(|item| item.id)
-        .max_by_key(|id| tiers.get(id).copied().unwrap_or(nola_types::DataTrustTier::ControlledCloud)))
-}
-
 pub(crate) fn list(store: &Store, allow_web: bool) -> Outcome<Value> {
     if !allow_web { adopt_configured_connections(store)?; }
     move_parameters_to_catalog(store)?;
@@ -349,14 +358,47 @@ pub(crate) fn list(store: &Store, allow_web: bool) -> Outcome<Value> {
     } else if !items.is_empty() {
         items.retain(live);
         let records = store.list_module_records::<Value>("model_connection").storage_err()?;
+        // An earlier version left the models of a connection on when the connection was turned off.
+        for conn in records.iter().filter(|conn| conn["enabled"] == false) {
+            let count = items.len();
+            items.retain(|row| source(row)["connectionID"] != conn["id"]);
+            if items.len() < count { refresh(store, conn, now_ms())?; }
+        }
         let index = connections(&records);
         let catalog = Catalog::load(store)?;
-        for row in &mut items { catalog.overlay(row); project(row, &index); }
+        for row in &mut items {
+            catalog.overlay(row);
+            project(row, &index);
+            let (model, flags) = (row.str_or(&["model_name"], "").to_owned(), source(row)["executionCapabilities"].take());
+            crate::model_catalog::mark_only_media(row, &model, &flags);
+        }
     }
     Ok(json!({"kind":"model","items":items,"profiles":items}))
 }
 
-fn source(row: &Value) -> Value {
+/// A device keeps only the models that it can use. The page with the switches also needs
+/// those that were turned off, as long as their connection still has them.
+pub(crate) fn list_with_off(store: &Store) -> Outcome<Value> {
+    let mut listed = list(store, false)?;
+    let rows = store.list_module_records::<Value>("model").storage_err()?;
+    // A switch must not move a model in the list.
+    let place: HashMap<String, usize> = rows.iter().enumerate().filter_map(|(at, row)| Some((row["id"].as_str()?.to_owned(), at))).collect();
+    let mut off: Vec<Value> = rows.into_iter().filter(|row| !live(row) && row["turned_off"] == true).collect();
+    if off.is_empty() { return Ok(listed); }
+    let all = crate::web_api::build_model_profiles_response(store);
+    let known: HashSet<(&str, &str)> = all.arr_any(&["profiles"]).into_iter().flatten()
+        .map(|row| (row["endpoint"].str_or(&["id"], ""), row.str_or(&["modelName"], ""))).collect();
+    off.retain(|row| known.contains(&(source(row).str_or(&["connectionID"], ""), row.str_or(&["model_name"], ""))));
+    for row in &mut off { row["deleted_at_ms"] = Value::Null; }
+    for key in ["items", "profiles"] {
+        let Some(rows) = listed[key].as_array_mut() else { continue };
+        rows.extend(off.iter().cloned());
+        rows.sort_by_key(|row| row["id"].as_str().and_then(|id| place.get(id)).copied());
+    }
+    Ok(listed)
+}
+
+pub(super) fn source(row: &Value) -> Value {
     row["source_json"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null)
 }
 
@@ -528,6 +570,14 @@ impl Changes {
                         check_revision(id, &old, rev)?;
                     }
                 }
+            }
+            // A person also deletes a model that is turned off.
+            if delete && old["turned_off"] == true {
+                let mut row = old.clone();
+                row["turned_off"] = json!(false);
+                stamp(&mut row, id, revision(&old), ts)?;
+                self.writes.push(row);
+                return Ok(json!(true));
             }
             if delete && (old.is_null() || !live(&old)) { return Ok(json!(false)); }
             if !live(&old) && !resurrecting { return Err(("conflict", format!("model profile '{id}' was deleted"))); }
@@ -720,6 +770,21 @@ fn write_changed(tx: &StoreTx<'_>, row: &mut Value, ts: i64) -> Result<(), Store
     tx.put_module_record("model", id, row)
 }
 
+/// Switch a model that no connection owns. All its other values stay.
+pub(super) fn set_enabled(store: &Store, id: &str, on: bool) -> Outcome<()> {
+    store.with_write_tx(|tx| {
+        let Some(mut row) = tx.get_module_record::<Value>("model", id)?.filter(live) else { return Ok(()) };
+        if row["enabled"] == on { return Ok(()); }
+        row["enabled"] = json!(on);
+        let mut fields = source(&row);
+        if fields.is_object() {
+            fields["modelEnabled"] = json!(on);
+            row["source_json"] = json!(fields.to_string());
+        }
+        write_changed(tx, &mut row, now_ms())
+    }).storage_err()
+}
+
 pub(super) fn remove_connection(tx: &StoreTx<'_>, id: &str, ts: i64) -> Result<usize, StoreError> {
     tx.delete_kv(&format!("model_conn_selections:{id}"))?;
     tx.delete_kv(&format!("model_catalog_refreshed:{id}"))?;
@@ -747,7 +812,8 @@ fn disable_profiles(tx: &StoreTx<'_>, profiles: impl Iterator<Item = Value>, ts:
     Ok(removed.len())
 }
 
-/// None refreshes already enabled profiles without changing membership or order.
+/// None refreshes already enabled profiles without changing membership or order. The models of a connection
+/// that is off are off too; they come back with it, because the saved choice of the person stays.
 pub(crate) fn synchronize(
     tx: &StoreTx<'_>, conn: &Value, enabled: Option<&[String]>, selected: Option<&str>, ts: i64,
 ) -> Result<(), StoreError> {
@@ -762,16 +828,18 @@ pub(crate) fn synchronize(
     let mut existing = HashMap::new();
     let mut occupied = HashSet::new();
     let mut keys = Vec::new();
-    let mut offline = Vec::new();
+    let online = conn["enabled"] != false;
+    let kept = tx.get_kv(&format!("model_conn_selections:{id}"))?.unwrap_or_default();
+    let kept: HashSet<_> = kept["enabled"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|raw| model_key(raw, id, default)).collect();
     for row in tx.list_module_records::<Value>("model")? {
         if let Some(pid) = row["id"].as_str() { occupied.insert(pid.to_owned()); }
         let src = source(&row);
         if src["connectionID"] != id { continue; }
-        if conn["enabled"] == false && live(&row) { offline.push(row["id"].clone()); }
         let protocol = wire_protocol(src.str_or(&["wireProtocol"], default));
         let key = src.str_non_empty(&["catalogKey"]).map(str::to_owned)
             .unwrap_or_else(|| format!("{protocol}:{}", row.str_or(&["model_name"], "")));
-        if enabled.is_none() && live(&row) && row["enabled"] == true && src["modelEnabled"] != false {
+        let on = if live(&row) { row["enabled"] == true && src["modelEnabled"] != false } else { row["turned_off"] == true && kept.contains(&model_key(&key, id, default)) };
+        if enabled.is_none() && online && on {
             keys.push((src["modelOrder"].as_u64().unwrap_or(u64::MAX), key.clone()));
         }
         // Prefer a live alias to a tombstone. When rebuilding, reuse the
@@ -783,7 +851,7 @@ pub(crate) fn synchronize(
         }
         existing.insert(key, row);
     }
-    reset_default(tx, offline.iter().filter_map(Value::as_str), ts)?;
+    if enabled.is_none() && !online { return turn_off(tx, existing.into_values(), ts); }
     keys.sort_by_key(|(order, _)| *order);
     let active: Vec<_> = keys.into_iter().map(|(_, key)| key).collect();
     let selected = selected.map(|s| model_key(s, id, default));
@@ -837,12 +905,21 @@ pub(crate) fn synchronize(
         row["selected"] = json!(is_selected);
         row["enabled"] = json!(true);
         row["deleted_at_ms"] = Value::Null;
+        if let Some(row) = row.as_object_mut() { row.remove("turned_off"); }
         write_changed(tx, &mut row, ts)?;
     }
-    if enabled.is_some() {
-        disable_profiles(tx, existing.into_values().filter(live), ts)?;
+    if !online {
+        let rows = tx.list_module_records::<Value>("model")?;
+        turn_off(tx, rows.into_iter().filter(|row| source(row)["connectionID"] == id), ts)?;
+    } else if enabled.is_some() {
+        turn_off(tx, existing.into_values(), ts)?;
     }
     Ok(())
+}
+
+/// The page with the switches still shows these.
+fn turn_off(tx: &StoreTx<'_>, rows: impl Iterator<Item = Value>, ts: i64) -> Result<(), StoreError> {
+    disable_profiles(tx, rows.filter(live).map(|mut row| { row["turned_off"] = json!(true); row }), ts).map(drop)
 }
 
 pub(crate) fn refresh(store: &Store, conn: &Value, ts: i64) -> Outcome<()> {

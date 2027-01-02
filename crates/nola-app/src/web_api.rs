@@ -2,6 +2,7 @@
 //! Clean v2 WebHost JSON projections and workspace/CRUD helpers shared across Web & Windows clients.
 
 use crate::bot_conversation::{BotIdentity, DirectoryBots};
+use crate::conversation_knowledge;
 use crate::json_args::{copy_non_null_fields, JsonValueExt, KvExt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -93,7 +94,6 @@ pub(crate) fn session_is_archived(store: &Store, session: &Session) -> bool {
     ConversationShelf::read(&meta, store.last_user_message_at_ms(&session.id).ok().flatten(), session.created_at_ms).archived
 }
 
-pub fn conversation_knowledge_key(id: &str) -> String { format!("conv_knowledge:{id}") }
 
 /// Strictly normalize any persisted or caller-supplied permission profile name to
 /// `"workspace_auto"`, `"cautious"`, or `"allow_all"`, defaulting unknown/legacy values to `"workspace_auto"`.
@@ -270,39 +270,6 @@ pub(crate) fn apply_store_user_permission_rules(store: &Store, policy: &mut nola
     policy.apply_stored_user_rules(store);
 }
 
-/// Load a conversation's persisted knowledge document from `conv_knowledge:{id}`,
-/// returning a valid schema-complete object (never missing/null) so `InformationKnowledge.svelte`
-/// (`chatKnowledge.ts`) never throws `Missing knowledge document`.
-pub fn load_conversation_knowledge(store: &Store, id: &str) -> Value {
-    let raw = store.get_kv(&conversation_knowledge_key(id)).ok().flatten(); format_conversation_knowledge(raw.as_ref())
-}
-
-/// Build the canonical `[Conversation Knowledge]` system block for a conversation,
-/// shared across Web/HTTP turns, native embedded Core turns, and external backends.
-pub fn conversation_knowledge_block(store: &Store, id: &str) -> Option<nola_types::FrozenSystemBlock> {
-    let knowledge = load_conversation_knowledge(store, id);
-    let summary = knowledge.str_or(&["summary"], "").trim();
-    let key_points = knowledge.str_or(&["keyPointsMarkdown"], "").trim();
-    let wiki = knowledge.str_or(&["wikiMarkdown"], "").trim();
-    let mut k_parts = Vec::new();
-    if !summary.is_empty() {
-        k_parts.push(format!("Summary:\n{summary}"));
-    }
-    if !key_points.is_empty() && key_points != summary {
-        k_parts.push(format!("Key Points:\n{key_points}"));
-    }
-    if !wiki.is_empty() {
-        k_parts.push(format!("Knowledge Notes:\n{wiki}"));
-    }
-    if k_parts.is_empty() {
-        return None;
-    }
-    Some(nola_types::FrozenSystemBlock {
-        id: "conversation_knowledge".into(),
-        text: format!("[Conversation Knowledge]\n{}", k_parts.join("\n\n")),
-    })
-}
-
 // Keep the published Rust entry points while all transports share one implementation.
 pub use crate::bot_conversation::{conversation_bot_context_block, conversation_bot_record, prepare_turn_bot_context};
 
@@ -393,16 +360,6 @@ pub fn available_subagent_experts_block(
     })
 }
 
-fn format_conversation_knowledge(raw: Option<&Value>) -> Value {
-    let obj = raw.and_then(|v| v.as_object());
-    let key_points = obj.and_then(|m| m.get("keyPointsMarkdown")).and_then(|v| v.as_str()).unwrap_or("");
-    let wiki = obj.and_then(|m| m.get("wikiMarkdown")).and_then(|v| v.as_str()).unwrap_or("");
-    let summary = obj.and_then(|m| m.get("summary")).and_then(|v| v.as_str()).unwrap_or(key_points);
-    let entries = obj.and_then(|m| m.get("entries")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let updated_at = obj.and_then(|m| m.get("updatedAt")).and_then(|v| v.as_i64()).map(|n| json!(n)).unwrap_or(Value::Null);
-    json!({"keyPointsMarkdown": key_points, "wikiMarkdown": wiki, "summary": summary, "entries": entries, "updatedAt": updated_at})
-}
-
 /// Project real persisted `TokenUsage` from `session_state:{session_id}` along with
 /// prompt-cache hit rate and active context breakdown.
 pub fn session_usage_json(store: &Store, session_id: &str) -> Value {
@@ -474,7 +431,7 @@ fn session_page(store: &Store, sessions: &[Session], include_usage: bool) -> Vec
     let mut scopes = Vec::with_capacity(sessions.len());
     for s in sessions {
         kv_keys.push(session_meta_key(&s.id));
-        kv_keys.push(conversation_knowledge_key(&s.id));
+        kv_keys.push(conversation_knowledge::key(&s.id));
         if include_usage { kv_keys.push(format!("conv_settings:{}", s.id)); }
         scopes.push(s.id.clone());
     }
@@ -491,7 +448,7 @@ fn session_page(store: &Store, sessions: &[Session], include_usage: bool) -> Vec
         let count = history.as_ref().map(|h| h.total).or_else(|| rev.and_then(|(_, n)| (n == 0).then_some(0)));
         let header = session_header_json_inner(
             store, s, Some(default_profile), Some(auto_archive_days), Some((meta, &bot)),
-            Some(kv_map.get(&conversation_knowledge_key(&s.id))), Some(head),
+            Some(kv_map.get(&conversation_knowledge::key(&s.id))), Some(head),
             Some(last_user_map.get(&s.id).copied()), count, rev.map(|(stamp, _)| stamp),
         );
         let (Some(cfg), Some(history)) = (&cfg, history) else { return header };
@@ -653,7 +610,10 @@ fn preview_row(rows: Vec<Value>, locale: Option<crate::tui::i18n::TuiLocale>) ->
             // question when there is no answer, never a cached diagnostic.
             return None;
         }
-        let text = m.str_non_empty(&["content"]).or_else(|| m.str_non_empty(&["error"]))?;
+        // A reply that is only an interface is known by what the interface says.
+        let shown = m["uiSurfaces"].as_array().and_then(|shown| shown.first()).filter(|_| m.str_non_empty(&["content"]).is_none())
+            .and_then(|surface| serde_json::from_value(surface.clone()).ok()).map(|surface| nola_modules::a2ui_text::as_markdown(&surface).replace("\\\n", "\n")).unwrap_or_default();
+        let text = m.str_non_empty(&["content"]).or_else(|| m.str_non_empty(&["error"])).or(Some(shown.as_str()).filter(|words| !words.is_empty()))?;
         Some(json!({"id": m["id"], "role": m["role"], "content": text.trim().chars().take(640).collect::<String>()}))
     })
 }
@@ -765,8 +725,8 @@ fn session_header_json_inner(
         meta.str_non_empty(&["execution_backend", "executionBackend"]).unwrap_or("nola-v2")
     };
     let knowledge = match preloaded_knowledge {
-        Some(raw) => format_conversation_knowledge(raw),
-        None => load_conversation_knowledge(store, &s.id),
+        Some(raw) => conversation_knowledge::document(raw),
+        None => conversation_knowledge::load(store, &s.id),
     };
     let last_user_ms = match preloaded_last_user_ms { Some(ts) => ts, None => store.last_user_message_at_ms(&s.id).ok().flatten(), };
     let auto_archive_days = preloaded_auto_archive_days.unwrap_or_else(|| store.get_conversation_auto_archive_days());
@@ -823,7 +783,16 @@ fn session_header_json_inner(
 }
 
 /// Alias explicitly returning the conversation configuration snapshot (including `knowledge` and `tokenUsage`).
-pub fn conversation_configuration_json(store: &Store, s: &Session) -> Value { session_to_conversation_json(store, s) }
+pub fn conversation_configuration_json(store: &Store, s: &Session) -> Value { with_choices(store, s, session_to_conversation_json(store, s)) }
+
+/// The header of one chat together with what the person chose for it alone. Lists do not need the choices.
+pub(crate) fn configuration_header_json(store: &Store, s: &Session) -> Value { with_choices(store, s, session_header_json(store, s)) }
+
+fn with_choices(store: &Store, s: &Session, mut configuration: Value) -> Value {
+    let settings = crate::answering::settings_of(store, &s.id);
+    for field in ["memoryEnabledOverride", "promptResponseStyle"] { configuration[field] = settings[field].clone(); }
+    configuration
+}
 
 /// Authoritative remote API model provider presets shared across Web, macOS, iOS, and Android.
 pub fn canonical_model_provider_presets() -> Value {
@@ -1180,7 +1149,11 @@ fn project_events(
                                     surf.ptr_str(&["/identity/owner/conversation_id"]),
                                     surf.ptr_str(&["/identity/surface_id"]),
                                     surf.ptr_u64(&["/identity/generation"]),
-                                ) { if c == conversation_id { if let Some(found) = live.get(&(s.to_string(), g)) { return found.clone(); } } }
+                                ) { if c == conversation_id { if let Some(found) = live.get(&(s.to_string(), g)) {
+                                    let mut found = found.clone();
+                                    found["place"] = surf["place"].clone();
+                                    return found;
+                                } } }
                                 surf.clone()
                             }).collect())
                         }
@@ -1243,7 +1216,8 @@ fn project_events(
                             && prev.str_any(&["content"]) == Some(text) && prev.str_or(&["reasoning"], "").is_empty()));
                     if should_replace_prev {
                         if let Some(last) = messages.last_mut() {
-                            if text.is_empty() {
+                            // A reply that is only an interface has no words. The step before it holds the source.
+                            if text.is_empty() && !has_surfaces {
                                 if let Some(prev_text) = last.str_any(&["content"]).filter(|s| !s.is_empty()) {
                                     entry["content"] = json!(prev_text);
                                 }
@@ -1253,8 +1227,10 @@ fn project_events(
                                 entry["status"] = last["status"].clone();
                                 entry["stop_reason"] = last["stop_reason"].clone();
                             }
-                            if entry.get("run_id").is_none() {
-                                if let Some(prev_run) = last.get("run_id").filter(|v| v.is_string()) { entry["run_id"] = prev_run.clone(); }
+                            for key in ["run_id", "model_id"] {
+                                if entry.get(key).is_none() {
+                                    if let Some(known) = last.get(key).filter(|v| v.is_string()) { entry[key] = known.clone(); }
+                                }
                             }
                             if !has_attachments {
                                 if let Some(prev_atts) = last.get("attachments").filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
@@ -1560,7 +1536,7 @@ const READ_CACHE_TTL: Duration = Duration::from_secs(2);
 // SQLite is being read, so an invalidated in-flight read must not repopulate it.
 struct ResponseCache<K, V> {
     generation: u64,
-    responses: HashMap<K, (Instant, i64, Arc<V>)>,
+    responses: HashMap<K, (Instant, (i64, i64), Arc<V>)>,
 }
 
 impl<K: Eq + std::hash::Hash, V> ResponseCache<K, V> {
@@ -1579,9 +1555,9 @@ impl<K: Eq + std::hash::Hash, V> ResponseCache<K, V> {
         key: K,
         build: impl FnOnce() -> Result<V, E>,
     ) -> Result<Arc<V>, E> {
-        // A desktop app and its HTTP Host can have separate Store handles.
-        // Do not serve a cached selection or lock from before an external commit.
-        let Some(version) = store.external_data_version() else { return build().map(Arc::new) };
+        // A page reads right after the change feed told it of a change. It must never get the answer
+        // from before, whoever wrote: this process, a desktop app beside its Host or a terminal.
+        let Some(version) = store.data_version() else { return build().map(Arc::new) };
         let started = Instant::now();
         let generation = {
             let guard = cache.lock().unwrap_or_else(|err| err.into_inner());
@@ -1776,11 +1752,9 @@ fn model_settings_fields(
 }
 
 fn capability_settings_fields(store: &Store, suite: &ModulesSuite) -> Value {
-    let mcp_servers: Vec<_> = nola_modules::local_models_plugins::effective_mcp_records(store, &suite.workspace_root)
-        .unwrap_or_default().iter().map(project_store_mcp_server).collect();
     json!({
         "skills": host_skills(store, suite),
-        "mcp_servers": mcp_servers,
+        "mcp_servers": project_mcp_servers(store, suite),
         "skill_settings_backup_key": Value::Null,
     })
 }
@@ -1834,7 +1808,12 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
     snapshot
 }
 
-fn project_store_mcp_server(row: &nola_store::db::McpRecord) -> Value {
+/// Every server as a remote client may see it: no environment, no headers.
+pub(crate) fn project_mcp_servers(store: &Store, suite: &ModulesSuite) -> Vec<Value> {
+    nola_modules::local_models_plugins::effective_mcp_records(store, &suite.workspace_root).unwrap_or_default().iter().map(|row| project_store_mcp_server(store, row)).collect()
+}
+
+fn project_store_mcp_server(store: &Store, row: &nola_store::db::McpRecord) -> Value {
     let srv = &row.config;
     let mut result = json!({
         "id":srv.id, "server_id":srv.id, "name":srv.name, "display_name":srv.name,
@@ -1842,9 +1821,11 @@ fn project_store_mcp_server(row: &nola_store::db::McpRecord) -> Value {
         "command":srv.command, "args":srv.args, "revision":row.revision
     });
     for key in ["description", "cwd", "tools", "resources", "resource_templates", "prompts",
-        "availability", "protocolVersion", "protocol_version", "resourceTemplates", "timeout_ms"] {
+        "availability", "protocolVersion", "protocol_version", "resourceTemplates"] {
         if let Some(value) = row.extras.get(key) { result[key] = value.clone(); }
     }
+    result["timeout_ms"] = json!(srv.timeout_ms);
+    let mut result = crate::mcp_control::add_state(store, result);
     if result.get("protocol_version").is_none() {
         if let Some(v) = result.get("protocolVersion").cloned() { result["protocol_version"] = v; }
     } else if result.get("protocolVersion").is_none() {
@@ -1857,6 +1838,18 @@ fn project_store_mcp_server(row: &nola_store::db::McpRecord) -> Value {
 }
 
 use crate::model_control::remote::load_enabled_selection_set;
+
+/// How much a model thinks by itself, as the Web form shows it. Its entry in the catalog decides.
+fn show_default_level(reasoning: &mut Value, m: &crate::config::ModelEntry) {
+    use crate::conversation_model::{level_place, BUDGET_NAMES};
+    let Some(fields) = reasoning.as_object_mut().filter(|fields| fields.get("control").is_some_and(|c| c != "unsupported")) else { return };
+    let shown = fields.get("defaultPreference").and_then(Value::as_str);
+    if crate::runtime_state::normalize_reasoning_effort(shown) == m.reasoning_effort { return; }
+    let Some(level) = m.reasoning_effort.as_deref() else { fields.insert("defaultPreference".into(), Value::Null); return };
+    let budgets = fields.get("control").is_some_and(|c| c == "budget");
+    if !budgets { fields.insert("control".into(), json!("effort")); }
+    fields.insert("defaultPreference".into(), json!(if budgets { BUDGET_NAMES[level_place(level)] } else { level }));
+}
 
 /// The model's limits and sampling, named as clients edit them.
 fn entry_parameters(m: &crate::config::ModelEntry) -> serde_json::Map<String, Value> {
@@ -1895,14 +1888,22 @@ pub(crate) fn project_connection_model_profile(
     let exec_caps = json!({
         "toolCalls": caps.tool_calls, "imageInput": caps.image_input, "reasoning": caps.reasoning,
         "samplingParameters": caps.sampling_parameters, "samplingRequiresNoReasoning": caps.sampling_requires_no_reasoning,
-        "chatOutputTokenField": caps.chat_output_token_field.map_or(json!("auto"), |field| json!(field))
+        "chatOutputTokenField": caps.chat_output_token_field.map_or(json!("auto"), |field| json!(field)),
+        "imageGeneration": crate::model_catalog::is_image_generation_model_id(&m.id),
+        "videoGeneration": crate::model_catalog::is_video_generation_model_id(&m.id)
     });
     let params = entry_parameters(m);
     let reasoning_obj = if caps.reasoning {
-        json!({
+        let mut reasoning = json!({
             "control": "automatic", "supportedLevels": caps.supported_reasoning_levels, "efforts": caps.supported_reasoning_levels,
             "supportsSummary": caps.supports_reasoning_summary
-        })
+        });
+        if let Some(budgets) = m.thinking_budgets {
+            reasoning["control"] = json!("budget");
+            reasoning["budgets"] = json!(budgets);
+        }
+        show_default_level(&mut reasoning, m);
+        reasoning
     } else { json!({ "control": "unsupported" }) };
     let ep_name = conn_rec.and_then(|r| r.str_non_empty(&["display_name"])).unwrap_or(&conn.id);
     let ep_enabled = conn_rec.and_then(|r| r.bool_any(&["enabled"])).unwrap_or(true);
@@ -1943,6 +1944,15 @@ pub(crate) fn project_connection_model_profile(
             "order": ep_idx
         }
     })
+}
+
+/// The name that the provider gives the model.
+fn named(mut profile: Value, name: &str) -> Value {
+    if !name.trim().is_empty() {
+        profile["displayName"] = json!(name);
+        profile["display_name"] = json!(name);
+    }
+    profile
 }
 
 fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed: bool) -> Vec<Value> {
@@ -1989,6 +1999,15 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
         let active = crate::model_control::remote::active_chat_profile(&p);
         if prune_removed && live.get(ep_id.as_str()).is_none_or(|models| active && !models.contains(model_name.as_str())) { continue; }
         if !p.is_object() { continue; }
+        // A saved row is only a copy of what the record of its connection says. A person can have changed that on another client.
+        if let Some(rec) = conn_records.get(&ep_id) {
+            p["endpoint"]["enabled"] = json!(rec["enabled"] != false);
+            if let Some(name) = rec.str_non_empty(&["display_name"]) { p["endpoint"]["name"] = json!(name); }
+            if let Some(address) = rec.str_non_empty(&["base_url"]) {
+                p["endpoint"]["url"] = json!(address);
+                p["endpoint"]["baseURL"] = json!(address);
+            }
+        }
         p["selected"] = json!(active && default_sel.is_some_and(|d| ep_id == d.connection && model_name == d.model));
         // The native picker only holds chat models of enabled endpoints. For
         // anything else the saved switch stays as the user left it.
@@ -2011,6 +2030,7 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
             for (key, ..) in crate::model_control::profiles::OWNED_PARAMETERS { params.remove(key); }
             params.extend(entry_parameters(m));
             p["parameters"] = Value::Object(params);
+            show_default_level(&mut p["reasoning"], m);
         }
         if !ep_id.is_empty() && !model_name.is_empty() { seen_pairs.insert((ep_id, model_name)); }
         out.push(p);
@@ -2019,12 +2039,29 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
     for (ep_idx, conn) in cfg.llm.connections.iter().enumerate() {
         let conn_rec = conn_records.get(&conn.id);
         let saved_enabled = enabled_for(&conn.id);
+        // A switch must not move a model in the list, so its place comes from the saved catalog.
+        let listed: std::collections::HashMap<&str, (usize, &str)> = conn_rec.and_then(|rec| rec["catalog"]["models"].as_array()).into_iter().flatten().enumerate()
+            .filter_map(|(index, row)| Some((row["model_id"].as_str()?, (index, row.str_or(&["display_name"], ""))))).collect();
         for (m_idx, m) in conn.models.iter().enumerate() {
             let pair = (conn.id.clone(), m.id.clone());
             if seen_pairs.contains(&pair) { continue; }
             seen_pairs.insert(pair);
-            out.push(project_connection_model_profile(conn, ep_idx, m, m_idx, default_sel, conn_rec, saved_enabled.as_deref()));
+            let (place, name) = listed.get(m.id.as_str()).copied().unwrap_or((listed.len() + m_idx, ""));
+            out.push(named(project_connection_model_profile(conn, ep_idx, m, place, default_sel, conn_rec, saved_enabled.as_deref()), name));
         }
+        // Models that a native client turned off are no longer in the route, but must stay in the list to be turned on again.
+        if saved_enabled.is_none() || conn_rec.is_some() { continue; }
+        let off = store.get_kv(&format!("model_conn_selections:{}", conn.id)).ok().flatten().and_then(|mut row| serde_json::from_value::<Vec<crate::config::ModelEntry>>(row["inactive_models"].take()).ok());
+        for (m_idx, m) in off.iter().flatten().enumerate() {
+            if !seen_pairs.insert((conn.id.clone(), m.id.clone())) { continue; }
+            out.push(project_connection_model_profile(conn, ep_idx, m, conn.models.len() + m_idx, default_sel, conn_rec, saved_enabled.as_deref()));
+        }
+    }
+
+    // A connection without its own record has its name in the settings.
+    for profile in out.iter_mut().filter(|p| p["endpoint"]["name"] == p["endpoint"]["id"]) {
+        let name = profile["endpoint"]["id"].as_str().and_then(|id| cfg.connection_extras.get(id)).and_then(|extras| extras.name.clone());
+        if let Some(name) = name.filter(|name| !name.trim().is_empty()) { profile["endpoint"]["name"] = json!(name); }
     }
 
     let base_ep_idx = cfg.llm.connections.len();
@@ -2036,7 +2073,8 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
         let source = rec.get("source").or_else(|| rec.pointer("/connection/source")).and_then(|v| v.as_str()).map(ToString::to_string);
         let Some(models_arr) = rec.pointer("/catalog/models").or_else(|| rec.get("models")).and_then(|v| v.as_array())
         else { continue; };
-        let saved_enabled = enabled_for(cid);
+        // Without a saved choice, a listed model of a configured connection is on only if the route has it.
+        let saved_enabled = enabled_for(cid).or_else(|| cfg.connection(cid).is_some().then(Default::default));
         let synth_conn = crate::config::ConnectionConfig {
             id: cid.clone(), endpoint: base_url, protocol: proto, provider: source, api_key: None, api_key_env: None,
             headers: Default::default(), models: Vec::new(),
@@ -2053,18 +2091,17 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
                 .filter(|&n| n >= 1_024), top_k: m_val.u64_any(&["top_k", "topK"]).filter(|&n| n >= 1).and_then(|n| u32::try_from(n).ok()),
                 ..Default::default()
             };
-            out.push(project_connection_model_profile(
-                &synth_conn,
-                base_ep_idx + rec_idx,
-                &entry,
-                m_idx,
-                default_sel,
-                Some(rec),
-                saved_enabled.as_deref(),
-            ));
+            let place = cfg.llm.connections.iter().position(|conn| conn.id == *cid).unwrap_or(base_ep_idx + rec_idx);
+            out.push(named(project_connection_model_profile(&synth_conn, place, &entry, m_idx, default_sel, Some(rec), saved_enabled.as_deref()),
+                m_val.str_or(&["display_name"], "")));
         }
     }
 
+    // Saved rows, routes and records come from three places. Readers see one list.
+    out.sort_by_cached_key(|row| {
+        let endpoint = &row["endpoint"];
+        (endpoint["order"].as_u64().unwrap_or(u64::MAX), endpoint["id"].as_str().unwrap_or("").to_owned(), row["order"].as_u64().unwrap_or(u64::MAX))
+    });
     out
 }
 
@@ -2096,6 +2133,11 @@ fn projected_model_profiles(store: &Store, cfg: &AppliedConfig) -> Vec<Value> {
             profile["executionCapabilities"] = caps.clone();
             if caps["reasoning"] == false { profile["reasoning"] = Value::Null; }
         }
+        let limit = profile["parameters"]["maxContextLength"].as_u64().map(|size| size as usize)
+            .or_else(|| crate::model_catalog::known_context_window(profile["endpoint"].str_or(&["baseURL"], ""), profile.str_or(&["modelName"], "")));
+        if let Some(size) = limit { profile["contextWindow"] = json!(size); }
+        let (model, flags) = (profile.str_or(&["modelName", "model_name"], "").to_owned(), profile["executionCapabilities"].clone());
+        crate::model_catalog::mark_only_media(profile, &model, &flags);
     }
 
     profiles

@@ -26,9 +26,10 @@ struct MacConversationModelSettingsView: View {
     @State private var reasoningValidationError: String?
     @State private var reasoningValidationGeneration = 0
     @State private var isSaving = false
-    @State private var promptTemplateID: UUID?
-    @ObservedObject private var promptTemplates = MacPromptLibrary.service
-    private let initialPromptTemplateID: UUID?
+    @State private var responseStyle: String?
+    @StateObject private var answering = AppleAnsweringPresentation(MacApplicationPort.shared)
+    private let initialResponseStyle: String?
+    @Environment(\.locale) private var locale
     @Environment(\.openWindow) private var openWindow
     @State private var numericText: [String: String] = [:]
     @State private var invalidNumericFields: Set<String> = []
@@ -39,17 +40,13 @@ struct MacConversationModelSettingsView: View {
     init(model: MacWorkspaceModel) {
         self.model = model
         initialDraft = model.conversationModelOverride
-        initialPromptTemplateID = model.selectedPromptTemplateID
-        _promptTemplateID = State(initialValue: model.selectedPromptTemplateID)
+        initialResponseStyle = model.responseStyle
+        _responseStyle = State(initialValue: model.responseStyle)
         _draft = State(initialValue: model.conversationModelOverride)
     }
 
     private var inheritedParameters: ModelParameters {
-        var parameters = model.defaultModelParameters
-        if let context = model.selectedConversation?.contextLimitOverride {
-            parameters.maxContextLength = context
-        }
-        return parameters
+        model.defaultModelParameters
     }
 
     private var draftProtocol: MacModelWireProtocol {
@@ -108,12 +105,10 @@ struct MacConversationModelSettingsView: View {
         let preference: String
     }
 
-    private var promptTemplateOptions: [(UUID?, String)] {
-        var result: [(UUID?, String)] = [(nil, String(localized: "None"))]
-        for template in promptTemplates.templates {
-            result.append((template.id, template.name))
-        }
-        return result
+    private var responseStyleOptions: [(String?, String)] {
+        let styles = answering.answering?.styles ?? []
+        let forAll = styles.first { $0.id == answering.answering?.style }.map { " · " + $0.name } ?? ""
+        return [(nil, AppleAnsweringText(locale)("sameAsAll") + forAll)] + styles.map { ($0.id, $0.name) }
     }
 
     private var wireProtocolOptions: [(MacModelWireProtocol?, String)] {
@@ -185,7 +180,7 @@ struct MacConversationModelSettingsView: View {
             }
             if model.executionHost == .remote { draft.wireProtocol = nil }
             model.conversationModelOverride = draft
-            if promptTemplateID != initialPromptTemplateID { model.selectPromptTemplate(promptTemplateID) }
+            if responseStyle != initialResponseStyle { model.responseStyle = responseStyle }
             dismiss()
         }
     }
@@ -210,6 +205,7 @@ struct MacConversationModelSettingsView: View {
                 .font(.callout).foregroundStyle(.secondary)
             ScrollView {
               VStack(alignment: .leading, spacing: 12) {
+                MacSelectionDropdownBar(title: AppleAnsweringText(locale)("style"), identifier: "chat-settings-style", selection: $responseStyle, options: responseStyleOptions)
                 if model.executionHost != .remote {
                     MacSelectionDropdownBar(
                         title: String(localized: "API protocol"),
@@ -319,6 +315,7 @@ struct MacConversationModelSettingsView: View {
             .presentationSizing(.fitted)
             .disabled(isSaving)
             .background(MacDesignColor.canvas)
+            .task { answering.load() }
             .task(id: reasoningValidationInput) {
                 await refreshReasoningValidation(reasoningValidationInput)
             }
@@ -336,7 +333,7 @@ struct MacConversationModelSettingsView: View {
     }
 
     private var hasUnsavedChanges: Bool {
-        draft != initialDraft || promptTemplateID != initialPromptTemplateID || !invalidNumericFields.isEmpty
+        draft != initialDraft || responseStyle != initialResponseStyle || !invalidNumericFields.isEmpty
     }
 
     private func parameter(_ title: String, value: Binding<Double?>, fallback: Double, range: ClosedRange<Double>) -> some View {

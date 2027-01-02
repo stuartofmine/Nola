@@ -5,6 +5,7 @@
     import { navigateWorkspace } from '../lib/workspaceNavigation';
     import WorkspaceActivityList from '../components/WorkspaceActivityList.svelte';
     import NotificationInboxPanel from '../components/NotificationInboxPanel.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import MobileSections from '../components/MobileSections.svelte';
     const page = workspacePageLocation();
@@ -25,7 +26,7 @@
 <header class="page-header mobile-root-heading">
     <h1 tabindex="-1">{title}</h1>
     <a class="activity-mobile-auto-btn" href="/automations" aria-label={t($locale, 'activity.automations')} title={t($locale, 'activity.automations')} onclick={openAutomations}>
-        <PrototypeIcon name="calendar" size={18} />
+        <PrototypeIcon name={conceptIcons.automations} size={18} />
     </a>
 </header>
 {#if width <= 760}<MobileSections page="activity" />{/if}

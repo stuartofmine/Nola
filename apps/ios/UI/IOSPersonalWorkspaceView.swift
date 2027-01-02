@@ -37,7 +37,7 @@ enum IOSWorkspaceDestination: String, CaseIterable, Identifiable, Hashable {
         case .knowledge: .knowledge
         case .sources: .sources
         case .memory: .memory
-        case .plans: .schedule
+        case .plans: .automations
         case .records: .activity
         case .models: .models
         case .settings: .settings
@@ -111,12 +111,6 @@ struct IOSInformationNavigationRequest: Identifiable, Equatable {
 enum IOSHubPalette {
     static func hairline(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)
-    }
-    static func nestedFill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.035) : Color.black.opacity(0.025)
-    }
-    static func nestedBorder(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
     }
     static func tagFill(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)

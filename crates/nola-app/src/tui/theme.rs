@@ -174,7 +174,8 @@ pub(super) fn for_light_background(line: &str) -> Cow<'_, str> {
         let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
         match part[..digits].parse::<u8>() {
             // "48;5;" sets the background. Fills stay close to the page.
-            Ok(232..=238) if out.ends_with("48;5;") => out.push_str("254"),
+            Ok(232..=236) if out.ends_with("48;5;") => out.push_str("255"),
+            Ok(237 | 238) if out.ends_with("48;5;") => out.push_str("254"),
             Ok(color) => out.push_str(&light_color(color).to_string()),
             Err(_) => out.push_str(&part[..digits]),
         }

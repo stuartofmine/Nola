@@ -5,7 +5,7 @@ use crate::json_args::JsonValueExt;
 use crate::model_catalog::{
     enrich_catalog_with_known_metadata, ingest_catalog, parse_provider_models_catalog,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::Read;
 use std::time::Duration;
 use url::Url;
@@ -173,6 +173,22 @@ pub(crate) fn discover(
         &conn.headers,
         refresh,
     )
+}
+
+/// What the provider offers belongs to the connection, so that every client shows the same
+/// list. A model that was not there before stays off until a person turns it on.
+pub(crate) fn keep(store: &nola_store::Store, id: &str, rows: &[Value]) -> Result<usize, (&'static str, String)> {
+    if rows.is_empty() { return Ok(0); }
+    let known = || -> std::collections::HashSet<String> {
+        let current = crate::web_api::build_model_profiles_response(store);
+        current["profiles"].as_array().into_iter().flatten().filter(|row| row["endpoint"]["id"] == id)
+            .filter_map(|row| row["modelName"].as_str().map(str::to_owned)).collect()
+    };
+    let before = known();
+    super::availability::again(|| super::connections::refresh(store, &json!({"connection_id": id, "models": rows}), &Value::Null).map(drop))?;
+    crate::web_api::sync_web_model_profiles_cache(store);
+    crate::web_api::invalidate_read_caches(store.instance_id());
+    Ok(known().difference(&before).count())
 }
 
 /// Only the catalog changes. Never persist the runtime's hydrated credentials or

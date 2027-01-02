@@ -112,8 +112,8 @@ private val activityChoicesSaver = listSaver<CanonicalActivityDisclosureChoices,
 
 @Composable
 internal fun rememberActivityChoices(conversationId: String, messageId: String) =
-    rememberSaveable(conversationId, messageId, stateSaver = activityChoicesSaver) {
-        mutableStateOf(CanonicalActivityDisclosureChoices())
+    androidx.compose.runtime.key(conversationId, messageId) { // Rows are reused, see rememberSaveableFor.
+        rememberSaveable(stateSaver = activityChoicesSaver) { mutableStateOf(CanonicalActivityDisclosureChoices()) }
     }
 
 /** Only display aliases collapse. Canonical Part ownership and pinpoint ranges remain intact. */

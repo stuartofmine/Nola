@@ -297,37 +297,6 @@ extension ChatManager {
         applyCommittedJournalText()
     }
 
-    func readLocalJournalPublication(_ value: AgentCoreJSONValue, generation: UInt64) async throws -> IOSJournalMessageContent {
-        let cursor = try JSONDecoder().decode(IOSAssistantJournalCursor.self, from: JSONEncoder().encode(value))
-        let content = try await committedJournalReader.read(at: cursor)
-        presentJournalContent(content, generation: generation)
-        return content
-    }
-
-    func consumeLocalJournalPublication(_ value: AgentCoreJSONValue,
-        scope: inout IOSLocalJournalPublicationScope, generation: UInt64) async throws -> IOSJournalMessageContent? {
-        guard generation == activeGenerationId, !Task.isCancelled else { throw CancellationError() }
-        let cursor = try JSONDecoder().decode(IOSAssistantJournalCursor.self, from: JSONEncoder().encode(value))
-        if try scope.needsAdmission(cursor) {
-            if let window = try await IOSLocalJournalWindowAdmission.load(cursor: cursor, isCurrent: {
-                generation == self.activeGenerationId && self.currentConversationId.map {
-                    IOSCommittedAssistantProjection.sameConversation($0.uuidString, cursor.identity.conversation_id)
-                } == true
-            }, readWindow: { before in
-                try await self.container.applicationRuntime.loadConversationProjectionWindowV1Async(
-                    id: cursor.identity.conversation_id, beforeOrdinal: before, limit: 80, contentByteLimit: 512_000)
-            }) {
-                applyLocalJournalWindow(window)
-                try scope.didAdmit(cursor)
-            }
-        }
-        let content = try await IOSLocalJournalWindowAdmission.read(isCurrent: { generation == self.activeGenerationId }, operation: {
-            try await self.readLocalJournalPublication(value, generation: generation)
-        })
-        guard generation == activeGenerationId, !Task.isCancelled else { throw CancellationError() }
-        return content
-    }
-
     func refreshTerminalJournalWindow(conversationID: String, generation: UInt64) async throws {
         // Load once, using the same revision for the visible rows and their
         // assistant. Only page farther back if this run has an older root.
@@ -347,14 +316,6 @@ extension ChatManager {
         }
         applyLocalJournalWindow(window)
         await refreshCommittedAssistant(startingAt: window)
-    }
-
-    func refreshLocalJournalWindow(conversationID: String) throws {
-        guard let selected = currentConversationId,
-              IOSCommittedAssistantProjection.sameConversation(selected.uuidString, conversationID) else { return }
-        let window = try container.applicationRuntime.loadConversationProjectionWindowV1(
-            id: conversationID, beforeOrdinal: nil, limit: 80, contentByteLimit: 512_000)
-        applyLocalJournalWindow(window)
     }
 
     func applyLocalJournalWindow(_ window: IOSConversationProjectionWindowV1) {

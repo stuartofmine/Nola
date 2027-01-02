@@ -9,10 +9,15 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+mod expr;
+mod jsx;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::a2ui::{normalize_component_name_pub, SUPPORTED_COMPONENTS, SUPPORTED_PURE_FUNCTIONS};
+use crate::a2ui::{normalize_component_name_pub, GROUP, SUPPORTED_COMPONENTS};
+use expr::{call, options_list, Handler, Scanner, EVENT};
+use jsx::{merge_state, JsxElement, JsxNode, JsxParser};
 
 const DEFAULT_THROTTLE_BYTES: usize = 72;
 const DEFAULT_THROTTLE_INTERVAL_MS: u64 = 100;
@@ -336,9 +341,10 @@ impl StreamingUiCompiler {
         } = &mut self.state
         {
             let grew = buffer.len().saturating_sub(*last_compiled_len);
-            let interval_ok = self.min_interval.is_zero()
-                || last_compiled_at.is_none_or(|t| t.elapsed() >= self.min_interval);
-            if grew > 0 && grew >= self.min_delta_bytes && interval_ok {
+            let waited = |interval: Duration| last_compiled_at.is_none_or(|t| t.elapsed() >= interval);
+            // A control that is complete is shown at once, so that it can be used while the rest arrives.
+            let complete = buffer.trim_end().ends_with(['>', ';']) && waited(self.min_interval / 3);
+            if grew > 0 && (complete || grew >= self.min_delta_bytes && waited(self.min_interval)) {
                 *last_compiled_len = buffer.len();
                 *last_compiled_at = Some(Instant::now());
                 if let Ok(update) =
@@ -516,53 +522,26 @@ fn is_complete_close_fence_char(s: &str, fence_char: u8, min_len: usize) -> bool
 }
 
 // ============================================================================
-// Fault-Tolerant JSX/MDX-like AST & Compiler
+// Elements -> A2UI components
 // ============================================================================
 
-#[derive(Debug, Clone)]
-enum JsxNode {
-    Element(JsxElement),
-    Text(String),
-    Expr(Value),
-}
-
-#[derive(Debug, Clone)]
-struct JsxElement {
-    tag: String,
-    props: Map<String, Value>,
-    children: Vec<JsxNode>,
-}
-
-fn is_a2ui_expr_obj(obj: &Map<String, Value>) -> bool {
-    (obj.len() == 1 && obj.contains_key("path")) || obj.contains_key("call")
-}
-
+/// Puts the parts of one line of text together and drops the blanks at both ends.
 fn combine_inline_parts(mut parts: Vec<Value>) -> Option<Value> {
     while let Some(Value::String(s)) = parts.first_mut() {
-        let t = s.trim_start().to_string();
-        if t.is_empty() {
-            parts.remove(0);
-        } else {
-            *s = t;
-            break;
-        }
+        *s = s.trim_start().to_string();
+        if !s.is_empty() { break; }
+        parts.remove(0);
     }
     while let Some(Value::String(s)) = parts.last_mut() {
-        let t = s.trim_end().to_string();
-        if t.is_empty() {
-            parts.pop();
-        } else {
-            *s = t;
-            break;
-        }
+        *s = s.trim_end().to_string();
+        if !s.is_empty() { break; }
+        parts.pop();
     }
     match parts.len() {
         0 => None,
-        1 => Some(parts.remove(0)),
-        _ if parts.iter().all(Value::is_string) => Some(Value::String(
-            parts.into_iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
-        )),
-        _ => Some(json!({ "call": "concat", "args": { "values": parts } })),
+        1 => parts.pop(),
+        _ if parts.iter().all(Value::is_string) => Some(json!(parts.iter().filter_map(Value::as_str).collect::<String>())),
+        _ => Some(call("concat", json!({ "values": parts }))),
     }
 }
 
@@ -571,29 +550,66 @@ fn normalize_inline_text(raw: &str) -> Option<String> {
         return (!raw.contains('\n')).then(|| " ".to_string());
     }
     let mut out = String::with_capacity(raw.len());
-    let mut prev_ws = false;
     for ch in raw.chars() {
-        if ch.is_whitespace() {
-            if !prev_ws {
-                out.push(' ');
-                prev_ws = true;
-            }
-        } else {
-            out.push(ch);
-            prev_ws = false;
-        }
+        if !ch.is_whitespace() { out.push(ch); } else if !out.ends_with(' ') { out.push(' '); }
     }
-    (!out.is_empty()).then_some(out)
+    Some(out)
+}
+
+/// The text inside `<Text>…</Text>`, also what stands in `<b>` or under a condition.
+fn inline_parts(nodes: Vec<JsxNode>) -> Vec<Value> {
+    nodes.into_iter().filter_map(|node| match node {
+        JsxNode::Text(t) => normalize_inline_text(&t).map(Value::String),
+        JsxNode::Expr(value) => Some(value),
+        JsxNode::Element(el) if el.tag.eq_ignore_ascii_case("br") => Some(json!("\n")),
+        JsxNode::Element(el) => combine_inline_parts(inline_parts(el.children)),
+        JsxNode::Group { rule, children } => {
+            let text = combine_inline_parts(inline_parts(children))?;
+            Some(match rule.get("when") {
+                Some(when) => call("if", json!({ "cond": when, "then": text, "else": "" })),
+                None => {
+                    let list = call("map", json!({ "values": rule["each"], "as": rule["as"], "index": rule["index"], "body": text }));
+                    call("concat", json!({ "values": list }))
+                }
+            })
+        }
+    }).collect()
+}
+
+/// Is there something to lay out, or only text?
+fn has_elements(nodes: &[JsxNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        JsxNode::Element(_) => true,
+        JsxNode::Group { children, .. } => has_elements(children),
+        _ => false,
+    })
+}
+
+fn has_group(nodes: &[JsxNode]) -> bool {
+    nodes.iter().any(|node| matches!(node, JsxNode::Group { .. }))
+}
+
+/// `<option value="a">A</option>` and the like, as the entries of a picker.
+fn option_entries(nodes: Vec<JsxNode>) -> Vec<(bool, Value)> {
+    nodes.into_iter().filter_map(|node| match node {
+        JsxNode::Element(el) => {
+            let text = combine_inline_parts(inline_parts(el.children));
+            let label = ["label", "text"].iter().find_map(|k| el.props.get(*k).cloned()).or(text);
+            let value = el.props.get("value").cloned().or_else(|| label.clone())?;
+            Some((false, json!({ "label": label.unwrap_or_else(|| value.clone()), "value": value })))
+        }
+        JsxNode::Group { rule, children } if rule.contains_key("each") => {
+            let (_, body) = option_entries(children).into_iter().next()?;
+            Some((true, call("map", json!({ "values": rule["each"], "as": rule["as"], "index": rule["index"], "body": body }))))
+        }
+        _ => None,
+    }).collect()
 }
 
 /// Compile partial or complete lightweight JSX/MDX UI source into a valid A2UI
 /// JSON payload (`surface_id`, `summary`, `root_id`, `sendDataModel`, `components`, `data_model`)
 /// that can be passed directly to `a2ui::render_ui_surface_for_owner`.
-pub fn compile_inline_jsx_to_a2ui_spec(
-    surface_id: &str,
-    source: &str,
-    is_final: bool,
-) -> Result<Value, String> {
+pub fn compile_inline_jsx_to_a2ui_spec(surface_id: &str, source: &str, is_final: bool) -> Result<Value, String> {
     compile_inline_jsx_update(surface_id, true, source, is_final).map(|u| u.spec)
 }
 
@@ -607,24 +623,13 @@ fn compile_inline_jsx_update(
     if trimmed.is_empty() {
         return Err("empty inline UI source".into());
     }
-
-    let mut parser = JsxParser::new(trimmed, is_final);
     let mut data_model = Map::new();
-    let mut ui_roots = Vec::new();
-    for node in parser.parse_nodes(0) {
-        if let JsxNode::Element(el) = node {
-            if el.tag.eq_ignore_ascii_case("State") {
-                merge_state_element(&el, &mut data_model);
-            } else {
-                ui_roots.push(el);
-            }
-        }
-    }
+    let mut ui_roots = JsxParser::new(trimmed, is_final).parse_source(&mut data_model);
     if ui_roots.is_empty() {
         return Err("no valid UI components parsed yet".into());
     }
 
-    // Handle `<DeleteSurface id="budget" />` / `<DeleteSurface surface_id="budget" />`.
+    // `<DeleteSurface id="budget" />`
     if let Some(del_el) = ui_roots.iter().find(|el| el.tag.eq_ignore_ascii_case("DeleteSurface")) {
         if !is_final {
             return Err("DeleteSurface deferred until fence close".into());
@@ -634,12 +639,9 @@ fn compile_inline_jsx_update(
             .find_map(|k| del_el.props.get(*k).and_then(Value::as_str))
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                (has_explicit_fence_id && !default_surface_id.trim().is_empty())
-                    .then(|| default_surface_id.trim().to_string())
-            })
-            .ok_or_else(|| "DeleteSurface requires an id or surface_id attribute".to_string())?;
+            .or_else(|| Some(default_surface_id.trim()).filter(|id| has_explicit_fence_id && !id.is_empty()))
+            .ok_or_else(|| "DeleteSurface requires an id or surface_id attribute".to_string())?
+            .to_string();
         return Ok(StreamingUiUpdate {
             surface_id: target_id.clone(),
             spec: json!({ "surface_id": target_id, "delete": true }),
@@ -648,96 +650,69 @@ fn compile_inline_jsx_update(
         });
     }
 
-    // Allow root tag `surface_id="..."` or `surfaceId="..."` to override the surface ID.
-    let mut effective_surface_id = default_surface_id.to_string();
-    if let Some(first) = ui_roots.first_mut() {
-        let from_root = first
-            .props
-            .remove("surface_id")
-            .or_else(|| first.props.remove("surfaceId"))
-            .and_then(|v| v.as_str().map(str::trim).map(str::to_string))
-            .filter(|s| !s.is_empty());
-        first.props.remove("surfaceId");
-        if let Some(id) = from_root {
-            effective_surface_id = id;
+    // The root element may name the surface that it replaces.
+    let mut surface_id = default_surface_id.to_string();
+    for key in ["surfaceId", "surface_id"] {
+        if let Some(id) = ui_roots[0].props.remove(key).as_ref().and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            surface_id = id.to_string();
         }
     }
 
-    let mut compiler = A2uiEmitter {
-        components: Vec::new(),
-        used_ids: BTreeSet::new(),
-        next_auto_id: 0,
-        data_model,
-        summary: None,
-    };
-
+    let mut emitter = A2uiEmitter { components: Vec::new(), used_ids: BTreeSet::new(), next_auto_id: 0, data_model, summary: None };
     let root_id = if ui_roots.len() == 1 {
-        compiler.emit_element(ui_roots.into_iter().next().unwrap(), true)
+        emitter.emit_element(ui_roots.remove(0), true)
     } else {
-        let child_ids = compiler.emit_elements(ui_roots);
-        compiler.wrap_column(child_ids, Some("root"))
+        let child_ids = ui_roots.into_iter().filter_map(|el| emitter.emit_element(el, false)).collect();
+        emitter.wrap_column(child_ids, "root")
     }
     .ok_or_else(|| "compiled UI surface produced no root component".to_string())?;
 
-    let summary = compiler
-        .summary
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "Interactive UI".to_string());
-
-    let has_value_input = compiler.components.iter().any(|c| {
-        c.get("component").and_then(Value::as_str).is_some_and(|name| {
-            matches!(name, "TextField" | "ChoicePicker" | "Slider" | "CheckBox" | "DateTimeInput")
-        })
-    });
-    let send_data_model = !compiler.data_model.is_empty() || has_value_input;
-
-    let spec = json!({
-        "surface_id": effective_surface_id,
-        "summary": summary,
-        "root_id": root_id,
-        "sendDataModel": send_data_model,
-        "components": compiler.components,
-        "data_model": Value::Object(compiler.data_model),
-    });
-
+    let summary = emitter.summary.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Interactive UI".to_string());
+    let has_value_input = emitter.components.iter().any(|c| c["component"].as_str().is_some_and(is_value_input));
+    let send_data_model = !emitter.data_model.is_empty() || has_value_input;
     Ok(StreamingUiUpdate {
-        surface_id: effective_surface_id,
-        spec,
+        spec: json!({
+            "surface_id": surface_id,
+            "summary": summary,
+            "root_id": root_id,
+            "sendDataModel": send_data_model,
+            "components": emitter.components,
+            "data_model": Value::Object(emitter.data_model),
+        }),
+        surface_id,
         is_final,
         is_delete: false,
     })
 }
 
-fn merge_state_element(el: &JsxElement, data_model: &mut Map<String, Value>) {
-    let raw: String = el
-        .children
-        .iter()
-        .filter_map(|c| match c {
-            JsxNode::Text(t) => Some(t.as_str()),
-            _ => None,
-        })
-        .collect();
-    let body = raw.trim();
-    if body.is_empty() {
-        return;
-    }
-    if let Ok(Value::Object(obj)) =
-        serde_json::from_str::<Value>(body).or_else(|_| parse_expr_to_a2ui(body))
-    {
-        data_model.extend(obj);
-    }
+fn is_value_input(component: &str) -> bool {
+    matches!(component, "TextField" | "ChoicePicker" | "Slider" | "CheckBox" | "DateTimeInput")
 }
 
 fn rename_first_prop(props: &mut Map<String, Value>, dst: &str, aliases: &[&str]) {
-    if props.contains_key(dst) {
-        return;
+    if props.contains_key(dst) { return; }
+    if let Some(value) = aliases.iter().find_map(|alias| props.remove(*alias)) {
+        props.insert(dst.into(), value);
     }
-    for alias in aliases {
-        if let Some(v) = props.remove(*alias) {
-            props.insert(dst.into(), v);
-            break;
-        }
+}
+
+/// `<input type="range">` and its relatives.
+fn html_input(kind: &str) -> &'static str {
+    match kind {
+        "range" => "Slider",
+        "checkbox" => "CheckBox",
+        "date" | "time" | "datetime-local" => "DateTimeInput",
+        _ => "TextField",
     }
+}
+
+fn path_of(value: &Value) -> Option<&str> {
+    value.as_object().filter(|o| o.len() == 1)?.get("path")?.as_str()
+}
+
+/// Is this what the person chose, as it is?
+fn is_event_value(value: &Value) -> bool {
+    value["path"] == EVENT || (value["call"] == "number" && value["args"]["value"]["path"] == EVENT)
 }
 
 struct A2uiEmitter {
@@ -750,119 +725,159 @@ struct A2uiEmitter {
 
 impl A2uiEmitter {
     fn alloc_id(&mut self, preferred: Option<&str>) -> String {
-        if let Some(clean) = preferred.map(str::trim).filter(|s| !s.is_empty()).map(sanitize_id) {
-            if !clean.is_empty() && self.used_ids.insert(clean.clone()) {
-                return clean;
-            }
+        if let Some(clean) = preferred.map(sanitize_id).filter(|id| !id.is_empty()) {
+            if self.used_ids.insert(clean.clone()) { return clean; }
         }
         loop {
             let candidate = format!("n_{}", self.next_auto_id);
             self.next_auto_id += 1;
-            if self.used_ids.insert(candidate.clone()) {
-                return candidate;
-            }
+            if self.used_ids.insert(candidate.clone()) { return candidate; }
         }
     }
 
-    fn emit_elements(&mut self, els: Vec<JsxElement>) -> Vec<String> {
-        els.into_iter().filter_map(|el| self.emit_element(el, false)).collect()
+    fn emit_text(&mut self, id_hint: Option<&str>, text: Value, variant: Option<&str>) -> String {
+        let id = self.alloc_id(id_hint);
+        let mut component = json!({ "id": id, "component": "Text", "text": text });
+        if let Some(variant) = variant { component["variant"] = json!(variant); }
+        self.components.push(component);
+        id
     }
 
-    fn emit_node_elements(&mut self, nodes: Vec<JsxNode>) -> Vec<String> {
-        nodes
-            .into_iter()
-            .filter_map(|n| match n {
-                JsxNode::Element(el) => self.emit_element(el, false),
-                _ => None,
-            })
-            .collect()
+    /// The children of a container in their order. Text between them is text, not lost.
+    fn emit_children(&mut self, nodes: Vec<JsxNode>, text_hint: Option<&str>) -> Vec<String> {
+        let (mut ids, mut inline) = (Vec::new(), Vec::new());
+        for node in nodes {
+            if !has_elements(std::slice::from_ref(&node)) {
+                inline.push(node);
+                continue;
+            }
+            self.flush_text(&mut inline, &mut ids, text_hint);
+            match node {
+                JsxNode::Element(el) => ids.extend(self.emit_element(el, false)),
+                JsxNode::Group { mut rule, children } => {
+                    let id = self.alloc_id(None);
+                    // `<>…</>` under a condition is only its children.
+                    let children = children.into_iter().flat_map(|child| match child {
+                        JsxNode::Element(el) if el.tag == "Fragment" => el.children,
+                        child => vec![child],
+                    }).collect();
+                    let children = self.emit_children(children, None);
+                    rule.extend([("id".to_string(), json!(id)), ("component".into(), json!(GROUP)), ("children".into(), json!(children))]);
+                    self.components.push(Value::Object(rule));
+                    ids.push(id);
+                }
+                _ => {}
+            }
+        }
+        self.flush_text(&mut inline, &mut ids, text_hint);
+        ids
     }
 
-    fn emit_text_component(&mut self, id_hint: &str, text: Value) -> String {
-        let tid = self.alloc_id(Some(id_hint));
-        self.components.push(json!({ "id": tid, "component": "Text", "text": text }));
-        tid
+    fn flush_text(&mut self, inline: &mut Vec<JsxNode>, ids: &mut Vec<String>, hint: Option<&str>) {
+        if let Some(text) = combine_inline_parts(inline_parts(std::mem::take(inline))) {
+            ids.push(self.emit_text(hint, text, None));
+        }
     }
 
-    fn wrap_column(&mut self, mut ids: Vec<String>, id_hint: Option<&str>) -> Option<String> {
+    /// One place for several children, or for some that come and go.
+    fn wrap_column(&mut self, mut ids: Vec<String>, id_hint: &str) -> Option<String> {
+        let is_group = |id: &String| self.components.iter().any(|c| c["id"] == *id && c["component"] == GROUP);
         match ids.len() {
             0 => None,
-            1 => Some(ids.remove(0)),
+            1 if !is_group(&ids[0]) => ids.pop(),
             _ => {
-                let cid = self.alloc_id(id_hint);
-                self.components.push(json!({ "id": cid, "component": "Column", "children": ids }));
-                Some(cid)
+                let id = self.alloc_id(Some(id_hint));
+                self.components.push(json!({ "id": id, "component": "Column", "children": ids }));
+                Some(id)
             }
         }
     }
 
-    fn emit_single_slot(
-        &mut self,
-        els: Vec<JsxElement>,
-        inline_fallback: Option<Value>,
-        text_hint: &str,
-        col_hint: &str,
-    ) -> Option<String> {
-        let mut child_ids = self.emit_elements(els);
-        if child_ids.is_empty() {
-            if let Some(val) = inline_fallback {
-                child_ids.push(self.emit_text_component(text_hint, val));
-            }
+    /// A control that only stores what the person chose needs a binding and no handler. With any other
+    /// handler the handler alone decides what changes, as in React.
+    fn bind_control(&mut self, id: &str, component: &str, props: &mut Map<String, Value>, mut handler: Handler) -> Vec<Value> {
+        let bound = props.get("bind").or_else(|| props.get("value")).and_then(path_of).map(str::to_string);
+        if handler.sets.is_empty() { return Vec::new(); }
+        let target = bound.clone().or_else(|| {
+            handler.sets.iter().find(|set| is_event_value(&set["value"]))?["path"].as_str().map(str::to_string)
+        });
+        let plain = target.as_ref().is_some_and(|target| handler.sets.iter().all(|set| {
+            let path = set["path"].as_str().unwrap_or("");
+            if set.get("when").is_some() { return false; }
+            if path == target { return is_event_value(&set["value"]) || component == "CheckBox" && set["value"]["call"] == "not"; }
+            // `setForm({ ...form, name: value })` writes the field that is already bound.
+            let parts = set["value"]["args"]["parts"].as_array();
+            target.strip_prefix(path).and_then(|rest| rest.strip_prefix('/')).is_some_and(|field| {
+                set["value"]["call"] == "merge" && parts.is_some_and(|p| p.len() == 2 && p[0]["path"] == path
+                    && p[1].as_object().is_some_and(|o| o.len() == 1 && o.get(field).is_some_and(is_event_value)))
+            })
+        }));
+        if bound.is_none() {
+            // `<Slider onChange={setN}/>` starts where the state is. Without a state it keeps its own value.
+            let own = ["value", "defaultValue", "defaultChecked"].iter().filter_map(|k| props.remove(*k)).next();
+            let target = target.unwrap_or_else(|| {
+                let start = own.or_else(|| props.get("min").cloned()).unwrap_or_else(|| match component {
+                    "CheckBox" => json!(false), "Slider" => json!(0), "ChoicePicker" => json!([]), _ => json!(""),
+                });
+                self.data_model.entry(id).or_insert(start);
+                handler.sets.insert(0, json!({ "path": format!("/{id}"), "value": { "path": EVENT } }));
+                format!("/{id}")
+            });
+            props.insert("bind".into(), json!(target));
         }
-        self.wrap_column(child_ids, Some(col_hint))
+        if plain { Vec::new() } else { handler.sets }
     }
 
     fn emit_element(&mut self, mut el: JsxElement, is_root: bool) -> Option<String> {
-        if self.components.len() >= MAX_JSX_NODES {
+        if self.components.len() >= MAX_JSX_NODES { return None; }
+        let tag = el.tag.trim().to_ascii_lowercase();
+        if tag == "state" {
+            merge_state(&el, &mut self.data_model);
             return None;
         }
-        if el.tag.eq_ignore_ascii_case("State") {
-            merge_state_element(&el, &mut self.data_model);
-            return None;
+        if tag == "fragment" {
+            let ids = self.emit_children(el.children, None);
+            let id = self.alloc_id(Some(if is_root { "root" } else { "" }));
+            let id = match ids.as_slice() {
+                [] => return None,
+                [only] if !self.components.iter().any(|c| c["id"] == *only && c["component"] == GROUP) => return Some(only.clone()),
+                _ => id,
+            };
+            self.components.push(json!({ "id": id, "component": "Column", "children": ids }));
+            return Some(id);
         }
-        if el.tag.eq_ignore_ascii_case("Fragment") {
-            let child_ids = self.emit_node_elements(el.children);
-            return self.wrap_column(child_ids, is_root.then_some("root"));
-        }
+        // Nothing to show: a spacer is what the gap is for.
+        if matches!(tag.as_str(), "br" | "spacer" | "script" | "style") { return None; }
 
-        let raw_tag_lc = el.tag.trim().to_ascii_lowercase();
-        let normalized = normalize_component_name_pub(&el.tag);
-        let component = if SUPPORTED_COMPONENTS.contains(&normalized.as_str()) {
-            normalized
-        } else {
-            "Column".to_string()
+        let component = match tag.as_str() {
+            "input" => html_input(el.props.get("type").and_then(Value::as_str).unwrap_or("text")).to_string(),
+            "p" | "span" | "strong" | "b" | "em" | "i" | "small" | "code" | "li" | "pre" => "Text".to_string(),
+            "ul" | "ol" => "List".to_string(),
+            "grid" => "Row".to_string(),
+            _ => Some(normalize_component_name_pub(&el.tag)).filter(|name| SUPPORTED_COMPONENTS.contains(&name.as_str()))
+                .unwrap_or_else(|| "Column".to_string()),
         };
 
-        // Extract root-level dataModel/data_model (and `data` on non-Chart/Table roots)
-        // only when the value is a plain JSON object (not an A2UI expression).
         if is_root {
-            let data_keys: &[&str] = if matches!(component.as_str(), "Chart" | "Table") {
-                &["dataModel", "data_model"]
-            } else {
-                &["dataModel", "data_model", "data"]
-            };
+            // Data on the root element, when it is data and not an expression.
+            let data_keys: &[&str] = if matches!(component.as_str(), "Chart" | "Table") { &["dataModel", "data_model"] } else { &["dataModel", "data_model", "data"] };
             for &key in data_keys {
-                if el.props.get(key).and_then(Value::as_object).is_some_and(|o| !is_a2ui_expr_obj(o))
-                {
-                    if let Some(Value::Object(obj)) = el.props.remove(key) {
-                        self.data_model.extend(obj);
-                    }
+                if el.props.get(key).is_some_and(|v| v.is_object() && path_of(v).is_none() && v.get("call").is_none()) {
+                    if let Some(Value::Object(obj)) = el.props.remove(key) { self.data_model.extend(obj); }
                 }
             }
-            if let Some(s) = el.props.remove("summary").and_then(|v| v.as_str().map(str::to_string))
-            {
-                self.summary = Some(s);
-            }
+            if let Some(s) = el.props.remove("summary").and_then(|v| v.as_str().map(str::to_string)) { self.summary = Some(s); }
         }
 
-        // Preserve semantic defaults on component aliases
-        let semantic_default = match raw_tag_lc.as_str() {
+        let semantic_default = match tag.as_str() {
             "barchart" | "bar_chart" => Some(("chartType", "bar")),
             "linechart" | "line_chart" => Some(("chartType", "line")),
             "piechart" | "pie_chart" => Some(("chartType", "pie")),
             "donutchart" | "donut_chart" => Some(("chartType", "donut")),
             "heading" | "title" => Some(("variant", "h2")),
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Some(("variant", raw_tag_lc.as_str())),
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Some(("variant", tag.as_str())),
+            "small" => Some(("variant", "caption")),
+            "strong" | "b" => Some(("weight", "bold")),
             "textarea" => Some(("variant", "longText")),
             _ => None,
         };
@@ -870,929 +885,138 @@ impl A2uiEmitter {
             el.props.entry(k).or_insert_with(|| json!(v));
         }
 
-        // Normalize common LLM prop aliases
         let renames: &[(&str, &[&str])] = match component.as_str() {
             "Chart" => &[("chartType", &["type"]), ("series", &["data", "points"])],
-            "Table" => &[
-                ("columns", &["headers", "header", "cols"]),
-                ("rows", &["data", "items"]),
-                ("caption", &["title"]),
-            ],
+            "Table" => &[("columns", &["headers", "header", "cols"]), ("rows", &["data", "items"]), ("caption", &["title"])],
             "ChoicePicker" => &[("options", &["items"])],
             "CheckBox" => &[("value", &["checked"])],
             "Accordion" => &[("title", &["label", "summary"])],
             "Badge" => &[("tone", &["color"])],
-            "Button" if !el.props.contains_key("action_id") => {
-                &[("action", &["onClick", "onPress", "onSubmit"])]
-            }
+            "Image" => &[("fit", &["objectFit"])],
+            "Button" if !el.props.contains_key("action_id") => &[("action", &["onClick", "onPress", "onSubmit"])],
             _ => &[],
         };
-        for &(dst, aliases) in renames {
-            rename_first_prop(&mut el.props, dst, aliases);
-        }
+        for &(dst, aliases) in renames { rename_first_prop(&mut el.props, dst, aliases); }
         if component == "Text" {
-            if let Some(norm) = el.props.get("variant").and_then(Value::as_str).and_then(|v| {
-                match v.trim().to_ascii_lowercase().as_str() {
-                    "title" => Some("h3"),
-                    "subtitle" => Some("h5"),
-                    "heading" => Some("h2"),
-                    _ => None,
-                }
-            }) {
-                el.props.insert("variant".into(), Value::String(norm.to_string()));
-            }
-        }
-
-        // Unwrap `bind={data.x}` (compiled to `{"path": "/x"}`) into a string pointer `"/x"`
-        if let Some(path) = el
-            .props
-            .get("bind")
-            .and_then(Value::as_object)
-            .filter(|o| o.len() == 1)
-            .and_then(|o| o.get("path"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-        {
-            el.props.insert("bind".into(), Value::String(path));
+            let named = match el.props.get("variant").and_then(Value::as_str).map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+                Some("title") => Some("h3"),
+                Some("subtitle") => Some("h5"),
+                Some("heading") => Some("h2"),
+                _ => None,
+            };
+            if let Some(variant) = named { el.props.insert("variant".into(), json!(variant)); }
         }
 
         let explicit_id = el.props.remove("id").and_then(|v| v.as_str().map(str::to_string));
+        el.props.remove("key");
         let id = self.alloc_id(explicit_id.as_deref());
 
-        if self.summary.is_none() {
-            self.summary = ["title", "label", "text", "caption"].iter().find_map(|k| {
-                let s = el.props.get(*k).and_then(Value::as_str)?.trim();
-                (!s.is_empty()).then(|| s.chars().take(80).collect())
-            });
-        }
-
-        let mut inline_parts = Vec::new();
-        let mut element_children = Vec::new();
-        for child in el.children {
-            match child {
-                JsxNode::Text(t) => {
-                    if let Some(norm) = normalize_inline_text(&t) {
-                        inline_parts.push(Value::String(norm));
-                    }
-                }
-                JsxNode::Expr(expr_val) => inline_parts.push(expr_val),
-                JsxNode::Element(cel) if cel.tag.eq_ignore_ascii_case("State") => {
-                    merge_state_element(&cel, &mut self.data_model);
-                }
-                JsxNode::Element(cel) => element_children.push(cel),
+        // What a click or a change does.
+        let mut sets = Vec::new();
+        for (_, handler) in std::mem::take(&mut el.handlers) {
+            if is_value_input(&component) {
+                sets.extend(self.bind_control(&id, &component, &mut el.props, handler));
+            } else if component == "Button" {
+                sets.extend(handler.sets);
+                if let Some(action) = handler.action { el.props.entry("action").or_insert(json!(action)); }
+                if let Some(message) = handler.message { el.props.entry("message").or_insert(message); }
             }
         }
-        let combined_inline = combine_inline_parts(inline_parts);
-
-        if self.summary.is_none() {
-            if let Some(Value::String(ref txt)) = combined_inline {
-                let trimmed = txt.trim();
-                if !trimmed.is_empty() {
-                    self.summary = Some(trimmed.chars().take(80).collect());
-                }
-            }
+        if let Some(path) = el.props.get("bind").and_then(path_of).map(str::to_string) {
+            el.props.insert("bind".into(), json!(path));
         }
 
-        let mut comp_obj = Map::new();
-        comp_obj.insert("id".into(), Value::String(id.clone()));
-        comp_obj.insert("component".into(), Value::String(component.clone()));
+        let text_of = |value: &Value| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(80).collect::<String>());
+        if self.summary.is_none() {
+            self.summary = ["title", "label", "text", "caption"].iter().find_map(|k| text_of(el.props.get(*k)?));
+        }
+
+        let mut comp = Map::new();
+        comp.insert("id".into(), json!(id));
+        comp.insert("component".into(), json!(component));
+        let children = std::mem::take(&mut el.children);
+        if self.summary.is_none() && !has_elements(&children) {
+            self.summary = combine_inline_parts(inline_parts(children.clone())).as_ref().and_then(text_of);
+        }
 
         match component.as_str() {
-            "Text" | "Badge" => {
-                if let Some(val) = combined_inline {
-                    el.props.entry("text".to_string()).or_insert(val);
+            "Text" | "Badge" | "Metric" => {
+                let key = if component == "Metric" { "value" } else { "text" };
+                if let Some(text) = combine_inline_parts(inline_parts(children)) {
+                    el.props.entry(key).or_insert(text);
                 }
             }
             "Callout" => {
-                if let Some(val) = combined_inline {
-                    el.props.entry("text".to_string()).or_insert(val);
+                let (plain, elements): (Vec<_>, Vec<_>) = children.into_iter().partition(|n| !has_elements(std::slice::from_ref(n)));
+                if let Some(text) = combine_inline_parts(inline_parts(plain)) {
+                    el.props.entry("text").or_insert(text);
                 }
-                let child_ids = self.emit_elements(element_children);
-                if let Some(cid) = self.wrap_column(child_ids, Some(&format!("{id}_body"))) {
-                    comp_obj.insert("child".into(), Value::String(cid));
-                }
+                let ids = self.emit_children(elements, None);
+                if let Some(body) = self.wrap_column(ids, &format!("{id}_body")) { comp.insert("child".into(), json!(body)); }
             }
             "Modal" | "Card" | "Accordion" => {
-                let (slot_key, col_suffix) =
-                    if component == "Modal" { ("content", "content") } else { ("child", "body") };
-                if let Some(cid) = self.emit_single_slot(
-                    element_children,
-                    combined_inline,
-                    &format!("{id}_text"),
-                    &format!("{id}_{col_suffix}"),
-                ) {
-                    comp_obj.insert(slot_key.into(), Value::String(cid));
+                let (slot, suffix) = if component == "Modal" { ("content", "content") } else { ("child", "body") };
+                let mut ids = Vec::new();
+                if component == "Card" {
+                    // A card has no title of its own.
+                    for (key, variant) in [("title", "h3"), ("subtitle", "caption"), ("description", "caption")] {
+                        if let Some(text) = el.props.remove(key) { ids.push(self.emit_text(None, text, Some(variant))); }
+                    }
                 }
+                ids.extend(self.emit_children(children, Some(&format!("{id}_text"))));
+                if let Some(body) = self.wrap_column(ids, &format!("{id}_{suffix}")) { comp.insert(slot.into(), json!(body)); }
             }
             "Button" => {
-                let child_id = if let Some(first_el) = element_children.into_iter().next() {
-                    self.emit_element(first_el, false)
+                let child = if has_elements(&children) {
+                    let ids = self.emit_children(children, None);
+                    self.wrap_column(ids, &format!("{id}_label"))
                 } else {
-                    combined_inline
+                    combine_inline_parts(inline_parts(children))
                         .or_else(|| el.props.get("label").or_else(|| el.props.get("text")).cloned())
-                        .map(|val| self.emit_text_component(&format!("{id}_label"), val))
+                        .map(|text| self.emit_text(Some(&format!("{id}_label")), text, None))
                 };
-                if let Some(cid) = child_id {
-                    comp_obj.insert("child".into(), Value::String(cid));
-                }
+                if let Some(child) = child { comp.insert("child".into(), json!(child)); }
             }
-            "Tabs" => {
-                let mut tabs_arr = Vec::new();
-                for (idx, mut cel) in element_children.into_iter().enumerate() {
-                    let default_title = format!("Tab {}", idx + 1);
-                    if cel.tag.eq_ignore_ascii_case("Tab") {
-                        let title = cel
-                            .props
-                            .remove("title")
-                            .or_else(|| cel.props.remove("label"))
-                            .unwrap_or_else(|| Value::String(default_title));
-                        let tab_children = self.emit_node_elements(cel.children);
-                        if let Some(cid) =
-                            self.wrap_column(tab_children, Some(&format!("{id}_tab_{idx}")))
-                        {
-                            tabs_arr.push(json!({ "title": title, "child": cid }));
-                        }
-                    } else if let Some(cid) = self.emit_element(cel, false) {
-                        tabs_arr.push(json!({ "title": default_title, "child": cid }));
-                    }
-                }
-                if !tabs_arr.is_empty() {
-                    comp_obj.insert("tabs".into(), Value::Array(tabs_arr));
-                }
+            "ChoicePicker" => {
+                let entries = option_entries(children);
+                if !entries.is_empty() { el.props.entry("options").or_insert(options_list(entries)); }
             }
+            "Tabs" => self.emit_tabs(&id, children, &mut comp),
             "Column" | "Row" | "List" => {
-                let child_ids = self.emit_elements(element_children);
-                comp_obj.insert(
-                    "children".into(),
-                    Value::Array(child_ids.into_iter().map(Value::String).collect()),
-                );
+                let ids = self.emit_children(children, None);
+                comp.insert("children".into(), json!(ids));
             }
             _ => {}
         }
 
-        for top_key in ["bind", "action", "action_id", "checks"] {
-            if let Some(v) = el.props.remove(top_key) {
-                comp_obj.insert(top_key.into(), v);
-            }
+        if !sets.is_empty() { comp.insert("set".into(), Value::Array(sets)); }
+        for key in ["bind", "action", "action_id", "checks"] {
+            if let Some(v) = el.props.remove(key) { comp.insert(key.into(), v); }
         }
-        if !el.props.is_empty() {
-            comp_obj.insert("props".into(), Value::Object(el.props));
-        }
-
-        self.components.push(Value::Object(comp_obj));
+        if !el.props.is_empty() { comp.insert("props".into(), Value::Object(el.props)); }
+        self.components.push(Value::Object(comp));
         Some(id)
     }
-}
 
-// ============================================================================
-// Shared Scanner Primitives
-// ============================================================================
-
-struct Scanner<'a> {
-    src: &'a str,
-    pos: usize,
-}
-
-impl<'a> Scanner<'a> {
-    fn new(src: &'a str) -> Self {
-        Self { src, pos: 0 }
-    }
-
-    fn rest(&self) -> &'a str {
-        &self.src[self.pos..]
-    }
-
-    fn peek(&self) -> Option<char> {
-        self.rest().chars().next()
-    }
-
-    fn bump(&mut self) -> Option<char> {
-        let ch = self.peek()?;
-        self.pos += ch.len_utf8();
-        Some(ch)
-    }
-
-    fn skip_ws(&mut self) {
-        while self.peek().is_some_and(char::is_whitespace) {
-            self.bump();
+    fn emit_tabs(&mut self, id: &str, children: Vec<JsxNode>, comp: &mut Map<String, Value>) {
+        // Tabs that come from a list get their titles when they are shown.
+        if has_group(&children) {
+            let children = self.emit_children(children, None);
+            comp.insert("children".into(), json!(children));
+            return;
         }
-    }
-
-    fn skip_line_comment(&mut self) {
-        if let Some(nl) = self.rest().find('\n') {
-            self.pos += nl + 1;
-        } else {
-            self.pos = self.src.len();
-        }
-    }
-
-    fn skip_ws_and_comments(&mut self) {
-        loop {
-            self.skip_ws();
-            if self.rest().starts_with("//") {
-                self.pos += 2;
-                self.skip_line_comment();
-            } else if self.rest().starts_with("/*") {
-                self.pos += 2;
-                if let Some(end) = self.rest().find("*/") {
-                    self.pos += end + 2;
-                } else {
-                    self.pos = self.src.len();
-                }
-            } else {
-                break;
+        let mut tabs = Vec::new();
+        for (index, node) in children.into_iter().filter(|n| matches!(n, JsxNode::Element(_))).enumerate() {
+            let JsxNode::Element(mut el) = node else { continue };
+            let fallback = json!(format!("Tab {}", index + 1));
+            if el.tag.eq_ignore_ascii_case("Tab") {
+                let title = el.props.remove("title").or_else(|| el.props.remove("label")).unwrap_or(fallback);
+                let ids = self.emit_children(el.children, None);
+                if let Some(child) = self.wrap_column(ids, &format!("{id}_tab_{index}")) { tabs.push(json!({ "title": title, "child": child })); }
+            } else if let Some(child) = self.emit_element(el, false) {
+                tabs.push(json!({ "title": fallback, "child": child }));
             }
         }
+        if !tabs.is_empty() { comp.insert("tabs".into(), Value::Array(tabs)); }
     }
-
-    fn eat(&mut self, token: &str) -> bool {
-        self.skip_ws_and_comments();
-        if self.rest().starts_with(token) {
-            self.pos += token.len();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn take_while(&mut self, pred: impl Fn(char) -> bool) -> &'a str {
-        let start = self.pos;
-        while self.peek().is_some_and(&pred) {
-            self.bump();
-        }
-        &self.src[start..self.pos]
-    }
-
-    fn parse_quoted_string(&mut self) -> Option<String> {
-        let quote = self.bump()?;
-        let mut out = String::new();
-        while let Some(c) = self.bump() {
-            if c == '\\' {
-                push_escape(&mut out, self.bump()?, false);
-            } else if c == quote {
-                return Some(out);
-            } else {
-                out.push(c);
-            }
-        }
-        None
-    }
-}
-
-fn push_escape(out: &mut String, esc: char, is_template: bool) {
-    match esc {
-        'n' => out.push('\n'),
-        'r' => out.push('\r'),
-        't' => out.push('\t'),
-        '\\' => out.push('\\'),
-        '"' if !is_template => out.push('"'),
-        '\'' if !is_template => out.push('\''),
-        '`' if is_template => out.push('`'),
-        '$' if is_template => out.push('$'),
-        other => {
-            out.push('\\');
-            out.push(other);
-        }
-    }
-}
-
-// ============================================================================
-// Fault-Tolerant Streaming JSX Lexer / Parser
-// ============================================================================
-
-struct JsxParser<'a> {
-    sc: Scanner<'a>,
-    is_final: bool,
-    node_count: usize,
-}
-
-impl<'a> JsxParser<'a> {
-    fn new(src: &'a str, is_final: bool) -> Self {
-        Self {
-            sc: Scanner::new(src),
-            is_final,
-            node_count: 0,
-        }
-    }
-
-    fn parse_nodes(&mut self, depth: usize) -> Vec<JsxNode> {
-        let mut nodes = Vec::new();
-        if depth > MAX_JSX_DEPTH {
-            return nodes;
-        }
-        while self.sc.pos < self.sc.src.len() && self.node_count < MAX_JSX_NODES {
-            let rest = self.sc.rest();
-            if rest.starts_with("</") {
-                break;
-            }
-            if let Some(end_tok) = rest
-                .starts_with("<!--")
-                .then_some("-->")
-                .or_else(|| rest.starts_with("{/*").then_some("*/}"))
-            {
-                if let Some(end) = rest.find(end_tok) {
-                    self.sc.pos += end + end_tok.len();
-                } else {
-                    self.sc.pos = self.sc.src.len();
-                }
-                continue;
-            }
-            match self.sc.peek() {
-                Some('{') => {
-                    let Some(expr_src) = self.parse_braced_expr() else {
-                        break;
-                    };
-                    if !expr_src.is_empty() {
-                        if let Ok(val) = parse_expr_to_a2ui(&expr_src) {
-                            self.node_count += 1;
-                            nodes.push(JsxNode::Expr(val));
-                        }
-                    }
-                }
-                Some('<') => {
-                    let save = self.sc.pos;
-                    if let Some(el) = self.parse_element(depth) {
-                        nodes.push(JsxNode::Element(el));
-                    } else {
-                        if self.sc.pos == save {
-                            self.sc.bump();
-                        }
-                        break;
-                    }
-                }
-                _ => {
-                    let text = self.sc.take_while(|ch| ch != '<' && ch != '{');
-                    if !text.is_empty() && (!text.trim().is_empty() || !text.contains('\n')) {
-                        nodes.push(JsxNode::Text(text.to_string()));
-                    }
-                }
-            }
-        }
-        nodes
-    }
-
-    fn parse_element(&mut self, depth: usize) -> Option<JsxElement> {
-        if self.node_count >= MAX_JSX_NODES || self.sc.bump() != Some('<') {
-            return None;
-        }
-        // JSX Fragment shorthand `<>...</>`
-        if self.sc.peek() == Some('>') {
-            self.sc.bump();
-            self.node_count += 1;
-            let children = self.parse_nodes(depth + 1);
-            self.consume_closing_tag();
-            return Some(JsxElement {
-                tag: "Fragment".to_string(),
-                props: Map::new(),
-                children,
-            });
-        }
-        let tag = self.parse_ident()?;
-        self.node_count += 1;
-        let mut props = Map::new();
-        let mut self_closing = false;
-
-        loop {
-            self.sc.skip_ws();
-            if self.sc.pos >= self.sc.src.len() {
-                return None;
-            }
-            if self.sc.rest().starts_with("{/*") {
-                let end = self.sc.rest().find("*/}")?;
-                self.sc.pos += end + 3;
-                continue;
-            }
-            if self.sc.rest().starts_with("/>") {
-                self.sc.pos += 2;
-                self_closing = true;
-                break;
-            }
-            if self.sc.peek() == Some('>') {
-                self.sc.bump();
-                break;
-            }
-            let Some(attr_name) = self.parse_ident() else {
-                if !self.is_final {
-                    return None;
-                }
-                self.sc.bump();
-                continue;
-            };
-            self.sc.skip_ws();
-            if self.sc.peek() == Some('=') {
-                self.sc.bump();
-                self.sc.skip_ws();
-                match self.sc.peek() {
-                    Some('"') | Some('\'') => {
-                        props.insert(attr_name, Value::String(self.sc.parse_quoted_string()?));
-                    }
-                    Some('{') => {
-                        let expr_src = self.parse_braced_expr()?;
-                        if let Ok(val) = parse_expr_to_a2ui(&expr_src) {
-                            props.insert(attr_name, val);
-                        }
-                    }
-                    _ => {
-                        let val_str =
-                            self.sc.take_while(|c| !c.is_whitespace() && c != '>' && c != '/');
-                        if !val_str.is_empty() {
-                            let val = parse_expr_to_a2ui(val_str)
-                                .unwrap_or_else(|_| Value::String(val_str.to_string()));
-                            props.insert(attr_name, val);
-                        }
-                    }
-                }
-            } else {
-                props.insert(attr_name, Value::Bool(true));
-            }
-        }
-
-        let mut children = Vec::new();
-        if !self_closing {
-            if tag.eq_ignore_ascii_case("State") {
-                if let Some(close_idx) = self.sc.rest().to_ascii_lowercase().find("</state") {
-                    let body = &self.sc.rest()[..close_idx];
-                    if !body.trim().is_empty() {
-                        children.push(JsxNode::Text(body.to_string()));
-                    }
-                    self.sc.pos += close_idx;
-                    self.consume_closing_tag();
-                } else {
-                    self.sc.pos = self.sc.src.len();
-                }
-            } else {
-                children = self.parse_nodes(depth + 1);
-                self.consume_closing_tag();
-            }
-        }
-
-        Some(JsxElement { tag, props, children })
-    }
-
-    fn consume_closing_tag(&mut self) {
-        if self.sc.rest().starts_with("</") {
-            self.sc.pos += self.sc.rest().find('>').map_or(self.sc.rest().len(), |i| i + 1);
-        }
-    }
-
-    fn parse_ident(&mut self) -> Option<String> {
-        let s = self
-            .sc
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'));
-        (!s.is_empty()).then(|| s.to_string())
-    }
-
-    fn parse_braced_expr(&mut self) -> Option<String> {
-        #[derive(PartialEq, Eq)]
-        enum BraceCtx {
-            Brace,
-            Template,
-        }
-        if self.sc.bump() != Some('{') {
-            return None;
-        }
-        let start = self.sc.pos;
-        let mut stack = vec![BraceCtx::Brace];
-
-        while let Some(c) = self.sc.peek() {
-            if stack.last() == Some(&BraceCtx::Template) {
-                self.sc.bump();
-                if c == '\\' {
-                    self.sc.bump()?;
-                } else if c == '`' {
-                    stack.pop();
-                } else if c == '$' && self.sc.peek() == Some('{') {
-                    self.sc.bump();
-                    stack.push(BraceCtx::Brace);
-                }
-                continue;
-            }
-            match c {
-                '"' | '\'' => {
-                    self.sc.parse_quoted_string()?;
-                }
-                '`' => {
-                    self.sc.bump();
-                    stack.push(BraceCtx::Template);
-                }
-                '/' if self.sc.rest().starts_with("//") => self.sc.skip_line_comment(),
-                '/' if self.sc.rest().starts_with("/*") => {
-                    self.sc.pos += 2;
-                    let end = self.sc.rest().find("*/")?;
-                    self.sc.pos += end + 2;
-                }
-                '{' => {
-                    self.sc.bump();
-                    stack.push(BraceCtx::Brace);
-                }
-                '}' => {
-                    self.sc.bump();
-                    stack.pop();
-                    if stack.is_empty() {
-                        return Some(self.sc.src[start..self.sc.pos - 1].trim().to_string());
-                    }
-                }
-                _ => {
-                    self.sc.bump();
-                }
-            }
-        }
-        None
-    }
-}
-
-// ============================================================================
-// Reactive Expression & Relaxed JS-Literal Parser -> A2UI AST
-// ============================================================================
-
-fn parse_expr_to_a2ui(src: &str) -> Result<Value, String> {
-    let trimmed = src.trim();
-    if trimmed.is_empty() {
-        return Err("empty expression".into());
-    }
-    let mut parser = ExprParser { sc: Scanner::new(trimmed) };
-    let val = parser.parse_ternary(0)?;
-    parser.sc.skip_ws_and_comments();
-    if parser.sc.pos < parser.sc.src.len() {
-        return Err(format!("unexpected trailing token in expression: '{}'", parser.sc.rest()));
-    }
-    Ok(val)
-}
-
-struct ExprParser<'a> {
-    sc: Scanner<'a>,
-}
-
-impl<'a> ExprParser<'a> {
-    fn parse_ternary(&mut self, depth: usize) -> Result<Value, String> {
-        if depth > MAX_JSX_DEPTH {
-            return Err("expression exceeds max depth".into());
-        }
-        let cond = self.parse_or(depth)?;
-        if self.sc.eat("?") {
-            let then_branch = self.parse_ternary(depth + 1)?;
-            if !self.sc.eat(":") {
-                return Err("expected ':' in ternary expression".into());
-            }
-            let else_branch = self.parse_ternary(depth + 1)?;
-            Ok(json!({
-                "call": "if",
-                "args": { "cond": cond, "then": then_branch, "else": else_branch }
-            }))
-        } else {
-            Ok(cond)
-        }
-    }
-
-    fn parse_logical(
-        &mut self,
-        depth: usize,
-        op: &str,
-        call: &str,
-        next: fn(&mut Self, usize) -> Result<Value, String>,
-    ) -> Result<Value, String> {
-        let mut left = next(self, depth)?;
-        while self.sc.eat(op) {
-            let right = next(self, depth)?;
-            left = json!({ "call": call, "args": { "values": [left, right] } });
-        }
-        Ok(left)
-    }
-
-    fn parse_binop(
-        &mut self,
-        depth: usize,
-        ops: &[(&str, &str)],
-        next: fn(&mut Self, usize) -> Result<Value, String>,
-    ) -> Result<Value, String> {
-        let mut left = next(self, depth)?;
-        'outer: loop {
-            for &(tok, call) in ops {
-                if self.sc.eat(tok) {
-                    let right = next(self, depth)?;
-                    left = json!({ "call": call, "args": { "a": left, "b": right } });
-                    continue 'outer;
-                }
-            }
-            break;
-        }
-        Ok(left)
-    }
-
-    fn parse_or(&mut self, d: usize) -> Result<Value, String> {
-        self.parse_logical(d, "||", "or", Self::parse_and)
-    }
-    fn parse_and(&mut self, d: usize) -> Result<Value, String> {
-        self.parse_logical(d, "&&", "and", Self::parse_equality)
-    }
-    fn parse_equality(&mut self, d: usize) -> Result<Value, String> {
-        self.parse_binop(d, &[("===", "eq"), ("==", "eq"), ("!==", "ne"), ("!=", "ne")], Self::parse_comparison)
-    }
-    fn parse_comparison(&mut self, d: usize) -> Result<Value, String> {
-        self.parse_binop(d, &[(">=", "gte"), ("<=", "lte"), (">", "gt"), ("<", "lt")], Self::parse_additive)
-    }
-    fn parse_additive(&mut self, d: usize) -> Result<Value, String> {
-        self.parse_binop(d, &[("+", "add"), ("-", "sub")], Self::parse_multiplicative)
-    }
-    fn parse_multiplicative(&mut self, d: usize) -> Result<Value, String> {
-        self.parse_binop(d, &[("*", "mul"), ("/", "div")], Self::parse_unary)
-    }
-
-    fn parse_unary(&mut self, depth: usize) -> Result<Value, String> {
-        if depth > MAX_JSX_DEPTH {
-            return Err("expression exceeds max depth".into());
-        }
-        if self.sc.eat("!") {
-            let inner = self.parse_unary(depth + 1)?;
-            return Ok(json!({ "call": "not", "args": { "value": inner } }));
-        }
-        if self.sc.eat("-") {
-            let inner = self.parse_unary(depth + 1)?;
-            if let Some(n) = inner.as_f64() {
-                if n.fract() == 0.0 && (-n) >= (i64::MIN as f64) && (-n) <= (i64::MAX as f64) {
-                    return Ok(json!((-n) as i64));
-                }
-                return Ok(json!(-n));
-            }
-            return Ok(json!({ "call": "sub", "args": { "a": 0, "b": inner } }));
-        }
-        self.parse_primary(depth)
-    }
-
-    fn parse_primary(&mut self, depth: usize) -> Result<Value, String> {
-        if depth > MAX_JSX_DEPTH {
-            return Err("expression exceeds max depth".into());
-        }
-        self.sc.skip_ws_and_comments();
-        let ch = self.sc.peek().ok_or_else(|| "unexpected end of expression".to_string())?;
-        match ch {
-            '(' => {
-                self.sc.bump();
-                let inner = self.parse_ternary(depth + 1)?;
-                if !self.sc.eat(")") {
-                    return Err("expected ')'".into());
-                }
-                Ok(inner)
-            }
-            '[' => {
-                self.sc.bump();
-                self.parse_delimited_values("]", depth + 1, "array").map(Value::Array)
-            }
-            '{' => self.parse_object(depth + 1),
-            '"' | '\'' => self
-                .sc
-                .parse_quoted_string()
-                .map(Value::String)
-                .ok_or_else(|| "unterminated string literal".to_string()),
-            '`' => self.parse_template_literal(depth + 1),
-            '0'..='9' => self.parse_number(),
-            '/' => {
-                let path = self
-                    .sc
-                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'));
-                Ok(json!({ "path": path }))
-            }
-            c if c.is_ascii_alphabetic() || c == '_' || c == '$' => self.parse_ident_or_call(depth),
-            other => Err(format!("unexpected character '{other}' in expression")),
-        }
-    }
-
-    fn parse_delimited_values(
-        &mut self,
-        close: &str,
-        depth: usize,
-        ctx: &str,
-    ) -> Result<Vec<Value>, String> {
-        if depth > MAX_JSX_DEPTH {
-            return Err("expression exceeds max depth".into());
-        }
-        let mut items = Vec::new();
-        while !self.sc.eat(close) {
-            items.push(self.parse_ternary(depth)?);
-            if self.sc.eat(",") {
-                continue;
-            }
-            if self.sc.eat(close) {
-                break;
-            }
-            return Err(format!("expected ',' or '{close}' in {ctx}"));
-        }
-        Ok(items)
-    }
-
-    fn parse_template_literal(&mut self, depth: usize) -> Result<Value, String> {
-        if depth > MAX_JSX_DEPTH {
-            return Err("expression exceeds max depth".into());
-        }
-        if self.sc.bump() != Some('`') {
-            return Err("expected '`'".into());
-        }
-        let mut parts = Vec::new();
-        let mut lit = String::new();
-        while let Some(c) = self.sc.bump() {
-            if c == '\\' {
-                let esc = self
-                    .sc
-                    .bump()
-                    .ok_or_else(|| "unterminated escape in template literal".to_string())?;
-                push_escape(&mut lit, esc, true);
-            } else if c == '`' {
-                if !lit.is_empty() {
-                    parts.push(Value::String(lit));
-                }
-                return Ok(match parts.len() {
-                    0 => Value::String(String::new()),
-                    1 if parts[0].is_string() => parts.remove(0),
-                    _ => json!({ "call": "concat", "args": { "values": parts } }),
-                });
-            } else if c == '$' && self.sc.peek() == Some('{') {
-                self.sc.bump();
-                if !lit.is_empty() {
-                    parts.push(Value::String(std::mem::take(&mut lit)));
-                }
-                parts.push(self.parse_ternary(depth + 1)?);
-                if !self.sc.eat("}") {
-                    return Err("expected '}' in template literal interpolation".into());
-                }
-            } else {
-                lit.push(c);
-            }
-        }
-        Err("unterminated template literal".into())
-    }
-
-    fn parse_object(&mut self, depth: usize) -> Result<Value, String> {
-        if depth > MAX_JSX_DEPTH {
-            return Err("expression exceeds max depth".into());
-        }
-        self.sc.bump(); // '{'
-        let mut map = Map::new();
-        while !self.sc.eat("}") {
-            self.sc.skip_ws_and_comments();
-            let key = match self.sc.peek() {
-                Some('"') | Some('\'') => self
-                    .sc
-                    .parse_quoted_string()
-                    .ok_or_else(|| "unterminated string literal".to_string())?,
-                _ => {
-                    let k = self
-                        .sc
-                        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '$'));
-                    if k.is_empty() {
-                        return Err("expected object key".into());
-                    }
-                    k.to_string()
-                }
-            };
-            if !self.sc.eat(":") {
-                return Err(format!("expected ':' after object key '{key}'"));
-            }
-            map.insert(key, self.parse_ternary(depth)?);
-            if self.sc.eat(",") {
-                continue;
-            }
-            if self.sc.eat("}") {
-                break;
-            }
-            return Err("expected ',' or '}' in object".into());
-        }
-        Ok(Value::Object(map))
-    }
-
-    fn parse_number(&mut self) -> Result<Value, String> {
-        let start = self.sc.pos;
-        while let Some(c) = self.sc.peek() {
-            if c.is_ascii_digit()
-                || matches!(c, '.' | 'e' | 'E')
-                || (matches!(c, '+' | '-')
-                    && self.sc.pos > start
-                    && matches!(self.sc.src.as_bytes()[self.sc.pos - 1], b'e' | b'E'))
-            {
-                self.sc.bump();
-            } else {
-                break;
-            }
-        }
-        let slice = &self.sc.src[start..self.sc.pos];
-        if let Ok(i) = slice.parse::<i64>() {
-            return Ok(json!(i));
-        }
-        slice.parse::<f64>().map(|f| json!(f)).map_err(|_| format!("invalid number '{slice}'"))
-    }
-
-    fn parse_raw_ident(&mut self) -> Result<String, String> {
-        let s = self.sc.take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'));
-        if s.is_empty() {
-            Err("expected identifier".into())
-        } else {
-            Ok(s.to_string())
-        }
-    }
-
-    fn parse_ident_or_call(&mut self, depth: usize) -> Result<Value, String> {
-        let ident = self.parse_raw_ident()?;
-        match ident.as_str() {
-            "true" => return Ok(Value::Bool(true)),
-            "false" => return Ok(Value::Bool(false)),
-            "null" | "undefined" => return Ok(Value::Null),
-            _ => {}
-        }
-
-        if ident == "Math" && self.sc.eat(".") {
-            let method = self.parse_raw_ident()?;
-            if self.sc.eat("(") {
-                let args = self.parse_delimited_values(")", depth + 1, &format!("call to 'Math.{method}'"))?;
-                return match method.as_str() {
-                    "round" | "min" | "max" | "floor" | "ceil" | "abs" => {
-                        Ok(build_pure_call(&method, args))
-                    }
-                    other => Err(format!("unsupported Math method 'Math.{other}'")),
-                };
-            }
-            return Ok(json!({ "path": format!("/Math/{method}") }));
-        }
-
-        if self.sc.eat("(") {
-            let args = self.parse_delimited_values(")", depth + 1, &format!("call to '{ident}'"))?;
-            return Ok(build_pure_call(&ident, args));
-        }
-
-        let mut segments = vec![ident];
-        while self.sc.eat(".") {
-            segments.push(self.parse_raw_ident()?);
-        }
-        let path = if matches!(segments[0].as_str(), "data" | "state" | "model") && segments.len() > 1
-        {
-            format!("/{}", segments[1..].join("/"))
-        } else {
-            format!("/{}", segments.join("/"))
-        };
-        Ok(json!({ "path": path }))
-    }
-}
-
-fn build_pure_call(name: &str, args: Vec<Value>) -> Value {
-    if args.len() == 1 {
-        if let Value::Object(ref obj) = args[0] {
-            if !obj.contains_key("path") && !obj.contains_key("call") {
-                return json!({ "call": name, "args": args[0] });
-            }
-        }
-    }
-
-    let mut arg_map = Map::new();
-    let positional_keys: Option<&[&str]> = match name {
-        "round" | "formatNumber" => Some(&["value", "decimals"]),
-        "floor" | "ceil" | "abs" | "not" | "required" | "email" => Some(&["value"]),
-        "clamp" => Some(&["value", "min", "max"]),
-        "percent" => Some(&["value", "total"]),
-        "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => Some(&["a", "b"]),
-        "if" => Some(&["cond", "then", "else"]),
-        "formatCurrency" => Some(&["value", "currency", "decimals"]),
-        "formatDate" => Some(&["value", "format"]),
-        "pluralize" => Some(&["count", "one", "other"]),
-        _ => None,
-    };
-
-    if let Some(keys) = positional_keys {
-        for (k, v) in keys.iter().zip(args) {
-            arg_map.insert((*k).into(), v);
-        }
-    } else {
-        match name {
-            "add" | "sub" | "mul" | "div" | "min" | "max" if args.len() == 2 => {
-                arg_map.insert("a".into(), args[0].clone());
-                arg_map.insert("b".into(), args[1].clone());
-            }
-            "sum" | "avg" | "count" if args.len() == 1 => {
-                arg_map.insert("values".into(), args[0].clone());
-            }
-            "sum" | "avg" | "count" if args.len() == 2 && args[1].is_string() => {
-                arg_map.insert("values".into(), args[0].clone());
-                arg_map.insert("field".into(), args[1].clone());
-            }
-            "add" | "sub" | "mul" | "div" | "min" | "max" | "sum" | "avg" | "count" | "concat"
-            | "and" | "or" => {
-                arg_map.insert("values".into(), Value::Array(args));
-            }
-            "formatString" => {
-                if let Some(t) = args.first() {
-                    arg_map.insert("template".into(), t.clone());
-                }
-                if args.len() > 1 {
-                    arg_map.insert("values".into(), Value::Array(args[1..].to_vec()));
-                }
-            }
-            _ => {
-                let _ = SUPPORTED_PURE_FUNCTIONS;
-                if let Some(v) = args.first() {
-                    arg_map.insert("value".into(), v.clone());
-                }
-                if args.len() > 1 {
-                    arg_map.insert("values".into(), Value::Array(args));
-                }
-            }
-        }
-    }
-    json!({ "call": name, "args": Value::Object(arg_map) })
 }

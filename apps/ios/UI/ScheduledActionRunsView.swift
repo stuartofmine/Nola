@@ -179,6 +179,15 @@ struct ScheduledActionRunsView: View {
 }
 
 
+extension LocalJSONStorage.ScheduledActionRunRecord {
+    /// How long the run took, in the units of the reader.
+    var durationText: String {
+        let seconds = max(0, finishedAt.timeIntervalSince(startedAt))
+        let units = Duration.UnitsFormatStyle.units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2)
+        return seconds < 1 ? "<" + Duration.seconds(1).formatted(units) : Duration.seconds(seconds.rounded()).formatted(units)
+    }
+}
+
 private struct ScheduledActionRunRow: View {
     let run: LocalJSONStorage.ScheduledActionRunRecord
 
@@ -255,7 +264,7 @@ private struct ScheduledActionRunRow: View {
         HStack(spacing: 6) {
             AppleRelativeTime(date: run.startedAt)
             Text("·")
-            Text(Self.durationText(run.startedAt, run.finishedAt))
+            Text(verbatim: run.durationText)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -324,13 +333,6 @@ private struct ScheduledActionRunRow: View {
         case .answered, .delegationAccepted, .cancelled: return .secondary
         case .incomplete, .blocked: return DesignTokens.warningColor
         }
-    }
-
-    private static func durationText(_ start: Date, _ end: Date) -> String {
-        let seconds = max(0, end.timeIntervalSince(start))
-        if seconds < 1 { return "<1s" }
-        if seconds < 60 { return "\(Int(seconds))s" }
-        return String(format: "%.1fm", seconds / 60.0)
     }
 }
 

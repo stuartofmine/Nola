@@ -1,5 +1,7 @@
 package com.nola.ui.screen.settings
 
+import com.nola.ui.adaptive.LocalFoldableWindowState
+import com.nola.ui.adaptive.NolaTwoPanes
 import android.app.LocaleManager
 import android.content.*
 import android.net.Uri
@@ -29,7 +31,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
@@ -39,6 +40,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
+import com.nola.data.repository.MobileBotRecord
 import com.nola.data.local.OnCoreChange
 import com.nola.data.local.datastore.*
 import com.nola.ui.components.*
@@ -110,11 +112,13 @@ fun SettingsMain(
     OnCoreChange("agents", "models") { viewModel.refreshLoadedBots() }
     OnCoreChange("permissions") { viewModel.loadSecurityPolicy() }
     val uiFont by viewModel.uiFont.collectAsStateWithLifecycle(ReadingFontPreference.System)
+    val autoCompactPercent by viewModel.autoCompactPercent.collectAsStateWithLifecycle(CorePresentationPolicy.autoCompactDefault)
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle(FontScalePreference.Standard)
     SettingsContent(
         state = state, appearance = appearance, onAppearanceChange = viewModel::setAppearance,
         readingFont = readingFont, onReadingFontChange = viewModel::setReadingFont,
         uiFont = uiFont, onUiFontChange = viewModel::setUiFont,
+        autoCompactPercent = autoCompactPercent, onAutoCompactPercentChange = viewModel::setAutoCompactPercent,
         fontScale = fontScale, onSelectFontScale = viewModel::setFontScale,
         onRefresh = viewModel::refresh, onClearAllData = viewModel::clearAllData,
         onCreateExportArchive = viewModel::createExportArchive, onStartExportArchive = viewModel::startExportArchive,
@@ -138,6 +142,8 @@ internal fun SettingsContent(
     onReadingFontChange: (ReadingFontPreference) -> Unit = {},
     uiFont: ReadingFontPreference = ReadingFontPreference.System,
     onUiFontChange: (ReadingFontPreference) -> Unit = {},
+    autoCompactPercent: Int = CorePresentationPolicy.autoCompactDefault,
+    onAutoCompactPercentChange: (Int) -> Unit = {},
     fontScale: FontScalePreference = FontScalePreference.Standard,
     onSelectFontScale: (FontScalePreference) -> Unit = {},
     onRefresh: () -> Unit,
@@ -160,8 +166,7 @@ internal fun SettingsContent(
     val scope = rememberCoroutineScope()
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
-    val foldable = com.nola.ui.adaptive.LocalFoldableWindowState.current
-    val dualPane = foldable.isDualPane
+    val dualPane = LocalFoldableWindowState.current.isDualPane
     var detailSection by detailState
     BackHandler(enabled = !dualPane && detailSection != null) { detailSection = null }
     var isClearingData by remember { mutableStateOf(false) }
@@ -415,7 +420,14 @@ internal fun SettingsContent(
                     SettingsLanguageRow()
                     NolaGroupDivider()
                     ConversationListOrganizationControls(context)
+                    NolaGroupDivider()
+                    NolaChoiceRow(
+                        stringResource(R.string.chat_auto_compact_trigger), autoCompactPercent,
+                        (CorePresentationPolicy.autoCompactPresets + autoCompactPercent).distinct().sorted().map { it to "$it%" }, onAutoCompactPercentChange,
+                        optionTag = { "settings.autoCompact.$it" },
+                    )
                 }
+                AnsweringSection()
                 SettingsNotificationsCard(onNotifications, { openNotificationSettings(context) }, notificationsAllowed)
                 SettingsSubagentRoutingCard()
             }
@@ -441,22 +453,7 @@ internal fun SettingsContent(
     }
 
     if (dualPane) {
-        BoxWithConstraints(Modifier.fillMaxSize().testTag("settings.foldable.dualPane")) {
-            val leftWidth = foldable.leftPaneWidthDp(maxWidth)
-            val hingeWidth = foldable.hingeSpacerWidthDp()
-            Row(Modifier.fillMaxSize()) {
-                Box(Modifier.width(leftWidth).fillMaxHeight()) {
-                    renderDetail(null)
-                }
-                Box(
-                    Modifier.width(hingeWidth).fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                )
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    key(shownBeside) { renderDetail(shownBeside) }
-                }
-            }
-        }
+        NolaTwoPanes("settings.foldable.dualPane", list = { renderDetail(null) }) { key(shownBeside) { renderDetail(shownBeside) } }
     } else {
         AnimatedContent(
             targetState = detailSection,

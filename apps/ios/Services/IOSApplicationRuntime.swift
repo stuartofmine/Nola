@@ -146,11 +146,6 @@ nonisolated struct IOSCanonicalMemoryCandidate: Codable, Equatable {
 
 nonisolated struct IOSCanonicalMemoryQuality: Codable, Equatable { let applicable, durable, legible: Bool; let rationale: String }
 
-nonisolated struct IOSContextCompactionSource: Codable, Equatable {
-    let conversation_id: String; let message_count: Int; let source_fingerprint, context_fingerprint: String
-    var has_archive_candidates: Bool? = nil
-}
-
 nonisolated extension AppleConfigurationCommitResult {
     func requireCommitted() throws {
         guard status == .committed, snapshot != nil else {
@@ -161,7 +156,7 @@ nonisolated extension AppleConfigurationCommitResult {
     }
 }
 
-nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, CoreModelStreamSource, @unchecked Sendable {
+nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, @unchecked Sendable {
     static let expectedABI: UInt32 = 1
     static let expectedServiceProtocol: UInt32 = 1
     static var isAvailable: Bool {
@@ -235,9 +230,8 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }
         }
         guard let stream else {
-            guard let error else { throw NolaError.llm(.notConfigured) }
-            let reason = String(cString: error)
-            throw reason.hasPrefix("chatgpt_plan ") ? IOSChatGPTPlanError(coreCode: reason) : NolaError.llm(.invalidInput(reason: reason))
+            guard let error else { throw IOSApplicationRuntimeError.applicationUnavailable }
+            throw IOSApplicationRuntimeError.rejected(String(cString: error))
         }
         return stream
         #else
@@ -381,14 +375,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try await runDetached { try $0.loadConversation(id: id) }
     }
 
-    nonisolated func loadConversationHeaderAsync(id: String, includeSourceOverrides: Bool = false) async throws -> IOSCanonicalConversation? {
-        try await runDetached { try $0.loadConversationHeader(id: id, includeSourceOverrides: includeSourceOverrides) }
-    }
-
-    nonisolated func loadConversationTailAsync(id: String) async throws -> IOSCanonicalConversation? {
-        try await runDetached { try $0.loadConversationTail(id: id) }
-    }
-
     nonisolated func loadConversationProjectionV1Async(id: String) async throws -> IOSConversationProjectionV1 {
         try await runDetached { try $0.loadConversationProjectionV1(id: id) }
     }
@@ -434,22 +420,8 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         }
     }
 
-    nonisolated func listConversationsAsync() async throws -> [IOSCanonicalConversationSummary] {
-        try await runDetached { try $0.listConversations() }
-    }
-
-    nonisolated func listRootConversationsAsync() async throws -> [IOSCanonicalConversationSummary] {
-        try await runDetached { try $0.listRootConversations() }
-    }
-
     nonisolated func conversationRuntimeSnapshotAsync(conversationID: String) async throws -> AppleConversationRuntimeSnapshot {
         try await runDetached { try $0.conversationRuntimeSnapshot(conversationID: conversationID) }
-    }
-
-    nonisolated func patchConversationControlStateAsync(
-        conversationID: String, patch: AppleConversationControlPatch
-    ) async throws -> AppleConversationRuntimeSnapshot {
-        try await runDetached { try $0.patchConversationControlState(conversationID: conversationID, patch: patch) }
     }
 
     nonisolated func resolveDataSourcesAsync(
@@ -458,16 +430,25 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try await runDetached { try $0.resolveDataSources(conversationID: conversationID, model: model) }
     }
 
-    nonisolated func listMemoriesAsync(limit: Int = Int.max) async throws -> [IOSCanonicalMemoryRecord] {
-        try await runDetached { try $0.listMemories(limit: limit) }
+    nonisolated func searchChatAsync(_ id: String, for query: String) async throws -> [AppleChatSearchHit] {
+        try await runDetached { try $0.searchChat(id, for: query) }
     }
 
-    nonisolated func listDataSourceUsageAsync(limit: Int = 200) async throws -> [AppleDataSourceUse] {
-        try await runDetached { try $0.listDataSourceUsage(limit: limit) }
+    /// Lets Core shorten a chat now. True when there was something to shorten.
+    nonisolated func compactConversation(id: String) async throws -> Bool {
+        struct Report: Decodable { let compacted: Bool }
+        return try await runDetached { runtime in
+            let report: Report = try runtime.executeCommand(AppleDynamicRPCCommand(type: "compact_conversation", ["conversation_id": id]))
+            return report.compacted
+        }
     }
 
     nonisolated func listModelProfilesAsync() async throws -> [IOSCanonicalModelProfile] {
         try await runDetached { try $0.listModelProfiles() }
+    }
+
+    nonisolated func listModelProfilesWithOffAsync() async throws -> [IOSCanonicalModelProfile] {
+        try await runDetached { try $0.listModelProfilesWithOff() }
     }
 
     // MARK: - Domain Operations
@@ -549,7 +530,10 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             "command": ["type": type, "arguments": arguments],
         ]
         if let expectedRevision { envelopeInput["expected_revision"] = expectedRevision }
-        if expectedRevision == nil, Self.isReadOnlyCommand(type: type, arguments: arguments) {
+        // GitHub answers in seconds, not at once. Nothing else may wait for it.
+        let skillStep = type == "skill" ? (arguments["command"] as? [String: Any])?["type"] as? String : nil
+        let asksGitHub = skillStep == "github_search" || skillStep == "github_install"
+        if expectedRevision == nil, !asksGitHub, Self.isReadOnlyCommand(type: type, arguments: arguments) {
             lock.lock(); defer { lock.unlock() }
             let receipt = try transmitEnvelope(envelopeInput)
             switch receipt["status"] as? String {
@@ -571,7 +555,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }.first { !$0.isEmpty }
             sideQuestion = input.flatMap { ComposerCommand.parse($0)?.command } == .btw
         } else { sideQuestion = type == "conversation_side_question" }
-        if type == "relay_client_start" || sideQuestion {
+        if type == "relay_client_start" || sideQuestion || asksGitHub {
             guard !requestID.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
             let receipt = try transmitEnvelope(envelopeInput)
             return try checkedMutationReceipt(receipt, requestID: requestID)
@@ -727,15 +711,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try executeList(AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: limit)), wrapperKeys: ["items"])
     }
 
-    func recallProfileMemories(query: String, limit: Int) throws -> [IOSCanonicalMemoryRecord] {
-        try executeList(AppleDomainEnvelope.memory(AppleInputCommand(type: "recall", input: AppleDynamicRPCCommand(["query": query, "limit": limit]))),
-                        wrapperKeys: ["memories", "items", "records"])
-    }
-
-    func upsertMemory(_ input: IOSCanonicalMemoryCandidate) throws -> IOSCanonicalMemoryRecord {
-        try executeMutation(AppleDomainEnvelope.memory(AppleDynamicRPCCommand(type: "commit", ["input": input, "intent": "explicit_user"])))
-    }
-
     func listMemories(limit: Int = Int.max) throws -> [IOSCanonicalMemoryRecord] {
         try executeList(AppleDomainEnvelope.memory(AppleLimitCommand(type: "list", limit: limit)), wrapperKeys: ["memories", "items", "records"])
     }
@@ -774,17 +749,22 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try executeMutation(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleDeleteCommand(type: "delete", id: id, deletedAtMs: deletedAtMs))))
     }
 
-    func retryAutomationRun(id: String, leaseToken: String, nextRetryAtMs: Int64, errorJSON: String, updatedAtMs: Int64) throws -> Bool {
-        try executeMutation(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "run", command: AppleDynamicRPCCommand(type: "retry", [
-            "id": id, "lease_token": leaseToken, "next_retry_at_ms": nextRetryAtMs, "error_json": errorJSON, "updated_at_ms": updatedAtMs
-        ]))))
+    private struct GitHubSkills: Decodable, Sendable { let results: [GitHubSkillSearchResult] }
+    private struct GitHubInstall: Decodable, Sendable { let installed: GitHubSkillInstallResult }
+
+    nonisolated func searchGitHubSkills(_ query: String, limit: Int) async throws -> [GitHubSkillSearchResult] {
+        let found: GitHubSkills = try await runDetached {
+            try $0.executeQuery(AppleDomainEnvelope.skill(AppleDynamicRPCCommand(type: "github_search", ["query": query, "limit": limit])))
+        }
+        return found.results
     }
 
-    func upsertSkill(_ input: AppleCanonicalSkill) throws -> AppleCanonicalSkill {
-        let receipt = try submitReceipt(AppleDomainEnvelope.skill(AppleInputCommand(type: "upsert", input: input)), requestID: UUID().uuidString.lowercased())
-        guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
-        let target = (result as? [String: Any]).flatMap { $0["skill"] ?? $0["record"] } ?? result
-        return try Self.decodeFoundation(AppleCanonicalSkill.self, from: target)
+    /// Core downloads the Skill and adds it for every chat on this phone.
+    nonisolated func installGitHubSkill(_ source: String, skillPath: String?) async throws -> GitHubSkillInstallResult {
+        let done: GitHubInstall = try await runDetached {
+            try $0.executeMutation(AppleDomainEnvelope.skill(AppleDynamicRPCCommand(type: "github_install", ["source": source, "skill_path": skillPath])))
+        }
+        return done.installed
     }
 
     func createUserSkill(_ input: AppleCanonicalSkill) throws -> AppleCanonicalSkillEditor {
@@ -794,10 +774,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     func configureUserSkill(_ input: AppleCanonicalSkill, expected: AppleCanonicalSkillEditor) throws -> AppleCanonicalSkillEditor {
         guard input.id == expected.record.id else { throw IOSApplicationRuntimeError.rejected("Skill editor identity cannot change") }
         return try executeMutation(AppleDomainEnvelope.skill(AppleSkillRevisionInputCommand(type: "configure_user", input: input, expectedRevision: expected.revision)))
-    }
-
-    func upsertMCPServer(_ input: IOSCanonicalMCPServer) throws -> IOSCanonicalMCPServer {
-        try executeMutation(AppleDomainEnvelope.mcp(AppleInputCommand(type: "upsert", input: input)))
     }
 
     func createMCPServer(_ input: IOSCanonicalMCPServer) throws -> IOSCanonicalMCPServer {
@@ -930,31 +906,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         ])) else { throw IOSApplicationRuntimeError.invalidResponse }
     }
 
-    func prepareContextMaintenance(source: IOSContextCompactionSource, input: AgentCoreContextPrepareInput) throws -> IOSContextMaintenancePlan {
-        try executeQuery(AppleDomainEnvelope.context(AppleDynamicRPCCommand(type: "prepare_maintenance", ["source": source, "input": input])))
-    }
-
-    func commitContextMaintenance(plan: IOSContextMaintenancePlan, validatedSource: IOSContextCompactionSource, currentInput: AgentCoreContextPrepareInput, summary: String) throws {
-        let input = AppleDynamicRPCCommand([
-            "source": plan.source, "validated_source": validatedSource, "original_input": plan.input,
-            "current_input": currentInput, "summary": summary, "committed_at_ms": Int64(Date().timeIntervalSince1970 * 1000)
-        ])
-        let output: AgentCoreContextPrepareResponse = try executeMutation(AppleDomainEnvelope.context(AppleInputCommand(type: "commit_maintenance", input: input)))
-        if output.action == "cannot_fit" { throw ContextOutboundPreparationError.cannotFit }
-        guard output.action == "ready" else { throw ContextOutboundPreparationError.invalidCoreAction(output.action) }
-    }
-
-    func prepareContextCompaction(conversationID: String) throws -> IOSContextCompactionSource {
-        try executeQuery(AppleDomainEnvelope.context(AppleDynamicRPCCommand(type: "prepare_compaction", ["conversation_id": conversationID])))
-    }
-
-    func replaceContextSummary(source: IOSContextCompactionSource, summary: String) throws {
-        let _: Bool = try executeMutation(AppleDomainEnvelope.context(AppleDynamicRPCCommand(type: "replace_summary", [
-            "source": source, "summary": summary, "committed_at_ms": Int64(Date().timeIntervalSince1970 * 1000)
-        ])))
-    }
-
-    func patchConversationConfiguration(id: String, expectedRevision: Int64, patchJSON: String, updatedAtMs: Int64) throws -> IOSConfigurationCommitResult {
+    func patchConversationConfiguration(id: String, expectedRevision: Int64?, patchJSON: String, updatedAtMs: Int64) throws -> IOSConfigurationCommitResult {
         try executeMutation(AppleInputCommand(type: "patch_conversation_configuration", input: AppleDynamicRPCCommand([
             "conversation_id": id, "expected_revision": expectedRevision, "patch_json": patchJSON, "updated_at_ms": updatedAtMs
         ])))
@@ -986,30 +938,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
 
     // MARK: - Mobile MCP & Agent Commands
 
-    func mobileMcpHost(_ command: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
-        #if canImport(NolaCore)
-        let isCancellation = command.objectFields?["type"] == .string("cancel")
-        lock.lock()
-        let retained = isCancellation ? nil : handle.flatMap { nola_core_mobile_mcp_retain($0) }
-        lock.unlock()
-        guard isCancellation || retained != nil else { throw IOSApplicationRuntimeError.applicationUnavailable }
-        defer { if let retained { nola_core_application_free(retained) } }
-        let data = try AppleJSONCodec.encoder.encode(command)
-        let response = data.withUnsafeBytes { nola_core_mobile_mcp_host(retained, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
-        guard let response else { throw IOSApplicationRuntimeError.invalidResponse }
-        defer { nola_core_free_c_string(response) }
-        let value = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: Data(String(cString: response).utf8))
-        guard case .object(let fields) = value else { throw IOSApplicationRuntimeError.invalidResponse }
-        guard fields["ok"] == .bool(true), let result = fields["result"] else {
-            let detail = fields["error"]?.objectFields?["message"]?.stringScalar ?? "MCP Host rejected request"
-            throw IOSApplicationRuntimeError.rejected(detail)
-        }
-        return result
-        #else
-        throw IOSApplicationRuntimeError.applicationUnavailable
-        #endif
-    }
-
     func executeAgentCommand(_ command: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
         let receipt = try submitReceipt(command, requestID: Self.stableRequestID(command) ?? UUID().uuidString.lowercased())
         guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
@@ -1028,20 +956,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             return "embedded-goal:\(owner):\(operation)"
         default: return nil
         }
-    }
-
-    struct AuxiliaryInvocationReceipt: Decodable {
-        struct Operation: Decodable {
-            let id: String; let revision: Int64; let state: String; let attemptsStarted: Int
-            enum CodingKeys: String, CodingKey { case id, revision, state; case attemptsStarted = "attempts_started" }
-        }
-        struct Attempt: Decodable { let id: String; let revision: Int64; let state: String; let usage: AgentCoreJSONValue }
-        let operation: Operation; let attempt: Attempt?; let dispatchPermitted: Bool
-        enum CodingKeys: String, CodingKey { case operation, attempt; case dispatchPermitted = "dispatch_permitted" }
-    }
-
-    func executeAuxiliaryInvocation(_ command: [String: AgentCoreJSONValue]) throws -> AuxiliaryInvocationReceipt {
-        try executeMutation(AgentCoreJSONValue.object(["type": .string("auxiliary_invocation"), "command": .object(command)]))
     }
 
     func conversationRuntimeSnapshot(conversationID: String) throws -> AppleConversationRuntimeSnapshot {
@@ -1177,7 +1091,7 @@ nonisolated extension AppleCanonicalSkill {
         return UserUploadedContextItem(
             id: uuid, name: displayName, content: instructionsText, description: summary, enabled: enabled,
             version: version, requiredTools: tools.isEmpty ? nil : tools,
-            packageReference: IOSGitHubSkillPackages.sourceURL(reference: instructionsRef) == nil ? nil : instructionsRef)
+            packageReference: GitHubSkillSource.url(instructionsRef) == nil ? nil : instructionsRef)
     }
 }
 
@@ -1385,9 +1299,3 @@ nonisolated struct IOSCanonicalDataSourceContextSelection: Decodable, Equatable 
     }
 }
 
-nonisolated struct IOSContextMaintenancePlan: Codable, Sendable {
-    let source: IOSContextCompactionSource
-    let input: AgentCoreContextPrepareInput
-    let output: AgentCoreContextPrepareResponse
-    let instructions: String?
-}

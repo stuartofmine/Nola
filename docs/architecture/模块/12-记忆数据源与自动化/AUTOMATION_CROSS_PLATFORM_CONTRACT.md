@@ -30,7 +30,9 @@ launch_failed 与 admitted 后运行失败不同；准入结果未知先按原�
 
 Web 聊天通过 `automation_manage` 保存启用状态、五字段 UTC cron 和单次执行指令。工具校验 cron 后才报告创建成功。到点后，Host 给这次发生实例创建独立执行会话，运行定义中保存的检索、填写等工作。创建阶段的“现在只安排”在登记时已经生效。
 
-无人值守执行使用谨慎权限，并读取宿主用户预设的工具规则。对话中批准创建任务只覆盖登记操作。若执行需要人工审批，结果保留模型的说明，记录失败状态和 `failureCode=approval_required`。通过网页回执和独立接收端核对实际提交，复测方法见[质量指南](../../../quality/README.md)。
+无人值守执行使用任务里保存的权限（没有保存时为谨慎权限），并读取宿主用户预设的工具规则。对话中批准创建任务只覆盖登记操作。若执行需要人工审批，结果保留模型的说明，记录失败状态和 `failureCode=approval_required`。
+
+Host 上到点执行与「立即执行」共用 `scheduler::execute_automation_turn`：相同的默认模型和登录续期、项目说明、工具、步数、执行记录与通知。「立即执行」由 `scheduler::run_now` 登记，不受暂停影响，也不会用掉单次任务的时间；同一个 `occurrenceKey` 再次请求会返回原来的那次执行。脚本的输出和失败原因写入该次执行的会话。通过网页回执和独立接收端核对实际提交，复测方法见[质量指南](../../../quality/README.md)。
 
 ## 发生时间与平台职责
 
@@ -45,7 +47,7 @@ Web 聊天通过 `automation_manage` 保存启用状态、五字段 UTC cron 和
 - [执行准入](../../../../crates/nola-modules/src/automations_messaging.rs)
 - [发生时间查询](../../../../crates/nola-modules/src/scheduler.rs)
 - [Store 执行记录](../../../../crates/nola-store/src/db.rs)
-- [CLI schedule adapter](../../../../crates/nola-modules/src/scheduler.rs)
+- [到点与手动执行](../../../../crates/nola-modules/src/scheduler.rs)，[同一任务两种执行方式的验证](../../../../crates/nola-app/tests/real_runtime_e2e/scheduled_runs.rs)
 
 验收区分字段往返/CAS、时区/DST、重复 occurrence、领取/续租、崩溃前后准入、terminal 核对、通知和各端实际交互。不得使用用户计划或个人凭据作 fixture。本文只做源码核对，不添加真实模型或后台真机通过声明。
 

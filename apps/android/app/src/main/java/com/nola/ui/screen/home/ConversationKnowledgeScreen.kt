@@ -178,7 +178,7 @@ internal fun ConversationKnowledgeScreen(
 /** Tapping the row reads the notes in place; the button goes to the conversation they came from. */
 @Composable
 private fun KnowledgeRow(conversation: Conversation, onOpen: () -> Unit) {
-    var expanded by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var expanded by com.nola.ui.components.rememberSaveableFor(conversation.id) { mutableStateOf(false) }
     val title = ConversationTitlePresentationPolicy.displayTitle(conversation.title, conversation.id, stringResource(R.string.chat_new_chat))
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }.heightIn(min = NolaSize.rowStandard)

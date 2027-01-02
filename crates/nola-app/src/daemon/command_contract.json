@@ -1,6 +1,7 @@
 {
     "observations": [
         "active_run",
+        "answering_for_paired_computer",
         "archive_directory_revision",
         "assistant_defaults",
         "assistant_journal_reception_state",
@@ -13,9 +14,7 @@
         "conversation_preview",
         "conversation_runtime_snapshot",
         "conversation_transcript",
-        "current_run",
         "custom_tools_list",
-        "evaluate_compaction_maintenance",
         "execution_backend_profile_get",
         "execution_backends_list",
         "execution_backends_usage",
@@ -25,17 +24,14 @@
         "get_conversation_access",
         "get_conversation_system_sources",
         "get_product_setting",
-        "get_sync_cursor",
         "health",
         "list_activity",
-        "list_conversation_auxiliary_sources",
         "list_conversations",
         "list_open_user_input_waits",
         "list_pending_automation_executions",
         "list_root_conversations",
         "list_ui_surfaces",
         "load_activity_detail",
-        "load_auxiliary_source_slot",
         "load_conversation",
         "load_conversation_context_usage_v1",
         "load_conversation_export_page",
@@ -70,7 +66,6 @@
         "orchestration_get",
         "orchestration_list",
         "peek_agent_command",
-        "pending_sync_changes",
         "plugin_skills_list",
         "plugin_configuration_get",
         "plugin_model_providers_list",
@@ -81,8 +76,6 @@
         "preview_ui_surface",
         "projection_cursor_wait",
         "projection_snapshot",
-        "query_canonical_history",
-        "read_admitted_remote_run_identity",
         "read_assistant_journal",
         "read_assistant_journal_part_changes",
         "read_assistant_journal_parts",
@@ -100,12 +93,10 @@
         "read_permission_configuration",
         "read_remote_submission_intent",
         "read_run_message_admissions",
-        "read_ui_capability",
         "read_ui_surface_changes",
         "read_ui_surface_revision",
         "resolve_chat_model",
         "resolve_model_reasoning",
-        "resolve_remote_model_profile",
         "runtime_environments_list",
         "worktree_fanout_list",
         "worktree_fanout_status",
@@ -119,7 +110,6 @@
         "security_policy_get",
         "sessions_list",
         "slash_commands_list",
-        "step_compaction_summary",
         "toolset_export",
         "toolsets_list"
     ],
@@ -131,7 +121,6 @@
         "adopt_observed_remote_run",
         "append_content_chunk",
         "apply_pending_task_notice",
-        "apply_remote_sync_page",
         "assistant_defaults_set",
         "backup",
         "begin_archive_restore",
@@ -196,13 +185,11 @@
         "rename_conversation",
         "request_owned_cancellation",
         "request_run_cancellation",
-        "resolve_sync_change",
         "respond_to_conversation_wait",
         "execution_backend_profile_set",
         "runtime_environment_policy_set",
         "runtime_plugin_env_ensure",
         "runtime_plugin_env_remove",
-        "save_sync_cursor",
         "seal_content_upload",
         "security_policy_patch",
         "security_policy_revoke_rule",
@@ -232,7 +219,8 @@
         "bot_upsert",
         "bot_delete",
         "bot_doc_write",
-        "bot_conversation_create"
+        "bot_conversation_create",
+        "conversation_choose_bot"
     ],
     "nested_observations": {
         "agent_room": [
@@ -260,14 +248,8 @@
             "run.list",
             "run.load"
         ],
-        "auxiliary_invocation": [
-            "inspect",
-            "inspect_source"
-        ],
         "context": [
-            "count_checkpoints",
-            "prepare_compaction",
-            "prepare_maintenance"
+            "count_checkpoints"
         ],
         "conversation_plan": [
             "get",

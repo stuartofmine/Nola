@@ -3,7 +3,6 @@ package com.nola.ui.screen.chat
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.saveable.mapSaver
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -245,6 +244,20 @@ internal class ConversationComposerDrafts(
     }
     private var pickerOwner: String? = null
     private fun key(id: String?): String = id?.let { conversationOwners[it] ?: "conversation:$it" } ?: "draft:${pending.value}"
+    /** Another conversation takes over the message being written. It is saved there before it leaves here. */
+    suspend fun handOver(from: String?, to: String) {
+        val source = awaitReady(from)
+        if (key(from) == key(to) || source.importing.value || source.sideQuestion || !source.hasComposerContent) return
+        val target = awaitReady(to)
+        if (target.hasComposerContent) return
+        target.caret = source.caret
+        target.setContent(source.text.value, source.mentions)
+        target.attachments.value = source.attachments.value
+        flush()
+        if (target.persistenceError.value != null) return
+        source.setContent("", emptyList())
+        source.attachments.value = emptyList()
+    }
     suspend fun bindConversation(id: String, expectedOwner: String) {
         require(expectedOwner.startsWith("draft:") && drafts.containsKey(expectedOwner) && expectedOwner !in retired)
         loads[expectedOwner]?.join()
@@ -421,26 +434,5 @@ internal class ConversationComposerDrafts(
         val owner = pickerOwner ?: return null
         pickerOwner = null
         return if (owner in retired) null else drafts[owner]
-    }
-
-    companion object {
-        // Production uses the ViewModel-owned repository. Nonpersistent/test
-        // hosts may still preserve picker ownership across recreation.
-        val Saver = mapSaver(
-            save = { store: ConversationComposerDrafts ->
-                store.drafts.mapValues { (_, draft) -> draft.previewText }
-                    .toMutableMap().also { saved ->
-                        saved["pendingOwner"] = store.pending.value
-                        store.pickerOwner?.let { saved["pickerOwner"] = it }
-                    }
-            },
-            restore = { saved -> ConversationComposerDrafts().also { store ->
-                store.pending.value = saved["pendingOwner"] as? String ?: UUID.randomUUID().toString()
-                store.pickerOwner = saved["pickerOwner"] as? String
-                saved.forEach { (key, value) ->
-                    if (key != "pickerOwner" && key != "pendingOwner") store.drafts[key] = ConversationComposerDraft().also { it.text.value = value as String }
-                }
-            } },
-        )
     }
 }

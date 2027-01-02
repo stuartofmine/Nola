@@ -162,7 +162,6 @@ nonisolated final class ChatMarkdownBlockCache: @unchecked Sendable {
         return parsed
     }
 
-    func cachedBlockIDs(for content: String) -> [String] { blocks(for: content, cacheable: true).map(\.id) }
     func removeAll() { cache.removeAllObjects() }
 }
 

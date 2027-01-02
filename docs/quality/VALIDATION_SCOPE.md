@@ -283,14 +283,12 @@ Mac/iOS 原生同等 200 步远端任务、Windows 系统运行、物理手机�
 
 ## GitHub Skill 安装验收
 
-用隔离数据库和公开的 `Yuan1z0825/nature-skills` 验证。首次安装前检查目标不存在，安装后查设置中的启用状态和固定提交。新会话须调用已安装的 Skill，并读出 `nature-shared/core/terminology-ledger.md` 的内容。
+用隔离数据库验证：安装后 Skill 对所有会话可用，模型能加载指令并读出附带文件。
 
 | 入口 | 复跑方式 |
 | --- | --- |
-| CLI | `python3 scripts/test_real_github_skill_install.py --entry name` 或 `--entry url`，覆盖启用、禁用、设置编辑和跨会话读取。 |
-| Web | 同一脚本加 `--entry web`，由 Chromium 在聊天中提交、审阅安装许可，并在第二个会话验证引文。 |
-| macOS | 设置 `NOLA_MAC_REAL_ONLY_TESTING=NolaMacTests/MacAgentCapabilityEndToEndTests/testRealMacChatInstallsGitHubSkillAndUsesEditedPackageInFreshConversation` 后运行 `scripts/run_real_mac_xctests.sh`。新会话还须读出用户加入说明的随机标记。 |
-| iOS | `python3 scripts/test_real_ios_github_skills.py`，需要已构建的 Host、已配置的模型和可用 iPhone 模拟器。脚本记录本机与配对 Host 的 XCTest 结果，并单独运行设置页 XCUITest。 |
-| Android 本机 | `python3 scripts/test_real_android_github_skill.py --serial <模拟器> --user <隔离用户>`，通过原生界面按名称搜索、单次批准安装、在第二个会话读取资源，并打开设置页查看来源。 |
-| Android 配对 Host | `python3 scripts/test_real_android_remote_long_task.py --serial <模拟器> --avd <AVD> --user <隔离用户> --github-skill`。独立核对 Host 写入成功、手机上的 Skill 记录和文件清单保持一致。 |
+| 对话 | `NOLA_LIVE_TOOL_E2E=1 cargo test -p nola-app --test comprehensive_tools_and_scenarios_e2e -- registered_tools`，从 GitHub 实际下载、加载并重复安装。 |
+| CLI | `NOLA_LIVE_TOOL_E2E=1 cargo test -p nola-app --test cli_tui_full_e2e -- tui_real_pty_interactive_slash_commands`，在真实伪终端中覆盖 `/skills` 的查看、开关、搜索、安装和移除。 |
+| 手机使用的 Core | `cargo test -p nola-app --test real_runtime_e2e -- real_phone_chat_uses_installed_skills`，覆盖已安装 Skill 的加载、附带文件读取和写保护。 |
+| Web | `apps/web/tests/real_browser_e2e.mjs`，覆盖 Skill 页面的查看、新建和编辑。页面的 GitHub 安装与终端使用同一个 Core 命令。 |
 | Windows | `npm --prefix apps/windows test` 验证桌面壳与 Web Host 集成。安装包与 WebView2 的系统级操作需要 Windows 测试机。 |

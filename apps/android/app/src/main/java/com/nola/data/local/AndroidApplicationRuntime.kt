@@ -1,13 +1,11 @@
 package com.nola.data.local
 
 import android.content.Context
-import com.nola.R
 import com.nola.core.AgentCoreNative
 import com.nola.core.CoreAgentTurnClient
 import com.nola.core.CoreAgentTurnSession
 import com.nola.core.NolaJson
 import com.nola.core.arr
-import com.nola.core.nonBlankExactStr
 import com.nola.core.obj
 import com.nola.core.str
 import com.nola.data.remote.api.RemoteSubmissionIdentity
@@ -43,6 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -65,7 +64,6 @@ import kotlinx.serialization.json.put
 data class AndroidConversationAccess(
     val blockedGroups: Set<String> = emptySet(),
     val blockedTools: Set<String> = emptySet(),
-    val blockedContextKinds: Set<String> = emptySet(),
 )
 
 private const val DEFAULT_PERMISSION_SETTING = "assistant.default_permission_profile"
@@ -103,12 +101,6 @@ class AndroidApplicationRuntime(
         type: String, requestId: String? = null, expectedRevision: Long? = null, block: JsonObjectBuilder.() -> Unit = {},
     ): JsonElement = submitMutation(cmd(type, block), requestId, expectedRevision)
 
-    inline fun <reified T> executeQueryDecoded(type: String, block: JsonObjectBuilder.() -> Unit = {}): T =
-        json.decodeFromJsonElement(query(type, block))
-    inline fun <reified T> executeMutationDecoded(
-        type: String, requestId: String? = null, expectedRevision: Long? = null, block: JsonObjectBuilder.() -> Unit = {},
-    ): T = json.decodeFromJsonElement(mutate(type, requestId, expectedRevision, block))
-
     private inline fun execDomain(domain: String, action: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
         exec(domain) { put("command", cmd(action, block)) }
     private inline fun mutateDomain(domain: String, action: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
@@ -119,7 +111,6 @@ class AndroidApplicationRuntime(
         execDomain("automation", "definition") { put("command", cmd(action, block)) }
 
     internal fun intelligenceIngest(input: ByteArray) = rwLock.write { AgentCoreNative.nativeApplicationIntelligenceIngest(handle, input) }
-    internal fun intelligenceRecall(input: ByteArray) = rwLock.read { AgentCoreNative.nativeApplicationIntelligenceRecall(handle, input) }
     internal fun intelligenceSnapshot() = rwLock.read { AgentCoreNative.nativeApplicationIntelligenceSnapshot(handle) }
     internal fun intelligenceClear() = rwLock.write { AgentCoreNative.nativeApplicationIntelligenceClear(handle) }
 
@@ -161,25 +152,12 @@ class AndroidApplicationRuntime(
 
     fun startAgentTurn(input: JsonObject): CoreAgentTurnSession = rwLock.read {
         check(handle != 0L) { "Application is closed" }
-        withPlanErrors { CoreAgentTurnClient.start(handle, input) }
+        CoreAgentTurnClient.start(handle, input)
     }
 
     internal fun startModelStream(input: ByteArray): Long = rwLock.read {
         check(handle != 0L) { "Application is closed" }
-        withPlanErrors { AgentCoreNative.nativeApplicationLlmStreamStart(handle, input) }
-    }
-
-    private inline fun <T> withPlanErrors(start: () -> T): T = try {
-        start()
-    } catch (error: IllegalStateException) {
-        val message = error.message ?: throw error
-        if (!message.startsWith("chatgpt_plan route unavailable: ")) throw error
-        val resource = when (message.substringAfterLast(": ")) {
-            "chatgpt_plan_reauthorization_required", "invalid_token_response" -> R.string.models_chatgpt_expired
-            "chatgpt_model_unavailable" -> R.string.models_chatgpt_unavailable
-            else -> R.string.models_chatgpt_failed
-        }
-        throw IllegalStateException(applicationContext.getString(resource), error)
+        AgentCoreNative.nativeApplicationLlmStreamStart(handle, input)
     }
 
     private val submissionJournal = ApplicationSubmissionJournal(File(databaseFile.path + ".pending-commands.json"))
@@ -240,7 +218,7 @@ class AndroidApplicationRuntime(
         }.jsonObject
         check(reply.reqStr("conversation_id") == conversationId)
         fun names(field: String) = reply.getValue(field).jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
-        return AndroidConversationAccess(names("blocked"), names("blocked_tools"), names("blocked_context_kinds"))
+        return AndroidConversationAccess(names("blocked"), names("blocked_tools"))
     }
 
     private inline fun queueAction(action: String, conversationId: String, block: JsonObjectBuilder.() -> Unit = {}): ConversationQueueResponse =
@@ -280,20 +258,29 @@ class AndroidApplicationRuntime(
 
     internal fun sideAnswer(id: String, question: String, locale: String): String {
         // This is a billable, transient request. Never replay it from pending commands.
-        // Retain the shared application handle for the call without holding up approvals.
-        val request = transportEnvelope(cmd("conversation_side_question") {
+        return decodeSideAnswer(awaitNetwork(cmd("conversation_side_question") {
             put("conversation_id", id); put("question", question); put("locale", locale)
-        })
+        }), id)
+    }
+
+    /** Runs a command that waits for the network without the lock: no page could read anything until it ends. It is not repeated after a crash. */
+    private fun awaitNetwork(command: JsonObject): JsonObject {
+        val request = transportEnvelope(command)
         val retained = rwLock.read {
-            check(handle != 0L)
+            check(handle != 0L) { "Nola Application runtime is closed" }
             AgentCoreNative.nativeMobileMcpRetain(handle).also { check(it != 0L) }
         }
-        return try {
-            decodeSideAnswer(terminalResult(transmitEnvelope(request, target = retained)).jsonObject, id)
-        } finally {
-            AgentCoreNative.nativeApplicationFree(retained)
-        }
+        return try { terminalResult(transmitEnvelope(request, target = retained)).jsonObject }
+        finally { AgentCoreNative.nativeApplicationFree(retained) }
     }
+
+    internal fun searchGithubSkills(query: String, limit: Int): JsonObject =
+        awaitNetwork(cmd("skill") { put("command", cmd("github_search") { put("query", query); put("limit", limit) }) })
+
+    /** Core downloads the Skill and adds it for every chat on this phone. */
+    internal fun installGithubSkill(source: String, skillPath: String?): JsonObject = try {
+        awaitNetwork(cmd("skill") { put("command", cmd("github_install") { put("source", source); skillPath?.let { put("skill_path", it) } }) })
+    } finally { committedWrites.update { it + 1L } }
 
     internal fun promoteSideQuestion(id: String, question: String, answer: String, locale: String): String {
         val result = exec("conversation_side_question_promote") {
@@ -325,7 +312,6 @@ class AndroidApplicationRuntime(
     }
     fun removeQueuedMessage(conversationId: String, itemId: String): ConversationQueueResponse =
         queueAction("remove", conversationId) { put("item_id", itemId) }
-    fun popNextQueuedMessage(conversationId: String): ConversationQueueResponse = queueAction("pop", conversationId)
 
     @Serializable
     data class CoreSlashCommandResult(
@@ -540,8 +526,9 @@ class AndroidApplicationRuntime(
             put("updated_at_ms", updatedAtMs)
         }.extractJsonArray("profiles").map { json.decodeFromJsonElement(CanonicalModelProfile.serializer(), it) }
 
-    fun listModelProfiles(): List<CanonicalModelProfile> =
-        execDomain("model", "list_profiles").extractJsonArray("profiles", "items", "records")
+    /** [includeOff] also lists the models that a person turned off. */
+    fun listModelProfiles(includeOff: Boolean = false): List<CanonicalModelProfile> =
+        execDomain("model", "list_profiles") { if (includeOff) put("include_off", true) }.extractJsonArray("profiles", "items", "records")
             .map { json.decodeFromJsonElement(CanonicalModelProfile.serializer(), it) }
     fun deleteModelProfile(id: String, deletedAtMs: Long): Boolean =
         execDomain("model", "delete_profile") { put("id", id); put("deleted_at_ms", deletedAtMs) }.extractOkBoolean()
@@ -585,11 +572,6 @@ class AndroidApplicationRuntime(
         execDomain("data_source", "list_usage") { put("limit", limit) }.extractJsonArray("items").map {
             NolaJson.Default.decodeFromJsonElement(DataSourceUsageRecord.serializer(), it)
         }
-
-    fun recallProfileMemories(query: String, limit: Int): List<StructuredMemoryRecord> =
-        execDomain("memory", "recall") {
-            put("input", buildJsonObject { put("query", query); put("limit", limit.coerceIn(1, 50)) })
-        }.extractJsonArray("memories", "items", "records").map(::decodeMemory)
 
     private fun memoryCommitCommand(record: StructuredMemoryRecord): JsonObject {
         val intent = when (record.provenanceKind) {
@@ -734,32 +716,13 @@ class AndroidApplicationRuntime(
 
     fun createUserSkill(skill: UploadedContent): SkillEditorSnapshot = decodeSkillEditor(writeNewSkill(skill))
 
-    internal fun registerGithubSkill(prepared: JsonObject): SkillEditorSnapshot {
-        require(prepared.reqStr("status") == "prepared")
-        val id = prepared.reqStr("id"); val reference = prepared.reqStr("instructions_ref")
-        require(reference.startsWith("nola://github-skills/"))
-        val skill = UploadedContent(
-            resourceId = id, name = prepared.str("name") ?: id, content = prepared.reqStr("content"),
-            description = prepared.reqStr("description"), version = prepared.reqStr("version"),
-        )
-        fun enableExisting(editor: SkillEditorSnapshot): SkillEditorSnapshot {
-            require(editor.record.str("source") == "user" && editor.record.str("instructions_ref") == reference) {
-                "The Skill ID $id is already in use by another source or revision"
-            }
-            return if (editor.record.reqStr("enabled") == "true") editor else setSkillEnabled(editor, true)
-        }
-        skillEditor(id)?.let { return enableExisting(it) }
-        return try { decodeSkillEditor(writeNewSkill(skill, reference)) }
-        catch (error: RejectedMutation) { enableExisting(skillEditor(id) ?: throw error) }
-    }
-
-    private fun writeNewSkill(skill: UploadedContent, packageReference: String? = null): JsonElement {
+    private fun writeNewSkill(skill: UploadedContent): JsonElement {
         val id = skill.resourceId ?: UUID.randomUUID().toString(); val now = System.currentTimeMillis()
         return mutateDomain("skill", "create_user") {
             put("input", buildJsonObject {
                 put("id", id); put("source", "user"); put("version", skill.version ?: "user")
                 put("display_name", skill.name); put("summary", skill.description); put("category", "user")
-                put("instructions_ref", packageReference ?: "nola://android/skills/$id"); put("instructions_text", skill.content)
+                put("instructions_ref", "nola://android/skills/$id"); put("instructions_text", skill.content)
                 put("required_tools", JsonArray(skill.requiredTools.map { buildJsonObject { put("provider", "builtin"); put("tool_name", it) } }))
                 put("default_mode", JsonNull); put("enabled", skill.enabled); put("created_at_ms", now); put("updated_at_ms", now)
             })
@@ -781,14 +744,26 @@ class AndroidApplicationRuntime(
 
     private fun decodeMcpSnapshot(value: JsonElement): McpEditorSnapshot {
         val r = value.jsonObject; val cfg = r.reqStr("configuration_json"); val rev = r.reqLong("revision")
+        fun names(key: String) = (r[key] as? JsonObject)?.keys?.sorted().orEmpty()
         return McpEditorSnapshot(
             json.decodeFromString<McpServerConfig>(cfg).copy(
                 canonicalConfiguration = json.parseToJsonElement(cfg).jsonObject, canonicalRevision = rev,
                 serverId = r.reqStr("id"), name = r.reqStr("display_name"), enabled = r.reqStr("enabled").toBooleanStrict(),
+                availability = r.str("availability"), protocolVersion = r.str("protocol_version"),
+                tools = names("tools"), resources = names("resources"), resourceTemplates = names("resource_templates"), prompts = names("prompts"),
+                error = r.str("error"), signedIn = r["signed_in"] == JsonPrimitive(true), checkedAtMs = r.str("checked_at_ms")?.toLongOrNull() ?: 0,
             ),
             rev,
         )
     }
+
+    /** Both go on in the background. The state of the server tells when they are done. */
+    fun checkMcpServer(id: String) { execDomain("mcp", "check") { put("id", id) } }
+    fun signOutMcpServer(id: String) { execDomain("mcp", "sign_out") { put("id", id) } }
+
+    /** Starts a sign-in ([first]) or asks again for its address, which follows when the server has told it. */
+    fun mcpSignInAddress(id: String, first: Boolean): String? =
+        execDomain("mcp", if (first) "sign_in" else "sign_in_address") { put("id", id) }.jsonObject.str("address")
 
     fun configureMcpServer(snapshot: McpEditorSnapshot, edited: McpServerConfig): McpEditorSnapshot {
         require(edited.serverId == snapshot.server.serverId) { "MCP editor cannot change server identity" }
@@ -977,6 +952,10 @@ class AndroidApplicationRuntime(
     })
 
     /** Core's one-line plain text for a conversation row. */
+    /** Any text as the lists of chats show it. */
+    fun previewText(text: String): String =
+        exec("conversation_preview") { put("text", text) }.jsonObject["preview"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
     fun conversationPreview(id: String): String =
         exec("conversation_preview") { put("conversation_id", id) }.jsonObject["preview"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
@@ -1012,14 +991,28 @@ class AndroidApplicationRuntime(
         } catch (_: RevisionConflict) { false }
     }
 
-    fun prepareContextCompaction(id: String, keepRecentMessages: Int? = null): JsonObject =
-        execDomain("context", "prepare_compaction") {
-            put("conversation_id", id)
-            keepRecentMessages?.let { put("budget", buildJsonObject { put("keep_recent_messages", it) }) }
-        }.jsonObject
-    fun replaceContextSummary(source: JsonObject, summary: String) {
-        check(execDomain("context", "replace_summary") { put("source", source); put("summary", summary); put("committed_at_ms", System.currentTimeMillis()) }.extractOkBoolean())
-    }
+    /** How Nola answers, with the styles that Core offers in the language of the app. */
+    fun answering(): com.nola.domain.model.Answering = query("assistant_defaults") { putLocale() }.jsonObject.answering()
+
+    fun saveAnswering(style: String? = null, instructions: String? = null): com.nola.domain.model.Answering = mutate("assistant_defaults_set") {
+        putLocale(); style?.let { put("response_style", it) }; instructions?.let { put("custom_instructions", it) }
+    }.jsonObject.answering()
+
+    /** What a paired computer hears about the person of this phone. */
+    fun answeringForPairedComputer(id: String?): JsonObject = query("answering_for_paired_computer") { id?.let { put("conversation_id", it) } }.jsonObject
+
+    /** What a chat remembers, its notes and its messages. */
+    fun searchChat(id: String, query: String): List<com.nola.domain.model.ChatSearchHit> = query("search_conversation_text") {
+        putLocale(); put("conversation_id", id); put("query", query)
+    }.jsonArray.map { it.jsonObject }.map { com.nola.domain.model.ChatSearchHit(it.reqStr("message_id"), it.str("name").orEmpty(), it.str("snippet").orEmpty()) }
+
+    private fun JsonObjectBuilder.putLocale() { put("locale", java.util.Locale.getDefault().toLanguageTag()) }
+
+    private fun JsonObject.answering() = com.nola.domain.model.Answering(
+        style = str("response_style").orEmpty(),
+        styles = arr("response_styles").orEmpty().map { it.jsonObject }.map { com.nola.domain.model.Answering.Style(it.str("id").orEmpty(), it.str("name").orEmpty()) },
+        instructions = str("custom_instructions").orEmpty(),
+    )
 
     fun selectConversationExecution(id: String, expectedRevision: Long, selection: JsonObject): ConfigurationCommitResult =
         decodeConfigurationCommit(exec("select_conversation_execution") {
@@ -1037,10 +1030,10 @@ class AndroidApplicationRuntime(
         put("profile", profile); put("updated_at_ms", System.currentTimeMillis())
     })
 
-    fun patchConversationConfiguration(id: String, expectedRevision: Long, patchJson: String): ConfigurationCommitResult =
+    fun patchConversationConfiguration(id: String, expectedRevision: Long?, patchJson: String): ConfigurationCommitResult =
         decodeConfigurationCommit(exec("patch_conversation_configuration") {
             put("input", buildJsonObject {
-                put("conversation_id", id); put("expected_revision", expectedRevision); put("patch_json", patchJson); put("updated_at_ms", System.currentTimeMillis())
+                put("conversation_id", id); expectedRevision?.let { put("expected_revision", it) }; put("patch_json", patchJson); put("updated_at_ms", System.currentTimeMillis())
             })
         })
 
@@ -1108,6 +1101,7 @@ sealed interface ConfigurationCommitResult {
 data class CanonicalConversationSummary(val id: String, val title: String, val createdAtMs: Long, val updatedAtMs: Long)
 data class CanonicalProductSetting(val key: String, val valueJson: String, val revision: Long, val updatedAtMs: Long)
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class CanonicalModelProfile(
     val id: String, @SerialName("display_name") val displayName: String, val provider: String,
@@ -1116,6 +1110,8 @@ data class CanonicalModelProfile(
     val selected: Boolean, val enabled: Boolean, val revision: Long,
     @SerialName("created_at_ms") val createdAtMs: Long, @SerialName("updated_at_ms") val updatedAtMs: Long,
     @SerialName("deleted_at_ms") val deletedAtMs: Long? = null,
+    /** Core's answer: it only makes pictures or videos, so nobody can chat with it. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("only_media") val onlyMedia: Boolean = false,
 )
 
 private fun JsonObject.toCanonicalProductSetting() =

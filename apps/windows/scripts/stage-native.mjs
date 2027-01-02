@@ -58,6 +58,9 @@ const rootLicense = path.join(repoRoot, "LICENSE");
 if (existsSync(rootLicense)) {
     copyFileSync(rootLicense, path.join(licenseDirectory, "LICENSE.txt"));
 }
+for (const entry of readdirSync(path.join(repoRoot, "LICENSES"))) {
+    copyFileSync(path.join(repoRoot, "LICENSES", entry), path.join(licenseDirectory, entry));
+}
 
 const llamaLicenseDest = path.join(licenseDirectory, "llama.cpp.txt");
 const runtimeManifestPath = path.join(resourcesRoot, "native-runtime.json");

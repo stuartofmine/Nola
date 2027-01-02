@@ -1,5 +1,9 @@
 package com.nola.ui.components
 
+import com.nola.ui.adaptive.LocalFoldableWindowState
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.foundation.layout.absoluteOffset
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Bitmap
@@ -21,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -41,6 +46,7 @@ import com.nola.core.AgentCoreNative
 import com.nola.core.AgentPermissionInstruction
 import com.nola.core.normalizedPermissionInstruction
 import com.nola.core.approvalWords
+import com.nola.ui.screen.chat.AndroidExecutionStage
 import com.nola.ui.screen.chat.MessageCopyAction
 import com.nola.ui.screen.chat.reviewedCommand
 import com.nola.ui.theme.NolaIcons
@@ -108,24 +114,22 @@ private val HOST_TOOL_FILE_PATH_PATTERNS = listOf(
 internal fun hostToolDisplayNameStringRes(toolName: String): Int? {
     val normalized = toolName.trim().lowercase().replace(HOST_TOOL_NAME_SEPARATOR_REGEX, "_")
     val cached = hostToolDisplayNameResCache.getOrPut(normalized) {
-        when {
-            normalized.startsWith("chrome_") || normalized.startsWith("browser_") -> R.string.chat_host_tool_name_browser
-            normalized.startsWith("computer_") -> R.string.chat_host_tool_name_computer
-            normalized.startsWith("skill_") -> R.string.chat_host_tool_name_skill
-            normalized.startsWith("mcp_") -> R.string.chat_host_tool_name_mcp
-            normalized.startsWith("background_") -> R.string.chat_host_tool_name_background
-            else -> when (runCatching {
-                AgentCoreNative.nativeToolMetadata(normalized.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
-                    ?.let { (Json.parseToJsonElement(it) as? JsonObject)?.get("display_category") as? JsonPrimitive }?.content
-            }.getOrNull()) {
-                "read_output" -> R.string.chat_host_tool_name_read_output
-                "search_tools" -> R.string.chat_host_tool_name_search_tools
-                "web_search" -> R.string.chat_host_tool_name_web_search
-                "web_read" -> R.string.chat_host_tool_name_web_read
-                "memory" -> R.string.chat_host_tool_name_memory
-                "subtask" -> R.string.chat_host_tool_name_subtask
-                else -> HOST_TOOL_DISPLAY_NAME_NONE
-            }
+        when (runCatching {
+            AgentCoreNative.nativeToolMetadata(normalized.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+                ?.let { (Json.parseToJsonElement(it) as? JsonObject)?.get("display_category") as? JsonPrimitive }?.content
+        }.getOrNull()) {
+            "browser" -> R.string.chat_host_tool_name_browser
+            "computer" -> R.string.chat_host_tool_name_computer
+            "skill" -> R.string.chat_host_tool_name_skill
+            "mcp" -> R.string.chat_host_tool_name_mcp
+            "background" -> R.string.chat_host_tool_name_background
+            "read_output" -> R.string.chat_host_tool_name_read_output
+            "search_tools" -> R.string.chat_host_tool_name_search_tools
+            "web_search" -> R.string.chat_host_tool_name_web_search
+            "web_read" -> R.string.chat_host_tool_name_web_read
+            "memory" -> R.string.chat_host_tool_name_memory
+            "subtask" -> R.string.chat_host_tool_name_subtask
+            else -> HOST_TOOL_DISPLAY_NAME_NONE
         }
     }
     return cached.takeIf { it != HOST_TOOL_DISPLAY_NAME_NONE }
@@ -141,7 +145,6 @@ internal fun hostToolDisplayName(toolName: String, title: String? = null): Strin
         else stringResource(R.string.chat_host_tool_name_unknown_format, normalized)
 }
 
-internal fun hostToolIsBrowserTool(toolName: String): Boolean = toolName.trim().startsWith("chrome_native_")
 internal fun hostToolIsComputerTool(toolName: String): Boolean = toolName.trim().startsWith("computer_")
 internal fun hostToolShouldShowComputerScreenshotHint(toolName: String, containsSensitiveData: Boolean, screenshotUri: String?): Boolean =
     !containsSensitiveData && screenshotUri != null && hostToolIsComputerTool(toolName)
@@ -436,15 +439,20 @@ internal fun ToolPayloadPanel(output: String, input: String, failed: Boolean, on
     }
 }
 
-internal fun hostToolIcon(toolName: String): ImageVector {
-    val n = toolName.trim().lowercase().replace(HOST_TOOL_NAME_SEPARATOR_REGEX, "_")
-    return when {
-        n == "pty_screenshot" -> NolaIcons.Camera
-        n.startsWith("pty_") -> NolaIcons.Execution
-        hostToolIsBrowserTool(toolName) || n.contains("search") || n.contains("web") -> NolaIcons.Globe
-        n.contains("file") || n.contains("read") || n.contains("write") -> NolaIcons.File
-        else -> NolaIcons.Host
-    }
+/** The icon of what the tool does, as Core classes it. The Mac shows the same ones. */
+internal fun hostToolIcon(toolName: String, stage: String? = null): ImageVector = when (AndroidExecutionStage.of(toolName, stage)) {
+    AndroidExecutionStage.READING -> NolaIcons.File
+    AndroidExecutionStage.SEARCHING -> NolaIcons.Search
+    AndroidExecutionStage.EDITING -> NolaIcons.Edit
+    AndroidExecutionStage.GIT -> NolaIcons.Review
+    AndroidExecutionStage.COMMAND -> NolaIcons.Execution
+    AndroidExecutionStage.WEB -> NolaIcons.Globe
+    AndroidExecutionStage.SKILL -> NolaIcons.Puzzle
+    AndroidExecutionStage.DESKTOP -> NolaIcons.Host
+    AndroidExecutionStage.MEMORY, AndroidExecutionStage.SAVING_MEMORY -> NolaIcons.Brain
+    AndroidExecutionStage.DELEGATING -> NolaIcons.Nodes
+    AndroidExecutionStage.ANALYZING -> NolaIcons.Sparkle
+    AndroidExecutionStage.COMPACTING, AndroidExecutionStage.WORKING -> NolaIcons.Wrench
 }
 
 private val hostToolGlyphSize = 16.dp
@@ -799,6 +807,36 @@ fun NolaSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier
     )
 }
 
+/** The slider of the Mac: a thin line in the accent color and a round white knob. `steps` counts the parts of the range. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NolaSlider(
+    value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0,
+) {
+    val isDark = NolaColors.isDark
+    val line = (if (isDark) Color(0xFF7C9BFF) else Color(0xFF4F6BED)).copy(alpha = if (enabled) 1f else 0.4f)
+    val rest = if (isDark) Color(0xFF3A3A42) else Color(0xFFE4E4E9)
+    Slider(
+        value, onValueChange, modifier, enabled, valueRange = valueRange, steps = (steps - 1).coerceAtLeast(0),
+        thumb = {
+            Spacer(Modifier.size(22.dp).shadow(if (enabled) 2.dp else 0.dp, CircleShape).background(Color.White, CircleShape)
+                .border(0.5.dp, Color.Black.copy(alpha = 0.14f), CircleShape))
+        },
+        track = {
+            val share = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+            Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                // Material keeps half a knob free at both ends. The line goes up to the edge.
+                val edge = 9.dp.toPx(); val rtl = layoutDirection == LayoutDirection.Rtl
+                val y = size.height / 2; val split = size.width * (if (rtl) 1 - share else share)
+                val (start, end) = if (rtl) size.width + edge to -edge else -edge to size.width + edge
+                drawLine(rest, Offset(start, y), Offset(end, y), size.height, StrokeCap.Round)
+                if (share > 0f) drawLine(line, Offset(start, y), Offset(split, y), size.height, StrokeCap.Round)
+            }
+        },
+    )
+}
+
 @Composable
 private fun NolaBarContainer(
     expanded: Boolean,
@@ -880,11 +918,11 @@ fun NolaModalBottomSheet(
     grouped: Boolean = false, // `NolaGroup` panels sit on the canvas, as on a settings page.
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val foldable = com.nola.ui.adaptive.LocalFoldableWindowState.current
-    val sheetMaxWidth = if (foldable.isDualPane) minOf(640.dp, foldable.widthDp - 32.dp) else BottomSheetDefaults.SheetMaxWidth
+    // A bent screen shows the sheet on one side of the fold.
+    val side = LocalFoldableWindowState.current.dialogSide(LocalLayoutDirection.current == LayoutDirection.Rtl)
     ModalBottomSheet(
-        modifier = modifier.dismissImeOnBlankTap(), onDismissRequest = onDismissRequest,
-        sheetMaxWidth = sheetMaxWidth,
+        modifier = Modifier.absoluteOffset(x = side?.second ?: 0.dp).then(modifier).dismissImeOnBlankTap(), onDismissRequest = onDismissRequest,
+        sheetMaxWidth = minOf(BottomSheetDefaults.SheetMaxWidth, side?.first ?: BottomSheetDefaults.SheetMaxWidth),
         containerColor = if (grouped) MaterialTheme.colorScheme.background else NolaDialogTokens.containerColor, tonalElevation = 0.dp,
         shape = NolaDialogTokens.sheetShape, contentWindowInsets = { WindowInsets(0) },
         sheetState = sheetState, content = content,
@@ -939,10 +977,12 @@ fun NolaChoiceFilterChip(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     leadingIcon: (@Composable () -> Unit)? = null,
+    colors: SelectableChipColors = nolaChoiceChipColors(),
+    border: BorderStroke = nolaChoiceChipBorder(enabled, selected),
 ) {
     FilterChip(
         selected = selected, onClick = onClick, enabled = enabled, shape = CircleShape,
-        colors = nolaChoiceChipColors(), border = nolaChoiceChipBorder(enabled, selected),
+        colors = colors, border = border,
         leadingIcon = leadingIcon, label = label, modifier = modifier,
     )
 }

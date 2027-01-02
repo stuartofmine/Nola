@@ -287,7 +287,6 @@ nonisolated struct AppleStreamingMarkdownBuffer: Equatable, Sendable {
     var isSettled: Bool { source == visible }
     mutating func receive(_ nextContent: String, isStreaming: Bool, now: Date = Date()) { reconcileContent(nextContent) }
     mutating func finish(with finalContent: String) { reconcileContent(finalContent) }
-    mutating func prepareForCompletion(_ finalContent: String, now: Date = Date()) { finish(with: finalContent) }
     private mutating func reconcileContent(_ nextContent: String) {
         switch AuthoritativeTextReconciliation.reconcile(authoritative: nextContent, accepted: source) {
         case .unchanged: lastParsedCharacterCount = 0

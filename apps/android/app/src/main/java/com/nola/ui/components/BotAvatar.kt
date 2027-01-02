@@ -229,7 +229,7 @@ internal fun AndroidAvatarCropperDialog(sourceBitmap: Bitmap, onConfirm: (String
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(20.dp).clip(RoundedCornerShape(NolaRadius.message))
+            modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(20.dp).clip(RoundedCornerShape(NolaRadius.message))
                 .background(MaterialTheme.colorScheme.surface).verticalScroll(rememberScrollState()).padding(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -256,7 +256,7 @@ internal fun AndroidAvatarCropperDialog(sourceBitmap: Bitmap, onConfirm: (String
                 AvatarPreview(sourceBitmap, region, botCopy("preview"), Modifier.size(48.dp).clip(CircleShape))
                 Column(Modifier.weight(1f)) {
                     Text(botCopy("cropHint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Slider(
+                    NolaSlider(
                         value = crop.zoom,
                         onValueChange = { crop = crop.move(sourceBitmap, it / crop.zoom) },
                         modifier = Modifier.semantics { contentDescription = botCopy("zoom") },

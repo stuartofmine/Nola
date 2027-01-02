@@ -19,11 +19,12 @@ export function navigateTabs(event: KeyboardEvent) {
     revealTab(list, tabs[next]);
 }
 
-/** Scroll a row of tabs sideways until the whole tab can be seen. The page around it stays where it is. */
+/** Scroll a row of tabs sideways until the whole tab can be seen, with the edge of the next one. The page around it stays where it is. */
 export function revealTab(row: Element, tab: Element) {
     const bounds = row.getBoundingClientRect(), item = tab.getBoundingClientRect();
-    if (item.left < bounds.left) row.scrollLeft += item.left - bounds.left;
-    else if (item.right > bounds.right) row.scrollLeft += item.right - bounds.right;
+    const room = Math.max(0, Math.min(36, (bounds.width - item.width) / 2));
+    if (item.left < bounds.left + room) row.scrollLeft += item.left - bounds.left - room;
+    else if (item.right > bounds.right - room) row.scrollLeft += item.right - bounds.right + room;
 }
 
 /** A row of tabs: its keys, and the highlight that moves to the active one.
@@ -55,7 +56,11 @@ export function slideTabs(node: HTMLElement, selection: string | boolean) {
     node.addEventListener('keydown', navigateTabs);
     const observer = new ResizeObserver(() => measure(false));
     observer.observe(node);
-    for (const item of node.children) observer.observe(item);
+    const watchItems = () => { for (const item of node.children) observer.observe(item); };
+    // A reply that is still being written adds tabs to the row one by one.
+    const added = new MutationObserver(() => { watchItems(); measure(false); });
+    added.observe(node, { childList: true });
+    watchItems();
     measure(false);
     return {
         update(next: string | boolean) {
@@ -67,6 +72,7 @@ export function slideTabs(node: HTMLElement, selection: string | boolean) {
             disposed = true;
             node.removeEventListener('keydown', navigateTabs);
             observer.disconnect();
+            added.disconnect();
         },
     };
 }

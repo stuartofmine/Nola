@@ -68,10 +68,6 @@ pub(crate) trait JsonValueExt {
         self.ptr_val(ptrs).and_then(Value::as_bool)
     }
 
-    fn ptr_f64(&self, ptrs: &[&str]) -> Option<f64> {
-        self.ptr_val(ptrs).and_then(Value::as_f64)
-    }
-
     fn req_str(
         &self,
         keys: &[&str],

@@ -110,18 +110,4 @@ public final class RulesEngine {
         RustInterop.rulesMarkSent(dedupeKey)
     }
 
-    public func clearHistory() {
-        RustInterop.rulesClearHistory()
-    }
-
-    private func buildDedupeKey(_ e: ProcessedEvent) -> String {
-        // Prefer Rust-generated key when available, otherwise fall back to local generator
-        if let s = RustInterop.generateDedupeKey(source: e.source.rawValue, title: e.title, dateISO: e.start ?? e.due, sourceId: e.sourceId) {
-            return s
-        }
-        return DedupeKeyGenerator.generate(source: e.source.rawValue, title: e.title, date: e.date, sourceId: e.sourceId)
-    }
-
-    private func buildNotificationText(_ e: ProcessedEvent) -> String { return e.title }
-    private func suggestAction(_ e: ProcessedEvent) -> ActionType { return .openCalendar }
 }

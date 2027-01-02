@@ -10,29 +10,7 @@ import UIKit
 
 struct ContextFileImportOwner { let conversationID: UUID? }
 
-private struct LocalSkillDetailContainer<Content: View>: View {
-    @Environment(\.dismiss) private var dismiss
-    let exists: Bool
-    @ViewBuilder let content: () -> Content
-    var body: some View { content().onChange(of: exists) { _, stillExists in if !stillExists { dismiss() } } }
-}
-
 enum IOSContextFileImportPolicy {
-    static func importFiles(_ urls: [URL], existing: [UserUploadedContextItem]) -> (items: [UserUploadedContextItem], problems: [String]) {
-        var items = existing, problems: [String] = [], overLimit: [String] = []
-        for url in urls {
-            guard items.count < 30 else { overLimit.append(url.lastPathComponent); continue }
-            do {
-                let text = try readText(from: url, maximumCharacters: 40_000)
-                items.append(UserUploadedContextItem(name: url.lastPathComponent, content: text, description: firstNonEmptyLine(in: text)))
-            } catch { problems.append("\(url.lastPathComponent): \(error.localizedDescription)") }
-        }
-        if !overLimit.isEmpty {
-            problems.append(String(format: String(localized: "chat.context.import.limit"), overLimit.joined(separator: ", ")))
-        }
-        return (items, problems)
-    }
-
     static func firstNonEmptyLine(in text: String) -> String {
         text.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -64,10 +42,6 @@ enum IOSContextFileImportPolicy {
     }
 }
 
-struct ConversationKnowledgeSaveSnapshot: Equatable, Sendable {
-    let conversationID: UUID?; let knowledgePoints: String; let wiki: String
-}
-
 nonisolated struct IOSPromptCacheRatePresentation: Equatable, Sendable {
     enum Tier: Equatable, Sendable { case high, medium, low, empty }
     let hitRatePercent: Double?; let cachedInputTokens, totalInputTokens: Int?; let tier: Tier
@@ -90,29 +64,7 @@ nonisolated struct IOSPromptCacheRatePresentation: Equatable, Sendable {
     var formattedRate: String { hitRatePercent.map { String(format: "%.0f%%", $0.rounded()) } ?? "—" }
 }
 
-struct ChatConversationScopeSummary: View {
-    let symbol, title, detail, scopeLabel: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).font(.body.weight(.medium)).foregroundStyle(DesignTokens.primaryColor)
-                Text(title).font(.headline).foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Text(scopeLabel).font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(DesignTokens.rowFillColor, in: Capsule())
-            }
-            Text(detail).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 4).accessibilityElement(children: .combine)
-    }
-}
-
 struct ChatContextSheet: View {
-    enum DisplayMode { case context, skills }
     enum ContextPane: String, CaseIterable, Hashable {
         case overview, knowledge, tools
 
@@ -124,23 +76,15 @@ struct ChatContextSheet: View {
             }
         }
     }
-    private enum SkillVisualCategory: String, CaseIterable, Identifiable {
-        case documents, data, design, communication, automation, research, workspace, custom
-        var id: String { rawValue }
-    }
-    private enum ContextFileImporterTarget { case skill, document }
-
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
 
     let botTurnActive: Bool
     let botContextLoad: (@MainActor @Sendable () async throws -> AppleBotContextResponse)?
-    let displayMode: DisplayMode
     let conversationID: UUID?
     let conversationTitle: String
     let contextUsage: ConversationContextUsage?
-    @Binding var sessionMemory: String
     @Binding var knowledgePoints: String
     @Binding var conversationWiki: String
     @Binding var longTermMemory: String
@@ -155,12 +99,10 @@ struct ChatContextSheet: View {
     let accessSheet: () -> AnyView
     let onSaveMemoryProfile: () async throws -> Void
     var onSaveUploadedDocuments: (([UserUploadedContextItem]) throws -> [UserUploadedContextItem])? = nil
-    let onSaveConversationKnowledge: (ConversationKnowledgeSaveSnapshot) async throws -> Void
+    let onReadNotes: () throws -> ConversationNotes?
+    let onSaveNotes: (_ notes: ConversationNotes, _ base: ConversationNotes, _ owner: UUID?) async throws -> SavedConversationNotes
     let onCompact: () async throws -> String
-    let onReload: () async throws -> String?
     let onDiscard: () -> Void
-    let onUseSkill: (String) -> Void
-    let onSearchMemory: (String) async throws -> [ContextMemorySearchHit]
     var initialContextPane: ContextPane = .overview
     var embeddedInNavigationStack: Bool = false
 
@@ -169,23 +111,16 @@ struct ChatContextSheet: View {
     @State private var noticeMessage: String? = nil
     @State private var isSavingMemoryProfile = false
     @State private var isCompacting = false
-    @State private var memorySearchTask: Task<Void, Never>?
-    @State private var memorySearchFailure: String?
-    private var isSearchingMemory: Bool { memorySearchTask != nil }
-    @State private var isReloading = false
     @State private var showContextFileImporter = false
-    @State private var contextFileImporterTarget: ContextFileImporterTarget = .skill
     @State private var contextImportOwner: ContextFileImportOwner?
     @State private var documentImportTask: Task<Void, Never>?
-    @State private var memorySearchQuery = ""
-    @State private var memorySearchResults: [ContextMemorySearchHit]?
     @State private var selectedContextPane: ContextPane
-    @State private var selectedSkillID: UUID?
-    @State private var pendingSkillDeletionID: UUID?
     @State private var initialDocuments: [UserUploadedContextItem]?
     @State private var initialMemoryText: [String]?
-    @State private var initialKnowledgeText: [String]?
-    @State private var initialSkills: [UserUploadedContextItem]?
+    /// The text the edits began from. Core compares it when they are saved.
+    @State private var initialNotes: ConversationNotes
+    /// Saving was refused because the text also changed elsewhere. Saving again replaces it.
+    @State private var notesConflict = false
     @State private var confirmsDiscard = false
     @State private var showContextDiagnostics = false
     @State private var delegatedTasks: [AppleInspectorTaskList.Item] = []
@@ -193,10 +128,10 @@ struct ChatContextSheet: View {
     @State private var selectedFocusTaskID: String? = nil
 
     init(
-        displayMode: DisplayMode, conversationID: UUID?, conversationTitle: String,
+        conversationID: UUID?, conversationTitle: String,
         botTurnActive: Bool = false,
         botContextLoad: (@MainActor @Sendable () async throws -> AppleBotContextResponse)? = nil,
-        contextUsage: ConversationContextUsage?, sessionMemory: Binding<String>,
+        contextUsage: ConversationContextUsage?,
         knowledgePoints: Binding<String>, conversationWiki: Binding<String>,
         longTermMemory: Binding<String>, userPreferences: Binding<String>,
         mcpServers: Binding<[UserMCPServer]>, uploadedSkills: Binding<[UserUploadedContextItem]>,
@@ -205,110 +140,128 @@ struct ChatContextSheet: View {
         documentsReadable: Bool = true, accessSheet: @escaping () -> AnyView,
         onSaveMemoryProfile: @escaping () async throws -> Void,
         onSaveUploadedDocuments: (([UserUploadedContextItem]) throws -> [UserUploadedContextItem])? = nil,
-        onSaveConversationKnowledge: @escaping (ConversationKnowledgeSaveSnapshot) async throws -> Void,
-        onCompact: @escaping () async throws -> String, onReload: @escaping () async throws -> String?,
-        onDiscard: @escaping () -> Void, onUseSkill: @escaping (String) -> Void,
-        onSearchMemory: @escaping (String) async throws -> [ContextMemorySearchHit],
+        onReadNotes: @escaping () throws -> ConversationNotes?,
+        onSaveNotes: @escaping (ConversationNotes, ConversationNotes, UUID?) async throws -> SavedConversationNotes,
+        onCompact: @escaping () async throws -> String, onDiscard: @escaping () -> Void,
         initialContextPane: ContextPane = .overview, embeddedInNavigationStack: Bool = false
     ) {
-        self.displayMode = displayMode; self.conversationID = conversationID; self.conversationTitle = conversationTitle
+        self.conversationID = conversationID; self.conversationTitle = conversationTitle
         self.botTurnActive = botTurnActive
         self.botContextLoad = botContextLoad
-        self.contextUsage = contextUsage; _sessionMemory = sessionMemory; _knowledgePoints = knowledgePoints
+        self.contextUsage = contextUsage; _knowledgePoints = knowledgePoints
         _conversationWiki = conversationWiki; _longTermMemory = longTermMemory; _userPreferences = userPreferences
         _mcpServers = mcpServers; _uploadedSkills = uploadedSkills; self.hostUploadedSkills = hostUploadedSkills
         self.hostUploadedDocuments = hostUploadedDocuments; self.hostMCPServers = hostMCPServers
         _uploadedDocuments = uploadedDocuments; self.documentsReadable = documentsReadable; self.accessSheet = accessSheet
         self.onSaveMemoryProfile = onSaveMemoryProfile; self.onSaveUploadedDocuments = onSaveUploadedDocuments
-        self.onSaveConversationKnowledge = onSaveConversationKnowledge; self.onCompact = onCompact
-        self.onReload = onReload; self.onDiscard = onDiscard; self.onUseSkill = onUseSkill
-        self.onSearchMemory = onSearchMemory; self.initialContextPane = initialContextPane
+        self.onReadNotes = onReadNotes; self.onSaveNotes = onSaveNotes; self.onCompact = onCompact
+        self.onDiscard = onDiscard; self.initialContextPane = initialContextPane
         self.embeddedInNavigationStack = embeddedInNavigationStack
         _selectedContextPane = State(initialValue: initialContextPane)
         _initialDocuments = State(initialValue: uploadedDocuments.wrappedValue)
-        _initialMemoryText = State(initialValue: [sessionMemory.wrappedValue, longTermMemory.wrappedValue, userPreferences.wrappedValue])
-        _initialKnowledgeText = State(initialValue: [knowledgePoints.wrappedValue, conversationWiki.wrappedValue])
-        _initialSkills = State(initialValue: uploadedSkills.wrappedValue)
+        _initialMemoryText = State(initialValue: [longTermMemory.wrappedValue, userPreferences.wrappedValue])
+        _initialNotes = State(initialValue: ConversationNotes(points: knowledgePoints.wrappedValue, wiki: conversationWiki.wrappedValue))
     }
 
     private var hasUnsavedChanges: Bool {
-        (initialMemoryText.map { $0 != [sessionMemory, longTermMemory, userPreferences] } ?? false)
-            || (initialKnowledgeText.map { $0 != [knowledgePoints, conversationWiki] } ?? false)
+        (initialMemoryText.map { $0 != [longTermMemory, userPreferences] } ?? false)
+            || initialNotes != notes
             || (initialDocuments.map { $0 != uploadedDocuments } ?? false)
-            || (initialSkills.map { $0 != uploadedSkills } ?? false)
+    }
+
+    private var notes: ConversationNotes { ConversationNotes(points: knowledgePoints, wiki: conversationWiki) }
+
+    /// Shows a change from elsewhere. A text that was edited here keeps the edit and its base.
+    private func followNotes() {
+        guard !isSavingMemoryProfile, let now = try? onReadNotes() else { return }
+        if knowledgePoints == initialNotes.points { knowledgePoints = now.points; initialNotes.points = now.points }
+        if conversationWiki == initialNotes.wiki { conversationWiki = now.wiki; initialNotes.wiki = now.wiki }
+    }
+
+    private func saveNotes() async throws {
+        let sent = notes, base = initialNotes
+        guard sent != base else { return }
+        let saved = try await onSaveNotes(sent, base, conversationID)
+        // What was not edited here follows Core. A refused edit stays as it was typed.
+        if knowledgePoints == sent.points, !saved.refused || sent.points == base.points { knowledgePoints = saved.notes.points }
+        if conversationWiki == sent.wiki, !saved.refused || sent.wiki == base.wiki { conversationWiki = saved.notes.wiki }
+        initialNotes = saved.notes
+        notesConflict = saved.refused
+        if saved.refused { throw IOSApplicationRuntimeError.rejected(String(localized: "chat.context.notes_changed_elsewhere")) }
+    }
+
+    @ViewBuilder private var notesChoice: some View {
+        if notesConflict {
+            HStack(spacing: 20) {
+                Button("chat.context.notes_use_mine") { saveChanges(dismissAfterSaving: false) }
+                    .accessibilityIdentifier("chat.context.notes.mine")
+                Button("chat.context.notes_see_other") {
+                    knowledgePoints = initialNotes.points; conversationWiki = initialNotes.wiki
+                    notesConflict = false; errorMessage = nil
+                }
+                .accessibilityIdentifier("chat.context.notes.other")
+            }
+            .buttonStyle(.borderless).font(.footnote.weight(.medium))
+        }
     }
 
     private func captureCleanBaselines() {
         initialDocuments = uploadedDocuments
-        initialMemoryText = [sessionMemory, longTermMemory, userPreferences]
-        initialKnowledgeText = [knowledgePoints, conversationWiki]
-        initialSkills = uploadedSkills
+        initialMemoryText = [longTermMemory, userPreferences]
+        initialNotes = notes; notesConflict = false
     }
 
     var body: some View {
         Form {
             Group {
-                if displayMode == .skills {
-                    Section {
-                        ChatConversationScopeSummary(
-                            symbol: "shippingbox", title: conversationTitle,
-                            detail: String(localized: "chat.context.skills.sheet_subtitle"),
-                            scopeLabel: String(localized: "chat.scope.across_conversations"))
-                    }
-                }
-                if displayMode == .context {
-                    Section {
-                        Label(conversationTitle, systemImage: "bubble.left")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                            .lineLimit(2)
-                            .accessibilityLabel(Text("chat.scope.current_conversation"))
-                            .accessibilityValue(Text(conversationTitle))
-                            .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 10, trailing: 4))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                        NolaSlidingTabs(
-                            items: ContextPane.allCases, selected: selectedContextPane,
-                            title: { $0.title }, identifier: { "chat-context-pane-\($0.rawValue)" },
-                            select: { selectedContextPane = $0 }
-                        )
-                        .accessibilityElement(children: .contain)
-                        .accessibilityLabel(Text("chat.context.pane.picker"))
-                        .accessibilityIdentifier("chat-context-pane-picker")
-                        .listRowInsets(EdgeInsets())
+                Section {
+                    Label(conversationTitle, systemImage: "bubble.left")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .accessibilityLabel(Text("chat.scope.current_conversation"))
+                        .accessibilityValue(Text(conversationTitle))
+                        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 10, trailing: 4))
+                        .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
-                    }
+                    NolaSlidingTabs(
+                        items: ContextPane.allCases, selected: selectedContextPane,
+                        title: { $0.title }, identifier: { "chat-context-pane-\($0.rawValue)" },
+                        select: { selectedContextPane = $0 }
+                    )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(Text("chat.context.pane.picker"))
+                    .accessibilityIdentifier("chat-context-pane-picker")
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 }
-                if displayMode == .context && selectedContextPane == .overview { overviewPaneSections }
-                if displayMode == .context && selectedContextPane == .knowledge { knowledgePaneSections }
-                if displayMode == .context && selectedContextPane == .tools { toolsPaneSections }
-                if displayMode == .skills { skillsModeSections }
-                if !(displayMode == .context && selectedContextPane == .overview) {
-                    if let errorMessage, !errorMessage.isEmpty { Section { Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor) } }
-                    if let noticeMessage, !noticeMessage.isEmpty { Section { Text(noticeMessage).font(.footnote).foregroundColor(.secondary) } }
+                if let errorMessage, !errorMessage.isEmpty {
+                    Section {
+                        Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor).accessibilityIdentifier("chat.context.error")
+                        notesChoice
+                    }
+                } else if let noticeMessage, !noticeMessage.isEmpty {
+                    Section { Text(noticeMessage).font(.footnote).foregroundColor(.secondary).accessibilityIdentifier("chat.context.notice") }
+                }
+                switch selectedContextPane {
+                case .overview: overviewPaneSections
+                case .knowledge: knowledgePaneSections
+                case .tools: toolsPaneSections
                 }
             }
             .listRowBackground(DesignTokens.surfaceColor)
             .listRowSeparatorTint(DesignTokens.borderColor)
         }
         .nolaGroupedSurface()
-        .task(id: displayMode == .context && selectedContextPane == .overview ? conversationID : nil) {
-            guard displayMode == .context, selectedContextPane == .overview, conversationID != nil else { return }
+        .task(id: selectedContextPane == .overview ? conversationID : nil) {
+            guard selectedContextPane == .overview, conversationID != nil else { return }
             await observeDelegationTree()
         }
-        .navigationTitle(displayMode == .context
-            ? NSLocalizedString("chat.context.title", value: "Context", comment: "Chat context title")
-            : String(localized: "chat.context.skills.header"))
+        .navigationTitle(NSLocalizedString("chat.context.title", value: "Context", comment: "Chat context title"))
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $showContextFileImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             guard contextImportOwner?.conversationID == conversationID, contextImportOwner != nil else { return }
             contextImportOwner = nil
-            switch contextFileImporterTarget {
-            case .skill:
-                let count = uploadedSkills.count
-                importUploadedFiles(result, into: $uploadedSkills)
-                if uploadedSkills.count > count { selectedSkillID = uploadedSkills.last?.id }
-            case .document: importContextDocuments(result)
-            }
+            importContextDocuments(result)
         }
         .navigationBarBackButtonHidden(embeddedInNavigationStack && (hasUnsavedChanges || isSavingMemoryProfile))
         .toolbar {
@@ -323,7 +276,7 @@ struct ChatContextSheet: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(L10n.commonSave) { saveChanges(dismissAfterSaving: true) }
-                    .disabled(isSavingMemoryProfile || isCompacting || (displayMode == .context && !hasUnsavedChanges))
+                    .disabled(isSavingMemoryProfile || isCompacting || !hasUnsavedChanges)
                     .accessibilityIdentifier("chat.context.save")
             }
         }
@@ -331,20 +284,17 @@ struct ChatContextSheet: View {
             Button("common.discard", role: .destructive) { onDiscard(); dismiss() }.accessibilityIdentifier("chat.context.discard")
             Button("model.setup.keep_editing", role: .cancel) {}.accessibilityIdentifier("chat.context.keep_editing")
         }
-        .disabled(isSavingMemoryProfile || isCompacting || isReloading || documentImportTask != nil)
+        .disabled(isSavingMemoryProfile || isCompacting || documentImportTask != nil)
         .overlay { if documentImportTask != nil { ProgressView() } }
         .interactiveDismissDisabled(isSavingMemoryProfile || isCompacting || hasUnsavedChanges || documentImportTask != nil)
         .onDisappear {
             documentImportTask?.cancel(); documentImportTask = nil
-            if isSearchingMemory { resetMemorySearch() }
         }
-        .onChange(of: memorySearchQuery) { _, _ in resetMemorySearch() }
+        .onCoreChange([.conversationState]) { followNotes() }
         .onChange(of: conversationID) { _, _ in
             documentImportTask?.cancel(); documentImportTask = nil; contextImportOwner = nil; showContextFileImporter = false
             selectedContextPane = .overview
             delegatedTasks = []; planTodos = []
-            memorySearchQuery = ""
-            resetMemorySearch()
             captureCleanBaselines(); errorMessage = nil; noticeMessage = nil; selectedFocusTaskID = nil
         }
     }
@@ -372,90 +322,18 @@ struct ChatContextSheet: View {
                     } else {
                         Text("chat.context.metric.occupancy_unknown").font(.subheadline)
                     }
-                    promptCacheHitRateCard(cachePresentation, promptCacheStatus: contextUsage.promptCacheStatus)
+                    promptCacheHitRateCard(cachePresentation, limit: contextUsage.estimatedTokenLimit, promptCacheStatus: contextUsage.promptCacheStatus)
                     contextDiagnosticsDisclosure(usage: contextUsage, cache: cachePresentation)
-                    if let lastCompactedAt = contextUsage.lastCompactedAt {
-                        Text("\(String(localized: "chat.context.last_compact.prefix"))\(lastCompactedAt.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
-                    compactContextButton(identifier: "chat.context.compact.now")
-                    if let errorMessage, !errorMessage.isEmpty { Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor) }
-                    else if let noticeMessage, !noticeMessage.isEmpty { Text(noticeMessage).font(.footnote).foregroundColor(.secondary) }
-                    ForEach(contextUsage.suggestionDetails, content: contextSuggestionCard)
+                    compactContextButton
                 }.padding(.vertical, 4)
             } else {
                 Text(String(localized: "chat.context.usage.empty")).font(.subheadline).foregroundColor(.secondary)
             }
-        } header: { Text(String(localized: "chat.context.usage.header")) } footer: { Text(String(localized: "chat.context.usage.footer")) }
-
-        textEditorSection(text: $sessionMemory, minHeight: 140, header: String(localized: "chat.context.session.header"),
-                          footer: String(localized: "chat.context.session.footer"), identifier: "chat-context-session-memory")
-
-        Section {
-            if let errorMessage, !errorMessage.isEmpty {
-                Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor).accessibilityIdentifier("chat.context.maintenance.error")
-            }
-            if let noticeMessage, !noticeMessage.isEmpty {
-                Text(noticeMessage).font(.footnote).foregroundColor(.secondary).accessibilityIdentifier("chat.context.maintenance.notice")
-            }
-            compactContextButton(identifier: "chat.context.compact.run")
-            Button(String(localized: "chat.context.reload")) {
-                guard !isReloading else { return }
-                isReloading = true; errorMessage = nil
-                Task { @MainActor in
-                    defer { isReloading = false }
-                    do {
-                        noticeMessage = try await onReload()
-                        await loadDelegationTree()
-                        captureCleanBaselines()
-                    } catch { errorMessage = error.localizedDescription }
-                }
-            }
-            .font(.footnote).disabled(hasUnsavedChanges || isCompacting || isReloading)
-        } header: { Text(String(localized: "chat.context.compact.header")) } footer: { Text(String(localized: "chat.context.compact.footer")) }
+        } header: { Text(String(localized: "chat.context.usage.header")) } footer: { Text(String(localized: "chat.context.compact.footer")) }
     }
 
     @ViewBuilder
     private var knowledgePaneSections: some View {
-        Section {
-            HStack(spacing: 8) {
-                TextField(String(localized: "chat.context.search.placeholder"), text: $memorySearchQuery)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled(true)
-                    .submitLabel(.search)
-                    .onSubmit { runMemorySearch() }
-                    .accessibilityIdentifier("chat.context.search.query")
-                Button { runMemorySearch() } label: {
-                    ZStack {
-                        Text(String(localized: "chat.context.search.action")).opacity(isSearchingMemory ? 0 : 1)
-                        if isSearchingMemory { ProgressView() }
-                    }.frame(minWidth: 44)
-                }
-                .buttonStyle(NolaSecondaryButtonStyle())
-                .disabled(isSearchingMemory || memorySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("chat.context.search.start")
-            }
-            if let memorySearchFailure {
-                Text(memorySearchFailure).font(.subheadline).foregroundStyle(DesignTokens.dangerColor)
-            } else if let memorySearchResults {
-                if memorySearchResults.isEmpty {
-                    Text("chat.context.search.empty").font(.subheadline).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("chat.context.search.empty")
-                }
-                ForEach(memorySearchResults) { hit in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .top) {
-                            Text(hit.sourceLabel).font(.caption.weight(.semibold)).foregroundColor(.primary)
-                            Spacer()
-                            if hit.score > 0 { Text("\(String(localized: "chat.context.search.score_prefix")) \(hit.score)").font(.caption2).foregroundColor(.secondary) }
-                        }
-                        Text(hit.preview).font(.subheadline).foregroundStyle(.primary).lineLimit(4).textSelection(.enabled)
-                    }.padding(.vertical, 4)
-                }
-            }
-        } header: { Text("chat.context.search.header") } footer: {
-            Text("chat.context.search.footer").font(.subheadline).foregroundStyle(.primary)
-        }
-
         textEditorSection(text: $knowledgePoints, minHeight: 140, header: String(localized: "chat.context.knowledge.header"),
                           footer: String(localized: "chat.context.knowledge.draft_footer"), identifier: "chat-context-knowledge")
         textEditorSection(text: $conversationWiki, minHeight: 170, header: String(localized: "chat.context.wiki.header"),
@@ -464,17 +342,6 @@ struct ChatContextSheet: View {
                           footer: String(localized: "chat.context.long_term.footer"))
         textEditorSection(text: $userPreferences, minHeight: 130, header: String(localized: "chat.context.preferences.header"),
                           footer: String(localized: "chat.context.preferences.footer"))
-
-        Section {
-            Button { saveChanges(dismissAfterSaving: false) } label: {
-                HStack(spacing: 8) {
-                    ZStack { if isSavingMemoryProfile { ProgressView().controlSize(.small) } }.frame(width: 20, height: 20)
-                    Text(String(localized: "chat.context.memory.save"))
-                }.font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity)
-            }
-            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
-            .disabled(!hasUnsavedChanges || isSavingMemoryProfile || isCompacting)
-        }
     }
 
     @ViewBuilder
@@ -485,12 +352,9 @@ struct ChatContextSheet: View {
             NavigationLink {
                 PersonalCapabilitiesLibraryView(initialKind: .mcp, onLibraryReloaded: { library in
                     // The library commits directly to Core. Reflect it without marking unrelated
-                    // memory and document edits as saved, or replacing a draft Skill.
+                    // memory and document edits as saved.
                     mcpServers = library.mcpServers
-                    if initialSkills == uploadedSkills {
-                        initialSkills = library.uploadedSkills
-                        uploadedSkills = library.uploadedSkills
-                    }
+                    uploadedSkills = library.uploadedSkills
                 }, hostSkills: hostUploadedSkills)
             } label: {
                 Label("chat.context.mcp.manage_local", systemImage: "square.grid.2x2")
@@ -510,7 +374,7 @@ struct ChatContextSheet: View {
             }
             hostDocumentsList(items: hostUploadedDocuments)
             Button {
-                contextFileImporterTarget = .document; contextImportOwner = ContextFileImportOwner(conversationID: conversationID); showContextFileImporter = true
+                contextImportOwner = ContextFileImportOwner(conversationID: conversationID); showContextFileImporter = true
             } label: { Label(String(localized: "chat.context.documents.upload"), systemImage: "doc.badge.plus") }
                 .disabled(!documentsReadable)
         } header: { Text("chat.context.documents.header") } footer: {
@@ -524,75 +388,29 @@ struct ChatContextSheet: View {
         }
     }
 
-    @ViewBuilder
-    private var skillsModeSections: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(String(localized: "chat.context.skills.library")).font(.title3.weight(.semibold))
-                Text(String(localized: "chat.context.skills.library.footer")).font(.caption).foregroundColor(.secondary)
-            }
-            HStack(spacing: 10) {
-                Label("\(uploadedSkills.filter(\.enabled).count + hostUploadedSkills.filter(\.enabled).count) \(String(localized: "chat.context.skills.enabled_count"))", systemImage: "checkmark.circle.fill")
-                Spacer()
-                Text("\(uploadedSkills.count + hostUploadedSkills.count) \(String(localized: "chat.context.skills.total_count"))")
-            }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
-        } header: { Text(String(localized: "chat.context.skills.header")) }
-
-        skillGallery(items: $uploadedSkills, hostItems: hostUploadedSkills)
-
-        Section {
-            Button {
-                uploadedSkills.append(UserUploadedContextItem(
-                    name: String(localized: "chat.context.skills.new_skill_name"),
-                    content: String(localized: "chat.context.skills.template.body"),
-                    description: String(localized: "chat.context.skills.new_skill_description"), enabled: true))
-                selectedSkillID = uploadedSkills.last?.id
-                noticeMessage = String(localized: "chat.context.skills.template_created")
-            } label: { Label(String(localized: "chat.context.skills.create_template"), systemImage: "plus") }
-            Button {
-                contextFileImporterTarget = .skill; contextImportOwner = ContextFileImportOwner(conversationID: conversationID); showContextFileImporter = true
-            } label: { Label(String(localized: "chat.context.skills.upload_file"), systemImage: "square.and.arrow.down") }
-        } footer: { Text(String(localized: "chat.context.skills.footer")) }
-    }
-
     // MARK: - Actions
 
     private func saveChanges(dismissAfterSaving: Bool) {
         isSavingMemoryProfile = true; errorMessage = nil
-        switch displayMode {
-        case .context:
-            let snapshot = ConversationKnowledgeSaveSnapshot(conversationID: conversationID, knowledgePoints: knowledgePoints, wiki: conversationWiki)
-            Task { @MainActor in
-                defer { isSavingMemoryProfile = false }
-                var savedAnyPart = false
-                do {
-                    if initialMemoryText != [sessionMemory, longTermMemory, userPreferences]
-                        || initialSkills != uploadedSkills {
-                        try await onSaveMemoryProfile()
-                        initialMemoryText = [sessionMemory, longTermMemory, userPreferences]
-                        initialSkills = uploadedSkills; savedAnyPart = true
-                    }
-                    if let onSaveUploadedDocuments, let initialDocuments, initialDocuments != uploadedDocuments {
-                        uploadedDocuments = try onSaveUploadedDocuments(uploadedDocuments)
-                        self.initialDocuments = uploadedDocuments; savedAnyPart = true
-                    }
-                    if initialKnowledgeText != [snapshot.knowledgePoints, snapshot.wiki] {
-                        try await onSaveConversationKnowledge(snapshot)
-                        initialKnowledgeText = [snapshot.knowledgePoints, snapshot.wiki]
-                    }
-                    if dismissAfterSaving { dismiss() }
-                } catch {
-                    let partialNotice = savedAnyPart
-                        ? NSLocalizedString("chat.context.partial_save", value: "Some changes were saved. Your remaining edits are retained; retry Save to finish.", comment: "Partial context save failure") + "\n"
-                        : ""
-                    errorMessage = partialNotice + error.localizedDescription
+        Task { @MainActor in
+            defer { isSavingMemoryProfile = false }
+            var savedAnyPart = false
+            do {
+                if initialMemoryText != [longTermMemory, userPreferences] {
+                    try await onSaveMemoryProfile()
+                    initialMemoryText = [longTermMemory, userPreferences]; savedAnyPart = true
                 }
-            }
-        case .skills:
-            Task {
-                defer { isSavingMemoryProfile = false }
-                do { try await onSaveMemoryProfile(); dismiss() }
-                catch { errorMessage = error.localizedDescription }
+                if let onSaveUploadedDocuments, let initialDocuments, initialDocuments != uploadedDocuments {
+                    uploadedDocuments = try onSaveUploadedDocuments(uploadedDocuments)
+                    self.initialDocuments = uploadedDocuments; savedAnyPart = true
+                }
+                try await saveNotes()
+                if dismissAfterSaving { dismiss() }
+            } catch {
+                let partialNotice = savedAnyPart
+                    ? NSLocalizedString("chat.context.partial_save", value: "Some changes were saved. Your remaining edits are retained; retry Save to finish.", comment: "Partial context save failure") + "\n"
+                    : ""
+                errorMessage = partialNotice + error.localizedDescription
             }
         }
     }
@@ -604,30 +422,6 @@ struct ChatContextSheet: View {
             defer { isCompacting = false }
             do { noticeMessage = try await onCompact(); NolaHaptics.success() }
             catch { errorMessage = error.localizedDescription }
-        }
-    }
-
-    private func resetMemorySearch() {
-        memorySearchTask?.cancel()
-        memorySearchTask = nil
-        memorySearchFailure = nil
-        memorySearchResults = nil
-    }
-
-    private func runMemorySearch() {
-        let query = memorySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty, !isSearchingMemory else { return }
-        resetMemorySearch()
-        memorySearchTask = Task { @MainActor in
-            defer { if !Task.isCancelled { memorySearchTask = nil } }
-            do {
-                let hits = try await onSearchMemory(query)
-                guard !Task.isCancelled else { return }
-                memorySearchResults = hits
-            } catch {
-                guard !Task.isCancelled else { return }
-                memorySearchFailure = error.localizedDescription
-            }
         }
     }
 
@@ -647,7 +441,7 @@ struct ChatContextSheet: View {
         }
     }
 
-    private func compactContextButton(identifier: String) -> some View {
+    private var compactContextButton: some View {
         Button { runCompact() } label: {
             HStack(spacing: 8) {
                 if isCompacting { ProgressView().controlSize(.small) }
@@ -658,7 +452,7 @@ struct ChatContextSheet: View {
             }.font(.subheadline.weight(.medium)).frame(maxWidth: .infinity)
         }
         .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12))
-        .disabled(isSavingMemoryProfile || isCompacting).accessibilityIdentifier(identifier)
+        .disabled(isSavingMemoryProfile || isCompacting).accessibilityIdentifier("chat.context.compact")
     }
 
     private func contextDiagnosticsDisclosure(usage: ConversationContextUsage, cache: IOSPromptCacheRatePresentation) -> some View {
@@ -668,25 +462,13 @@ struct ChatContextSheet: View {
                               value: String(localized: usage.contextIsEstimated ? "chat.context.metric.estimated_request" : "chat.context.metric.measured_request"))
                 if let req = usage.cacheDiagnosticRequestID { contextMetric(title: String(localized: "chat.context.metric.cache_request"), value: req) }
                 if let att = usage.cacheDiagnosticAttemptID { contextMetric(title: String(localized: "chat.context.metric.cache_attempt"), value: att) }
-                if usage.hasEstimatedBreakdown {
-                    contextMetric(title: String(localized: "chat.context.metric.active"), value: "\(usage.activeMessageTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.memory"), value: "\(usage.longTermMemoryTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.preferences"), value: "\(usage.userPreferencesTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.mcp"), value: "\(usage.mcpServersTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.skills"), value: "\(usage.uploadedSkillsTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.documents"), value: "\(usage.uploadedDocumentsTokens)")
-                }
                 if let status = usage.promptCacheStatus { contextMetric(title: String(localized: "chat.context.metric.prompt_cache"), value: promptCacheStatusLabel(status)) }
                 contextMetric(title: String(localized: "chat.context.metric.cache_hit_rate"),
                               value: cache.hitRatePercent.map { ($0 / 100).formatted(.percent.precision(.fractionLength(1))) } ?? String(localized: "chat.context.metric.cache_unknown"))
                 if let v = usage.cacheReportedRequests { contextMetric(title: String(localized: "chat.context.metric.cache_reported"), value: v.formatted()) }
                 if let v = usage.cacheUnreportedRequests, v > 0 { contextMetric(title: String(localized: "chat.context.metric.cache_unreported"), value: v.formatted()) }
-                if let v = usage.cachedInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_read"), value: ApplePromptUsage.tokens(v)) }
-                if let v = usage.cacheWriteInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_write"), value: ApplePromptUsage.tokens(v)) }
-                if usage.hasEstimatedBreakdown {
-                    contextMetric(title: String(localized: "chat.context.metric.supplemental"), value: "\(usage.supplementalTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.archived"), value: "\(usage.archivedMessageCount)")
-                }
+                if let v = usage.cachedInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_read"), value: ApplePromptUsage.tokens(v, of: usage.estimatedTokenLimit)) }
+                if let v = usage.cacheWriteInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_write"), value: ApplePromptUsage.tokens(v, of: usage.estimatedTokenLimit)) }
             }.padding(.top, 8)
         } label: {
             Text(String(localized: "chat.context.diagnostics.header")).font(.subheadline.weight(.medium))
@@ -717,7 +499,7 @@ struct ChatContextSheet: View {
     }
 
     @ViewBuilder
-    private func promptCacheHitRateCard(_ cache: IOSPromptCacheRatePresentation, promptCacheStatus: String?) -> some View {
+    private func promptCacheHitRateCard(_ cache: IOSPromptCacheRatePresentation, limit: Int, promptCacheStatus: String?) -> some View {
         let tint = cacheTierTint(cache.tier)
         HStack(spacing: 12) {
             Image(systemName: cache.tier == .empty ? "bolt.slash" : "bolt.fill")
@@ -729,7 +511,7 @@ struct ChatContextSheet: View {
                 if cache.hitRatePercent != nil {
                     if let cached = cache.cachedInputTokens, let total = cache.totalInputTokens {
                         Text(String(format: NSLocalizedString("chat.context.cache.hit_ratio_format", value: "Hit %@ / Input %@", comment: "Prompt cache hit over input tokens"),
-                                    ApplePromptUsage.tokens(cached), ApplePromptUsage.tokens(total)))
+                                    ApplePromptUsage.tokens(cached, of: limit), ApplePromptUsage.tokens(total, of: limit)))
                             .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                     } else if let status = promptCacheStatus {
                         Text(promptCacheStatusLabel(status)).font(.caption2).foregroundStyle(.secondary)
@@ -769,27 +551,6 @@ struct ChatContextSheet: View {
         }
     }
 
-    private func contextSuggestionCard(_ suggestion: ConversationContextUsage.ContextSuggestion) -> some View {
-        let tint: Color = switch suggestion.severity {
-        case .high: DesignTokens.dangerColor; case .medium: DesignTokens.warningColor
-        case .low: DesignTokens.primaryColor; case .info: .secondary
-        }
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Text(suggestion.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                Spacer()
-                if suggestion.estimatedSavingsTokens > 0 {
-                    Text("~\(suggestion.estimatedSavingsTokens) \(String(localized: "chat.context.tokens"))").font(.caption).monospacedDigit().foregroundColor(.secondary)
-                }
-            }
-            if !suggestion.detail.isEmpty { Text(suggestion.detail).font(.footnote).foregroundStyle(.primary) }
-        }
-        .padding(.leading, suggestion.severity == .info ? 0 : 12)
-        .overlay(alignment: .leading) {
-            if suggestion.severity != .info { Capsule().fill(tint).frame(width: 3) }
-        }
-    }
-
     private func uploadedItemsList(items: Binding<[UserUploadedContextItem]>, emptyText: String) -> some View {
         Group {
             if items.wrappedValue.isEmpty && !emptyText.isEmpty {
@@ -812,203 +573,6 @@ struct ChatContextSheet: View {
             .padding(12)
             .background(DesignTokens.primaryColor.opacity(fillOpacity), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
             .overlay { RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1) }
-    }
-
-    // MARK: - Skills Gallery & Detail
-
-    @ViewBuilder
-    private func skillGallery(items: Binding<[UserUploadedContextItem]>, hostItems: [UserUploadedContextItem]) -> some View {
-        if items.wrappedValue.isEmpty && hostItems.isEmpty {
-            Section {
-                ContentUnavailableView(String(localized: "chat.context.skills.empty_title"), systemImage: "shippingbox",
-                                       description: Text(String(localized: "chat.context.skills.empty")))
-            }
-        } else {
-            ForEach(SkillVisualCategory.allCases) { category in
-                let localItems = items.wrappedValue.filter { skillCategory(for: $0) == category }
-                let remoteItems = hostItems.filter { skillCategory(for: $0) == category }
-                if !localItems.isEmpty || !remoteItems.isEmpty {
-                    Section {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 12)], alignment: .leading, spacing: 12) {
-                            ForEach(localItems) { skill in
-                                localSkillCard(item: safeSkillBinding(for: skill.id, fallback: skill, in: items), skillID: skill.id, items: items, category: category)
-                            }
-                            ForEach(remoteItems) { hostSkillCard(item: $0, category: category) }
-                        }.padding(.vertical, 4)
-                    } header: { Label(skillCategoryMeta(category).title, systemImage: skillCategoryMeta(category).symbol) }
-                }
-            }
-        }
-    }
-
-    private func safeSkillBinding(for id: UUID, fallback: UserUploadedContextItem, in items: Binding<[UserUploadedContextItem]>) -> Binding<UserUploadedContextItem> {
-        Binding(get: { items.wrappedValue.first(where: { $0.id == id }) ?? fallback },
-                set: { updated in if let idx = items.wrappedValue.firstIndex(where: { $0.id == id }) { items.wrappedValue[idx] = updated } })
-    }
-
-    private func skillCardSurface<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content().padding(14).frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
-            .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-    }
-
-    private func localSkillCard(item: Binding<UserUploadedContextItem>, skillID: UUID, items: Binding<[UserUploadedContextItem]>, category: SkillVisualCategory) -> some View {
-        skillCardSurface {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top) {
-                    skillCategoryIcon(category); Spacer(minLength: 8)
-                    Toggle("", isOn: item.enabled).labelsHidden().controlSize(.small).accessibilityLabel(String(localized: "chat.context.toggle.enabled"))
-                }
-                NavigationLink {
-                    LocalSkillDetailContainer(exists: items.wrappedValue.contains { $0.id == skillID }) { localSkillDetail(item: item, category: category) }
-                } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(skillDisplayName(item.wrappedValue)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
-                        Text(skillSummary(item.wrappedValue)).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                        HStack(spacing: 4) { Text(String(localized: "chat.context.skills.local")); Spacer(minLength: 4) }.font(.caption2.weight(.medium)).foregroundStyle(.tertiary)
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(NolaActionButtonStyle())
-            }
-        }.accessibilityElement(children: .contain)
-    }
-
-    private func hostSkillCard(item: UserUploadedContextItem, category: SkillVisualCategory) -> some View {
-        NavigationLink { hostSkillDetail(item: item, category: category) } label: {
-            skillCardSurface {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .top) {
-                        skillCategoryIcon(category); Spacer(minLength: 8)
-                        Image(systemName: item.enabled ? "checkmark.circle.fill" : "circle").foregroundStyle(item.enabled ? DesignTokens.successColor : Color.secondary)
-                    }
-                    Text(skillDisplayName(item)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
-                    Text(skillSummary(item)).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                    HStack(spacing: 4) { Text(String(localized: "chat.context.skills.host")); Spacer(minLength: 4) }.font(.caption2.weight(.medium)).foregroundStyle(.tertiary)
-                }
-            }.contentShape(Rectangle())
-        }.buttonStyle(NolaActionButtonStyle())
-    }
-
-    private func localSkillDetail(item: Binding<UserUploadedContextItem>, category: SkillVisualCategory) -> some View {
-        Form {
-            Group {
-                Section {
-                    HStack(spacing: 12) {
-                        skillCategoryIcon(category)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(skillCategoryMeta(category).title).font(.subheadline.weight(.semibold))
-                            Text(String(localized: "chat.context.skills.local_editable")).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Toggle(String(localized: "chat.context.toggle.enabled"), isOn: item.enabled).labelsHidden()
-                    }
-                }
-                Section(String(localized: "chat.context.skills.identity")) {
-                    GitHubSkillSourceLink(reference: item.wrappedValue.packageReference)
-                    TextField(String(localized: "chat.context.skills.name"), text: item.name)
-                    TextField(String(localized: "chat.context.skills.description"), text: item.description, axis: .vertical).lineLimit(2...5)
-                }
-                Section {
-                    TextEditor(text: item.content).frame(minHeight: 260).font(.system(.caption, design: .monospaced))
-                        .scrollContentBackground(.hidden).background(DesignTokens.cardBackgroundColor)
-                } header: {
-                    HStack {
-                        Text(String(localized: "chat.context.skills.instructions")); Spacer()
-                        Text("\(item.wrappedValue.content.count) \(String(localized: "chat.context.unit.characters"))").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                    }
-                }
-                Section {
-                    Button { onUseSkill(skillInvocation(for: item.wrappedValue)) } label: { Label(String(localized: "chat.context.skills.use"), systemImage: "arrow.turn.down.left") }
-                    Button { UIPasteboard.general.string = skillInvocation(for: item.wrappedValue); noticeMessage = String(localized: "chat.context.skills.copied") } label: {
-                        Label(String(localized: "chat.context.copy"), systemImage: "doc.on.doc")
-                    }
-                    Button(role: .destructive) { pendingSkillDeletionID = item.wrappedValue.id } label: { Label(String(localized: "chat.context.delete"), systemImage: "trash") }
-                }
-            }.listRowBackground(DesignTokens.surfaceColor).listRowSeparatorTint(DesignTokens.borderColor)
-        }
-        .nolaGroupedSurface().navigationTitle(skillDisplayName(item.wrappedValue)).navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog(
-            String(localized: "chat.context.skills.delete_title"),
-            isPresented: Binding(get: { pendingSkillDeletionID == item.wrappedValue.id },
-                                 set: { if !$0 && pendingSkillDeletionID == item.wrappedValue.id { pendingSkillDeletionID = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button(String(localized: "chat.context.delete"), role: .destructive) { deletePendingSkill() }
-            Button(L10n.cancel, role: .cancel) { pendingSkillDeletionID = nil }
-        } message: { Text(String(localized: "chat.context.skills.delete_message")) }
-    }
-
-    private func hostSkillDetail(item: UserUploadedContextItem, category: SkillVisualCategory) -> some View {
-        List {
-            Group {
-                Section {
-                    HStack(spacing: 12) {
-                        skillCategoryIcon(category)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(skillDisplayName(item)).font(.headline)
-                            Text(String(localized: "chat.context.skills.host_managed")).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    GitHubSkillSourceLink(reference: item.packageReference)
-                }
-                if !item.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Section(String(localized: "chat.context.skills.purpose")) { Text(item.description) }
-                }
-                Section(String(localized: "chat.context.skills.instructions")) {
-                    Text(item.content).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                }
-                Section {
-                    Button { onUseSkill(skillInvocation(for: item)) } label: { Label(String(localized: "chat.context.skills.use"), systemImage: "arrow.turn.down.left") }
-                }
-            }.listRowBackground(DesignTokens.surfaceColor).listRowSeparatorTint(DesignTokens.borderColor)
-        }
-        .nolaGroupedSurface().navigationTitle(skillDisplayName(item)).navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func skillCategory(for item: UserUploadedContextItem) -> SkillVisualCategory {
-        let v = "\(item.name) \(item.description) \(item.content.prefix(500))".lowercased()
-        let rules: [(SkillVisualCategory, [String])] = [
-            (.documents, ["word", "excel", "powerpoint", "ppt", "docx", "xlsx", "文档", "表格", "演示文稿"]),
-            (.data, ["data", "csv", "sql", "分析", "统计", "图表"]),
-            (.design, ["figma", "design", "image", "设计", "视觉", "图片"]),
-            (.communication, ["email", "meeting", "translate", "邮件", "会议", "翻译", "沟通"]),
-            (.automation, ["automation", "schedule", "workflow", "自动化", "定时", "任务"]),
-            (.research, ["research", "search", "arxiv", "研究", "检索", "搜索"]),
-            (.workspace, ["file", "workspace", "git", "code", "文件", "工作区", "代码"]),
-        ]
-        return rules.first { _, keys in keys.contains(where: v.contains) }?.0 ?? .custom
-    }
-
-    private func skillCategoryMeta(_ category: SkillVisualCategory) -> (title: String, symbol: String, tint: Color) {
-        switch category {
-        case .documents: (String(localized: "chat.context.skills.category.documents"), "doc.text.fill", .blue)
-        case .data: (String(localized: "chat.context.skills.category.data"), "chart.xyaxis.line", .green)
-        case .design: (String(localized: "chat.context.skills.category.design"), "paintpalette.fill", .pink)
-        case .communication: (String(localized: "chat.context.skills.category.communication"), "bubble.left.and.bubble.right.fill", .cyan)
-        case .automation: (String(localized: "chat.context.skills.category.automation"), "clock.arrow.trianglehead.counterclockwise.rotate.90", .orange)
-        case .research: (String(localized: "chat.context.skills.category.research"), "sparkle.magnifyingglass", .indigo)
-        case .workspace: (String(localized: "chat.context.skills.category.workspace"), "folder.fill", .teal)
-        case .custom: (String(localized: "chat.context.skills.category.custom"), "shippingbox.fill", .secondary)
-        }
-    }
-
-    private func skillCategoryIcon(_ category: SkillVisualCategory) -> some View {
-        let meta = skillCategoryMeta(category)
-        return Image(systemName: meta.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(meta.tint)
-            .frame(width: 36, height: 36).background(meta.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
-    }
-
-    private func skillDisplayName(_ item: UserUploadedContextItem) -> String {
-        item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "chat.context.skills.untitled") : item.name
-    }
-
-    private func skillSummary(_ item: UserUploadedContextItem) -> String {
-        let d = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        return d.isEmpty ? String(localized: item.enabled ? "chat.context.skills.enabled_desc" : "chat.context.skills.disabled_desc") : d
-    }
-
-    private func deletePendingSkill() {
-        guard let id = pendingSkillDeletionID else { return }
-        uploadedSkills.removeAll { $0.id == id }; if selectedSkillID == id { selectedSkillID = nil }; pendingSkillDeletionID = nil
     }
 
     // MARK: - Documents & MCP Lists
@@ -1048,6 +612,15 @@ struct ChatContextSheet: View {
         }.padding(.vertical, 4)
     }
 
+    private func hostMCPBadge(_ availability: String?) -> String {
+        switch availability {
+        case "available": String(localized: "mcp.state.available")
+        case "authorization_required": String(localized: "mcp.state.sign_in")
+        case "unavailable": String(localized: "mcp.state.unavailable")
+        default: String(localized: "mcp.state.unknown")
+        }
+    }
+
     @ViewBuilder
     private func hostMCPServersList(items: [UserMCPServer]) -> some View {
         if !items.isEmpty {
@@ -1056,8 +629,11 @@ struct ChatContextSheet: View {
                 ForEach(items) { server in
                     infoCard {
                         mcpServerHeader(name: server.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "chat.host_mcp.default_name") : server.name,
-                                        badge: String(localized: server.availability == "available" ? "chat.context.mcp.host.connected" : "chat.context.mcp.host.unavailable"),
+                                        badge: hostMCPBadge(server.availability),
                                         active: server.availability == "available", endpoint: server.endpoint, description: server.description)
+                        if server.availability == "authorization_required" {
+                            Text("mcp.sign_in_on_computer").font(.caption).foregroundColor(.secondary)
+                        }
                         if let version = server.protocolVersion, !version.isEmpty {
                             Text("MCP \(version)").font(.caption2.monospaced()).foregroundColor(.secondary)
                         }
@@ -1094,11 +670,6 @@ struct ChatContextSheet: View {
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
     }
 
-    private func skillInvocation(for item: UserUploadedContextItem) -> String {
-        let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "chat.context.skills.invocation.default_name") : item.name
-        return String(format: String(localized: "chat.context.skills.invocation.format"), name)
-    }
-
     private func importContextDocuments(_ result: Result<[URL], Error>) {
         let owner = conversationID
         documentImportTask?.cancel()
@@ -1124,14 +695,6 @@ struct ChatContextSheet: View {
             } catch { if !IOSContextFileImportPolicy.isCancellation(error) { problems.append(error.localizedDescription) } }
             if !Task.isCancelled, owner == conversationID, !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
         }
-    }
-
-    private func importUploadedFiles(_ result: Result<[URL], Error>, into items: Binding<[UserUploadedContextItem]>) {
-        do {
-            let imported = IOSContextFileImportPolicy.importFiles(try result.get(), existing: items.wrappedValue)
-            items.wrappedValue = imported.items
-            if !imported.problems.isEmpty { errorMessage = imported.problems.joined(separator: "\n") }
-        } catch { if !IOSContextFileImportPolicy.isCancellation(error) { errorMessage = error.localizedDescription } }
     }
 
     // MARK: - Focus & Delegation Tree
@@ -1370,7 +933,7 @@ private struct IOSPlanTodoNode: Identifiable, Sendable { let id, content, status
 struct GitHubSkillSourceLink: View {
     let reference: String?
     var body: some View {
-        if let source = IOSGitHubSkillPackages.sourceURL(reference: reference) {
+        if let source = GitHubSkillSource.url(reference) {
             Link(destination: source) {
                 Label("GitHub · " + source.pathComponents.dropFirst().prefix(2).joined(separator: "/"), systemImage: "link")
             }

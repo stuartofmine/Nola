@@ -62,30 +62,26 @@ nonisolated enum MacToolPresentationPolicy {
             return actionTitle(title, target: primaryTarget(in: arguments, toolName: normalized))
         }
         let presentation: (key: String, fallback: String, includesTarget: Bool)?
-        switch appleCoreToolPresentationMeta(normalized)?.displayCategory {
+        switch canonicalTitle.hasPrefix("mcp:") ? "mcp" : appleCoreToolPresentationMeta(normalized)?.displayCategory {
         case "read_output":
             presentation = ("chat.host_tool.name.read_output", "Read tool output", false)
         case "search_tools":
             presentation = ("chat.host_tool.name.search_tools", "Search tools", false)
+        case "browser":
+            presentation = ("chat.host_tool.name.browser", "Use browser", true)
+        case "computer":
+            presentation = ("chat.host_tool.name.computer", "Control computer", false)
+        case "skill":
+            presentation = ("chat.host_tool.name.skill", "Use skill", false)
+        case "sop":
+            presentation = ("chat.host_tool.name.sop", "Run procedure", false)
+        case "mcp":
+            if let formatted = formattedMCPToolTitle(rawTitle: canonicalTitle) { return formatted }
+            presentation = ("chat.host_tool.name.mcp", "Call MCP", false)
+        case "background":
+            presentation = ("chat.host_tool.name.background", "Background task", false)
         default:
-            if normalized.hasPrefix("chrome_") || normalized.hasPrefix("browser_") {
-                presentation = ("chat.host_tool.name.browser", "Use browser", true)
-            } else if normalized.hasPrefix("computer_") {
-                presentation = ("chat.host_tool.name.computer", "Control computer", false)
-            } else if normalized.hasPrefix("skill_") {
-                presentation = ("chat.host_tool.name.skill", "Use skill", false)
-            } else if normalized.hasPrefix("sop_") {
-                presentation = ("chat.host_tool.name.sop", "Run procedure", false)
-            } else if normalized.hasPrefix("mcp_") || canonicalTitle.hasPrefix("mcp:") {
-                if let formatted = formattedMCPToolTitle(rawTitle: canonicalTitle) {
-                    return formatted
-                }
-                presentation = ("chat.host_tool.name.mcp", "Call MCP", false)
-            } else if normalized.hasPrefix("background_") {
-                presentation = ("chat.host_tool.name.background", "Background task", false)
-            } else {
-                presentation = nil
-            }
+            presentation = nil
         }
         guard let presentation else {
             let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)

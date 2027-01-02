@@ -167,8 +167,9 @@ android {
         rootProject.projectDir.parentFile.parentFile.resolve("shared/localization")
     )
 
+    // The notices of other projects whose code is in the app.
     sourceSets.getByName("main").assets.srcDir(
-        rootProject.projectDir.parentFile.parentFile.resolve("apps/ios/SharedPrompts")
+        rootProject.projectDir.parentFile.parentFile.resolve("LICENSES")
     )
 
     sourceSets.getByName("main").jniLibs.srcDir(

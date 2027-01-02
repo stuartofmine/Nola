@@ -31,6 +31,7 @@ internal data class BotFields(
     val permission: String = "",
     val capabilities: JsonObject = JsonObject(emptyMap()),
     val enabled: Boolean = true,
+    val showInComposer: Boolean = true,
 ) {
     fun command(id: String?, revision: Long?) = buildJsonObject {
         put("type", "bot_upsert")
@@ -46,6 +47,7 @@ internal data class BotFields(
         put("permission_profile", permission)
         put("capabilities", capabilities)
         put("enabled", enabled)
+        put("show_in_composer", showInComposer)
     }
 }
 
@@ -71,7 +73,7 @@ internal data class BotDraft(
                     name = row.name, description = row.description, avatar = row.avatarImage,
                     color = NolaIdentityColor.fromCore(row.avatarColor).key, tags = row.tags.joinToString(", "),
                     model = row.modelOverride.orEmpty(), effort = row.reasoningEffort.orEmpty(),
-                    permission = row.permissionProfile.orEmpty(), enabled = row.enabled,
+                    permission = row.permissionProfile.orEmpty(), enabled = row.enabled, showInComposer = row.showInComposer,
                     capabilities = raw["capabilities"] as? JsonObject ?: JsonObject(emptyMap()),
                 ),
                 BotDocument.entries.associateWith { requireNotNull(docs.str(it.field)) },

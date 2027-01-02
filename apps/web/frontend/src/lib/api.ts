@@ -136,10 +136,14 @@ const inFlightGets = new Map<string, InFlightGetEntry>();
 const shortTtlGetCache = new Map<string, { value: unknown; expiresAt: number }>();
 let cacheGeneration = 0;
 
-export function clearApiCache(): void {
+/** Forgets what was read, and every read on its way, because it may have begun before a change.
+ * A running reply changes only conversations, so the catalogs can stay. */
+export function clearApiCache(keepCatalogs = false): void {
     cacheGeneration++;
-    shortTtlGetCache.clear();
     inFlightGets.clear();
+    for (const key of [...shortTtlGetCache.keys()]) {
+        if (!keepCatalogs || key.includes('/api/chat/conversations')) shortTtlGetCache.delete(key);
+    }
 }
 
 const isMutatingMethod = (method?: string): boolean =>

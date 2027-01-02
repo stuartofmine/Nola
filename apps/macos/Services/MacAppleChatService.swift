@@ -100,7 +100,6 @@ nonisolated struct MacRemoteModelConfiguration: Codable, Hashable, Identifiable,
 
     var declaredExecutionCapabilities: MacModelExecutionCapabilities? { hasExecutionCapabilityDeclaration ? executionCapabilities : nil }
     var executionCapabilityStatus: MacModelExecutionCapabilityStatus { MacModelExecutionCapabilityStatus(declaredExecutionCapabilities) }
-    mutating func confirmExecutionCapabilities() { hasExecutionCapabilityDeclaration = true }
     mutating func invalidateExecutionCapabilityDeclaration() { hasExecutionCapabilityDeclaration = false }
 
     init(
@@ -211,23 +210,24 @@ nonisolated enum MacRemoteModelRoutingError: LocalizedError {
 
 struct MacAppleChatConfiguration: Sendable {
     var wireProtocol: MacModelWireProtocol = .chatCompletions
-    var siwcProfile: MacSiwcProfileSelection? = nil
     var parameters: ModelParameters = .webAlignedCloudDefaults
     var reasoning: MacReasoningConfiguration? = nil
     var executionCapabilities: MacModelExecutionCapabilities = .init()
-    let profileID: String?; let endpointID: String?; let endpointName: String?
+    let profileID: String; let revision: Int64
     let baseURL: URL; let apiKey: String; let model: String
     let contextWindowTokens: Int; let capabilities: Set<MacRemoteModelCapability>
 
     nonisolated init(
-        profileID: String? = nil, endpointID: String? = nil, endpointName: String? = nil,
-        baseURL: URL, apiKey: String, model: String,
+        profileID: String, revision: Int64, baseURL: URL, apiKey: String, model: String,
         contextWindowTokens: Int = appleCoreDefaultContextWindowTokens, capabilities: Set<MacRemoteModelCapability> = [.chat]
     ) {
-        self.profileID = profileID; self.endpointID = endpointID; self.endpointName = endpointName
+        self.profileID = profileID; self.revision = revision
         self.baseURL = baseURL; self.apiKey = apiKey; self.model = model
         self.contextWindowTokens = min(max(contextWindowTokens, 512), 4_000_000); self.capabilities = capabilities
     }
+
+    /// How a run names this model to Core.
+    var named: MacNamedModel { .init(profileID: profileID, revision: revision, apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines)) }
 }
 
 private nonisolated final class MacEphemeralModelCredentialVault: @unchecked Sendable {
@@ -258,16 +258,6 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
         self.applicationPort = applicationPort
         self.ephemeralCredentialDatabase = applicationPort.databaseURL.standardizedFileURL.resolvingSymlinksInPath()
         self.credentialReader = credentialReader
-    }
-
-    func validateSiwcProfile(_ selected: MacSiwcProfileSelection) throws {
-        guard let profile = try applicationPort.modelProfile(selected.profileID),
-              profile.provider == "nola-chatgpt", profile.runtime == Self.runtime,
-              profile.revision == selected.revision, profile.enabled, profile.deletedAtMs == nil,
-              let source = decodeSource(profile.sourceJSON), source.wireProtocol == .siwcResponses,
-              source.connectionID != nil, source.accountID != nil, source.endpointEnabled, source.modelEnabled else {
-            throw MacLocalCredentialError.unavailable
-        }
     }
 
     func endpoints() -> [MacRemoteEndpointConfiguration] { (try? endpointsThrowing()) ?? [] }
@@ -339,8 +329,6 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
         }.sorted(by: Self.modelOptionSort)
     }
 
-    func configuredModelNames() -> [String] { configuredModels().map(\.modelName) }
-
     func load(model requestedModel: String? = nil, for capability: MacRemoteModelCapability = .chat) -> MacAppleChatConfiguration? {
         try? loadThrowing(model: requestedModel, for: capability)
     }
@@ -373,15 +361,14 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
             guard let wire = source.wireProtocol, let base = URL(string: source.baseURL), let capabilities = source.executionCapabilities else {
                 throw ConfigurationError.invalidModel
             }
-            let selection = wire == .siwcResponses ? MacSiwcProfileSelection(profileID: record.profile.id, revision: record.profile.revision) : nil
-            if let selection { try validateSiwcProfile(selection) }
-            let secret = try selection != nil ? "" : MacModelConnectionService(application: applicationPort).credential(
+            // Core signs in to ChatGPT itself.
+            let secret = try wire == .siwcResponses ? "" : MacModelConnectionService(application: applicationPort).credential(
                 connectionID: connectionID, endpoint: source.baseURL, wireProtocol: wire.rawValue).secret
             var cfg = MacAppleChatConfiguration(
-                profileID: record.profile.id, endpointID: source.endpointID, endpointName: source.endpointName, baseURL: base,
+                profileID: record.profile.id, revision: record.profile.revision, baseURL: base,
                 apiKey: secret, model: record.profile.modelName, contextWindowTokens: parameters.maxContextLength, capabilities: Set(source.capabilities)
             )
-            cfg.wireProtocol = wire; cfg.siwcProfile = selection
+            cfg.wireProtocol = wire
             cfg.executionCapabilities = capabilities; cfg.executionCapabilities.reasoningSummarySupported = source.reasoningSummarySupported
             cfg.reasoning = source.reasoning; cfg.reasoning?.responses = wire.usesResponsesTransport; cfg.parameters = parameters
             return cfg
@@ -393,7 +380,7 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
             throw MacModelCapabilityDeclarationError.confirmationRequired(modelName: option.modelName)
         }
         var cfg = MacAppleChatConfiguration(
-            profileID: option.profileID, endpointID: option.endpointID, endpointName: option.endpointName, baseURL: baseURL,
+            profileID: option.profileID, revision: record.profile.revision, baseURL: baseURL,
             apiKey: endpoint.apiKey, model: option.modelName, contextWindowTokens: parameters.maxContextLength, capabilities: option.capabilities
         )
         cfg.reasoning = model.reasoning
@@ -404,24 +391,6 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
 
     func replaceEndpoints(_ input: [MacRemoteEndpointConfiguration], parametersByModelID: [String: ModelParameters] = [:], expectedRevisions: [String: Int64]? = nil) throws {
         try persistEndpoints(try normalize(input), parametersByModelID: parametersByModelID, expectedRevisions: expectedRevisions)
-    }
-
-    func replaceConnection(endpointID: String, draft: MacRemoteEndpointConfiguration?, parametersByModelID: [String: ModelParameters] = [:], expectedRevisions: [String: Int64]) throws {
-        guard draft == nil || draft?.id == endpointID else { throw ConfigurationError.invalidEndpoint }
-        let current = try endpointSnapshot()
-        var endpoints = current.endpoints.filter { $0.id != endpointID }
-        if let draft {
-            var normalized = try normalize([draft])[0]
-            normalized.order = current.endpoints.first(where: { $0.id == endpointID })?.order ?? ((current.endpoints.map(\.order).max() ?? -1) + 1)
-            let otherIDs = Set(endpoints.flatMap { $0.models.map(\.id) })
-            guard normalized.models.allSatisfy({ !otherIDs.contains($0.id) }) else { throw ConfigurationError.invalidModel }
-            endpoints.append(normalized)
-        }
-        let selectedIDs = Set(draft?.models.map(\.id) ?? [])
-        try persistEndpoints(endpoints.sorted { $0.order < $1.order },
-                             parametersByModelID: parametersByModelID.filter { selectedIDs.contains($0.key) },
-                             expectedRevisions: expectedRevisions,
-                             preservedEndpointIDs: Set(current.endpoints.map(\.id)).subtracting([endpointID]))
     }
 
     private func persistEndpoints(
@@ -505,7 +474,6 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
 
-    func validateEndpoints(_ input: [MacRemoteEndpointConfiguration]) throws { _ = try normalize(input) }
     func displayValues() -> (baseURL: String, apiKey: String, model: String) { (try? displayValuesThrowing()) ?? ("", "", "") }
 
     func displayValuesThrowing() throws -> (baseURL: String, apiKey: String, model: String) {

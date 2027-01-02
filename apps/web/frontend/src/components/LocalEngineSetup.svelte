@@ -413,7 +413,7 @@
             <div class="runtime-progress" role="status" aria-live="polite" data-testid="engine-setup-progress">
                 <div class="runtime-progress-meta">
                     <span class="progress-phase">
-                        {setupPhaseLabel}{#if setupPercent !== null} · <strong class="tabular">{setupPercent}%</strong>{/if}
+                        {setupPhaseLabel}{#if setupPercent !== null}{' · '}<strong class="tabular">{setupPercent}%</strong>{/if}
                     </span>
                     <div class="runtime-progress-right">
                         <span class="progress-stats tabular">

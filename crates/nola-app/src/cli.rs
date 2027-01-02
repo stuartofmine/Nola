@@ -32,7 +32,7 @@ use nola_store::{Store, Vault, PROTOCOL_VERSION};
 use nola_tools::{SandboxMode, ToolContext, ToolRegistry};
 use nola_types::{
     new_id, now_ms, sha256_hex, GoalStatus, HostCapabilities, LocalModelRecord,
-    ModelProtocol, ModelRouteConfig, PermissionProfile, PluginRecord,
+    ModelRouteConfig, PermissionProfile, PluginRecord,
 };
 use serde_json::{json, Value};
 
@@ -155,6 +155,12 @@ fn tui_launch_opts(db_path: &Path, opts: &CliOptions) -> TuiLaunchOptions {
     }
 }
 
+/// A person reads the reason in their own language, a program gets it as it is.
+pub fn error_for_reader(error: &str) -> String {
+    use std::io::IsTerminal;
+    if std::io::stderr().is_terminal() { crate::reasons::explain(error, crate::tui::i18n::TuiLocale::detect()) } else { error.to_owned() }
+}
+
 pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     if let Some(result) = crate::web_server::tailcat_client::run_if_requested(args) { return result.map(|_| 0); }
     if args == ["--internal-verification-runner"] {
@@ -275,7 +281,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         }
     };
     bind_store_vault_path(&store, &default_vault_path(&db_path))?;
-    if let Err(e) = crate::conversation_model::settle(&store) { eprintln!("[Nola] conversation models were not converted yet: {e}"); }
+    if let Err(e) = crate::conversation_model::settle(&store) { eprintln!("[Nola] chats were not converted yet: {e}"); }
     if let Err((code, e)) = crate::model_control::profiles::move_parameters_to_catalog(&store).and_then(|()| crate::model_control::profiles::share_declarations(&store)) { eprintln!("[Nola] model settings were not moved yet: {code}: {e}"); }
     let home = Some(default_home_dir());
     let suite = Arc::new(ModulesSuite::new(store.clone(), workspace.clone(), home.clone()));
@@ -309,7 +315,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "mcp" => {
                 // Everything after `--` is the command of the server.
                 let split = opts.double_dash_pos.map_or(rest.len(), |at| at.saturating_sub(1).min(rest.len()));
-                project_cmd::handle_mcp_cmd(&store, &suite, &db_path, &workspace, &rest[..split], opts.double_dash_pos.map(|_| &rest[split..]))
+                project_cmd::handle_mcp_cmd(&store, &suite, &workspace, &rest[..split], opts.double_dash_pos.map(|_| &rest[split..]))
             }
             "doctor" => project_cmd::handle_doctor_cmd(&store, &db_path, &workspace),
             "review" => {

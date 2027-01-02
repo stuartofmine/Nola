@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
+/// What belongs to this chat. What holds for all chats is in the settings of the app.
 struct ChatMoreSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var container: ServiceContainer
 
     let selectedModel: ModelInfo?
     let contextUsage: ConversationContextUsage?
@@ -17,27 +19,18 @@ struct ChatMoreSettingsSheet: View {
     @Binding var hybridCalendarEnabled: Bool
     @Binding var hybridDataSourcesHostID: String?
     @Binding var permissionMode: ApplePermissionMode
-    @Binding var autoCompactTriggerPercent: Int
-    @Binding var responseStyle: PromptResponseStyle?
+    @Binding var responseStyle: String?
     let onOpenContextSettings: () -> Void
-    let onOpenSkillLibrary: () -> Void
     let onForgetHostPairing: (IOSHostPairingTarget) throws -> Void
-    var promptTemplates: [PromptTemplate] = []
-    var selectedPromptTemplateID: UUID? = nil
-    var onSelectPromptTemplate: (UUID?) throws -> Void = { _ in }
     var embeddedInNavigationStack: Bool = false
     var contextDestination: (() -> AnyView)? = nil
-    var skillLibraryDestination: (() -> AnyView)? = nil
-    var onDismissSheet: (() -> Void)? = nil
     var executionBackendPicker: AnyView? = nil
 
     @State private var hostCheck: (url: URL, pairing: IOSHostPairingTarget?)?
     @State private var pairingToForget: IOSHostPairingTarget?
     @State private var statusMessage: String?
     @State private var errorMessage: String?
-    @State private var showPersonalIntelligence = false
     @State private var showContextDestination = false
-    @State private var showSkillLibraryDestination = false
     @State private var generationEditorPreventsDismiss = false
     @State private var generationEditorActive = false
 
@@ -59,11 +52,10 @@ struct ChatMoreSettingsSheet: View {
     var body: some View {
         Form {
             Group {
-                conversationSection
-                if selectedModel?.isWebBackend != true { modelParametersSection }
-                executionSection
-                intelligenceSection
-                globalSection
+                contextSection
+                modelSection
+                permissionSection
+                if selectedModel?.isWebBackend == true { computerSection }
             }
             .listRowBackground(DesignTokens.surfaceColor)
             .listRowSeparatorTint(DesignTokens.borderColor)
@@ -97,26 +89,15 @@ struct ChatMoreSettingsSheet: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.18)) { statusMessage = nil }
         }
-        .navigationDestination(isPresented: $showPersonalIntelligence) { PersonalIntelligenceDashboardView(embedded: true) }
         .navigationDestination(isPresented: $showContextDestination) { if let contextDestination { contextDestination() } }
-        .navigationDestination(isPresented: $showSkillLibraryDestination) { if let skillLibraryDestination { skillLibraryDestination() } }
     }
 
-    private var conversationSection: some View {
+    private var contextSection: some View {
         Section {
-            Picker(tr("chat.more_settings.response_style", "Response style", comment: "Response style picker title"), selection: $responseStyle) {
-                Text(tr("chat.style.inherit_model", "Use model default", comment: "Inherit model response style")).tag(Optional<PromptResponseStyle>.none)
-                ForEach(PromptResponseStyle.allCases) { style in Text(style.displayName).tag(Optional(style)) }
-            }
-            .pickerStyle(.menu)
-            Picker(tr("chat.more_settings.permission_mode", "Permission mode", comment: "Permission mode picker title"), selection: $permissionMode) {
-                ForEach(ApplePermissionMode.allCases) { mode in Text(mode.title).tag(mode) }
-            }
             Button {
                 if contextDestination != nil { showContextDestination = true } else { onOpenContextSettings() }
             } label: {
                 HStack(spacing: 12) {
-                    settingsIcon("nola-overview")
                     VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
                         Text(tr("chat.more_settings.scope.current", "Context and memory", comment: "Current conversation settings entry")).foregroundStyle(.primary)
                         if let contextUsage, contextUsage.hasCommittedTokenTotals {
@@ -124,76 +105,30 @@ struct ChatMoreSettingsSheet: View {
                             let prompt = ApplePromptUsage(used: contextUsage.totalTokens, limit: contextUsage.estimatedTokenLimit)
                             Text(verbatim: "\(estimate)\(prompt.ratio) · \(prompt.percentText)")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            ProgressView(value: prompt.fraction)
-                                .tint(contextUsage.percentage >= autoCompactTriggerPercent ? DesignTokens.warningColor : DesignTokens.primaryColor)
                         }
                     }
+                    Spacer(minLength: 8)
                     Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 14, height: 14).foregroundStyle(.tertiary).accessibilityHidden(true)
+                        .frame(width: 13, height: 13).foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
             .accessibilityIdentifier("chat.more_settings.context")
+        }
+    }
+
+    private var permissionSection: some View {
+        Section {
+            NolaSlidingTabs(
+                items: ApplePermissionMode.allCases, selected: permissionMode,
+                title: { $0.title }, identifier: { "permission-mode-\($0.rawValue)" }, select: { permissionMode = $0 }
+            )
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
         } header: {
-            HStack {
-                Text("chat.more_settings.conversation.header").fixedSize(horizontal: true, vertical: false)
-                Spacer()
-                if let selectedModel {
-                    Text(verbatim: selectedModel.name).textCase(nil).foregroundStyle(.primary)
-                        .lineLimit(2).multilineTextAlignment(.trailing).truncationMode(.middle)
-                }
-            }
+            Text(tr("chat.more_settings.permission_mode", "Permission mode", comment: "Permission mode picker title"))
         } footer: {
             Text(permissionMode.detail)
-        }
-    }
-
-    private func settingsIcon(_ name: String) -> some View {
-        Image(name).renderingMode(.template).resizable().scaledToFit()
-            .frame(width: 21, height: 21).foregroundStyle(DesignTokens.primaryColor)
-            .accessibilityHidden(true)
-    }
-
-    private var intelligenceSection: some View {
-        Section {
-            Button { showPersonalIntelligence = true } label: {
-                Label { Text("chat.more_settings.scope.intelligence").foregroundStyle(.primary) } icon: { settingsIcon("nola-brain") }
-            }
-            Button {
-                if skillLibraryDestination != nil { showSkillLibraryDestination = true } else { onOpenSkillLibrary() }
-            } label: {
-                Label { Text("chat.more_settings.scope.skills").foregroundStyle(.primary) } icon: { settingsIcon("nola-puzzle") }
-            }
-        } header: {
-            Text(tr("chat.more_settings.intelligence.header", "Intelligence and knowledge", comment: "Intelligence section header"))
-        } footer: {
-            Text(tr("chat.more_settings.intelligence.footer", "Personal intelligence learns across conversations. Skills are reusable capabilities available throughout the app.", comment: "Intelligence section footer"))
-        }
-    }
-
-    private var globalSection: some View {
-        Section {
-            NavigationLink { IOSPermissionsAndDataView() } label: {
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(tr("settings.navigation.permissionsAndData", "Permissions & Data", comment: "Permissions and data settings entry")).foregroundStyle(.primary)
-                        Text(tr("chat.more_settings.permissions_and_data.hint", "Manage global trust tiers, PII redaction, tool policies, and saved rules.", comment: "Permissions and data redirect hint"))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                } icon: { settingsIcon("nola-shield") }
-            }
-            .accessibilityIdentifier("chat.more_settings.permissions_and_data")
-
-            Button {
-                if let onDismissSheet { onDismissSheet() } else { dismiss() }
-                NotificationCenter.default.post(name: .nolaOpenSettingsTab, object: nil)
-            } label: {
-                Label { Text("chat.more_settings.scope.global").foregroundStyle(.primary) } icon: { settingsIcon("nola-settings") }
-            }
-        } header: {
-            Text(tr("chat.more_settings.global.header", "Security & global settings", comment: "Global security and settings section header"))
-        } footer: {
-            Text("chat.more_settings.immediate_changes")
         }
     }
 
@@ -215,9 +150,10 @@ struct ChatMoreSettingsSheet: View {
         }
     }
 
-    private var modelParametersSection: some View {
+    private var modelSection: some View {
         Section {
-            if let selectedModel {
+            ChatReplyStyleRow(core: container.applicationRuntime, style: $responseStyle)
+            if let selectedModel, !selectedModel.isWebBackend {
                 if !selectedModel.isLocal {
                     NavigationLink {
                         IOSConversationGenerationSettingsView(
@@ -228,117 +164,103 @@ struct ChatMoreSettingsSheet: View {
                             onSave: onSaveGenerationOverride
                         )
                     } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(tr("chat.more_settings.conversation_model_limits", "Conversation model limits", comment: "Per-conversation model parameter editor"))
-                                if conversationGenerationOverride.isEmpty {
-                                    Text("chat.style.inherit_model").font(.subheadline).foregroundStyle(.secondary)
-                                } else {
-                                    VStack(spacing: 2) {
-                                        if let window = conversationGenerationOverride.maxContextLength {
-                                            LabeledContent("model.parameters.max_context_length", value: window.formatted())
-                                        }
-                                        if let output = conversationGenerationOverride.maxOutputTokens {
-                                            LabeledContent("model.parameters.max_output_tokens", value: output.formatted())
-                                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(tr("chat.more_settings.conversation_model_limits", "Conversation model limits", comment: "Per-conversation model parameter editor"))
+                            if conversationGenerationOverride.isEmpty {
+                                Text("chat.style.inherit_model").font(.subheadline).foregroundStyle(.secondary)
+                            } else {
+                                VStack(spacing: 2) {
+                                    if let window = conversationGenerationOverride.maxContextLength {
+                                        LabeledContent("model.parameters.max_context_length", value: window.formatted())
                                     }
-                                    .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                                    if let output = conversationGenerationOverride.maxOutputTokens {
+                                        LabeledContent("model.parameters.max_output_tokens", value: output.formatted())
+                                    }
                                 }
+                                .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                             }
-                        } icon: { settingsIcon("nola-tune") }
+                        }
                     }
                     .accessibilityIdentifier("chat-conversation-model-limits")
                 }
                 NavigationLink {
                     ModelParametersView(modelID: selectedModel.id, displayName: selectedModel.name, isLocal: selectedModel.isLocal).id(selectedModel.id)
                 } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(tr("chat.more_settings.model_output.advanced", "Advanced model defaults", comment: "Advanced model defaults entry"))
-                            Text(selectedModel.name).font(.caption).foregroundStyle(.secondary)
-                        }
-                    } icon: { settingsIcon("nola-models") }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(tr("chat.more_settings.model_output.advanced", "Advanced model defaults", comment: "Advanced model defaults entry"))
+                        Text(verbatim: selectedModel.name).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .accessibilityIdentifier("chat-model-defaults")
-            } else {
+            } else if selectedModel == nil {
                 Text(tr("chat.more_settings.model.not_selected", "No model selected", comment: "Fallback label when no model is selected")).foregroundStyle(.secondary)
             }
         } header: {
             Text(tr("chat.more_settings.model_output.header", "Model", comment: "Global model output section header"))
         } footer: {
-            if let selectedModel, !selectedModel.isLocal {
+            if let selectedModel, !selectedModel.isLocal, !selectedModel.isWebBackend {
                 Text(tr("chat.more_settings.model_output.scoped_footer", "Conversation limits affect only this conversation; advanced defaults apply to every conversation using the model.", comment: "Distinguishes session overrides from global model defaults"))
-            } else if selectedModel != nil {
+            } else if selectedModel?.isLocal == true {
                 Text(tr("chat.more_settings.model_output.footer", "Advanced defaults are saved for the selected model and apply to every conversation using it.", comment: "Section footer for model and output settings"))
             }
         }
     }
 
-    private var executionSection: some View {
+    private var computerSection: some View {
         Section {
-            if selectedModel?.isWebBackend == true {
-                Text(String(localized: "execution.scope.host")).font(.callout).foregroundStyle(.primary)
-                if let rawURL = selectedModel?.baseURL, let url = URL(string: rawURL), hostCheck?.url == url {
-                    IOSPairedHostSummaryRow(
-                        displayName: hostDisplayName(url),
-                        transportTitle: iosTransportTitle(IOSPairedHostRoster.transportLabel(for: url)),
-                        verified: hostCheck?.pairing != nil,
-                        verifiedLabel: tr("chat.host_pairing.verified", "Verified", comment: "Verified host identity status"),
-                        unverifiedLabel: tr("chat.host_pairing.unverified", "Not verified", comment: "Unverified host identity status")
-                    )
-                    .listRowSeparator(.hidden)
-                    .accessibilityIdentifier("chat.host.connection.summary")
-                }
-                if let pairing = hostCheck?.pairing, selectedModel?.baseURL.flatMap(URL.init(string:)) == pairing.url {
-                    if let executionBackendPicker { executionBackendPicker }
-                    Toggle(tr("chat.more_settings.hybrid_device_tools", "Allow host to request device tools", comment: "Hybrid device tools toggle"), isOn: $hybridDeviceToolsEnabled)
-                        .accessibilityIdentifier("chat.host.device_tools")
-                    Text(tr("chat.more_settings.hybrid_device_tools.hint", "Each request still requires approval. Device results may be returned to this host session only.", comment: "Hybrid device tools toggle hint"))
+            Text(String(localized: "execution.scope.host")).font(.callout).foregroundStyle(.primary)
+            if let rawURL = selectedModel?.baseURL, let url = URL(string: rawURL), hostCheck?.url == url {
+                IOSPairedHostSummaryRow(
+                    displayName: hostDisplayName(url),
+                    transportTitle: iosTransportTitle(IOSPairedHostRoster.transportLabel(for: url)),
+                    verified: hostCheck?.pairing != nil,
+                    verifiedLabel: tr("chat.host_pairing.verified", "Verified", comment: "Verified host identity status"),
+                    unverifiedLabel: tr("chat.host_pairing.unverified", "Not verified", comment: "Unverified host identity status")
+                )
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("chat.host.connection.summary")
+            }
+            if let pairing = hostCheck?.pairing, selectedModel?.baseURL.flatMap(URL.init(string:)) == pairing.url {
+                if let executionBackendPicker { executionBackendPicker }
+                Toggle(tr("chat.more_settings.hybrid_device_tools", "Allow host to request device tools", comment: "Hybrid device tools toggle"), isOn: $hybridDeviceToolsEnabled)
+                    .accessibilityIdentifier("chat.host.device_tools")
+                Text(tr("chat.more_settings.hybrid_device_tools.hint", "Each request still requires approval. Device results may be returned to this host session only.", comment: "Hybrid device tools toggle hint"))
+                    .font(.subheadline).foregroundStyle(.primary)
+                if hybridDeviceToolsEnabled {
+                    Toggle(isOn: $hybridFilesEnabled) { Label(tr("chat.hybrid.files", "Selected files", comment: "Hybrid files capability"), systemImage: "doc") }
+                    Toggle(isOn: $hybridClipboardEnabled) { Label(tr("chat.hybrid.clipboard", "Clipboard", comment: "Hybrid clipboard capability"), systemImage: "doc.on.clipboard") }
+                    Toggle(isOn: $hybridLocationEnabled) { Label(tr("chat.hybrid.location", "Approximate location", comment: "Hybrid location capability"), systemImage: "location") }
+                    Toggle(isOn: $hybridCalendarEnabled) { Label(tr("chat.hybrid.calendar", "Calendar", comment: "Hybrid calendar capability"), systemImage: "calendar") }
+                    Toggle(isOn: Binding(
+                        get: { hybridDataSourcesHostID == pairing.hostID },
+                        set: { hybridDataSourcesHostID = $0 ? pairing.hostID : nil }
+                    )) { Label(String(localized: "data_sources.title"), systemImage: "tray.full") }
+                    .accessibilityIdentifier("chat.host.data_sources")
+                    Text(tr("chat.hybrid.capabilities.hint", "Only selected capabilities are shown to the host model. Every action still requires confirmation.", comment: "Hybrid capability list hint"))
                         .font(.subheadline).foregroundStyle(.primary)
-                    if hybridDeviceToolsEnabled {
-                        Toggle(isOn: $hybridFilesEnabled) { Label(tr("chat.hybrid.files", "Selected files", comment: "Hybrid files capability"), systemImage: "doc") }
-                        Toggle(isOn: $hybridClipboardEnabled) { Label(tr("chat.hybrid.clipboard", "Clipboard", comment: "Hybrid clipboard capability"), systemImage: "doc.on.clipboard") }
-                        Toggle(isOn: $hybridLocationEnabled) { Label(tr("chat.hybrid.location", "Approximate location", comment: "Hybrid location capability"), systemImage: "location") }
-                        Toggle(isOn: $hybridCalendarEnabled) { Label(tr("chat.hybrid.calendar", "Calendar", comment: "Hybrid calendar capability"), systemImage: "calendar") }
-                        Toggle(isOn: Binding(
-                            get: { hybridDataSourcesHostID == pairing.hostID },
-                            set: { hybridDataSourcesHostID = $0 ? pairing.hostID : nil }
-                        )) { Label(String(localized: "data_sources.title"), systemImage: "tray.full") }
-                        .accessibilityIdentifier("chat.host.data_sources")
-                        Text(tr("chat.hybrid.capabilities.hint", "Only selected capabilities are shown to the host model. Every action still requires confirmation.", comment: "Hybrid capability list hint"))
-                            .font(.subheadline).foregroundStyle(.primary)
-                    }
-                    Button(role: .destructive) { pairingToForget = pairing } label: {
-                        Label(tr("chat.host_pairing.forget", "Forget host pairing", comment: "Forget paired host action"), systemImage: "xmark.shield")
-                    }
-                    .tint(.red)
-                    .accessibilityIdentifier("chat.host_pairing.forget")
-                    .confirmationDialog(tr("chat.host_pairing.forget.confirm.title", "Forget this host pairing?", comment: "Forget pairing confirmation title"),
-                                        isPresented: Binding(get: { pairingToForget != nil }, set: { if !$0 { pairingToForget = nil } }),
-                                        titleVisibility: .visible, presenting: pairingToForget) { target in
-                        Button(tr("chat.host_pairing.forget.confirm.action", "Forget pairing", comment: "Confirm forget pairing action"), role: .destructive) {
-                            do {
-                                try onForgetHostPairing(target)
-                                hostCheck = (target.url, nil)
-                            } catch { errorMessage = error.localizedDescription }
-                        }
-                        .accessibilityIdentifier("chat.host_pairing.forget.confirm.action")
-                        Button(tr("common.cancel", "Cancel", comment: "Cancel action"), role: .cancel) {}
-                    } message: { _ in
-                        Text(tr("chat.host_pairing.forget.confirm.message", "Nola will clear the trusted host identity. Conversations remain on this device.", comment: "Forget pairing confirmation message"))
-                    }
-                } else if let check = hostCheck, selectedModel?.baseURL.flatMap(URL.init(string:)) == check.url {
-                    Text(String(localized: "chat.host.reconnect_bound")).font(.callout).foregroundStyle(.primary)
                 }
-            }
-            Picker(tr("chat.more_settings.auto_compact_trigger", "Auto-compact trigger", comment: "Auto-compact threshold setting"),
-                   selection: $autoCompactTriggerPercent) {
-                ForEach(CorePresentationPolicy.compactionChoices(including: autoCompactTriggerPercent), id: \.self) { pct in
-                    Text(verbatim: "\(pct)%").tag(pct)
+                Button(role: .destructive) { pairingToForget = pairing } label: {
+                    Label(tr("chat.host_pairing.forget", "Forget host pairing", comment: "Forget paired host action"), systemImage: "xmark.shield")
                 }
+                .tint(.red)
+                .accessibilityIdentifier("chat.host_pairing.forget")
+                .confirmationDialog(tr("chat.host_pairing.forget.confirm.title", "Forget this host pairing?", comment: "Forget pairing confirmation title"),
+                                    isPresented: Binding(get: { pairingToForget != nil }, set: { if !$0 { pairingToForget = nil } }),
+                                    titleVisibility: .visible, presenting: pairingToForget) { target in
+                    Button(tr("chat.host_pairing.forget.confirm.action", "Forget pairing", comment: "Confirm forget pairing action"), role: .destructive) {
+                        do {
+                            try onForgetHostPairing(target)
+                            hostCheck = (target.url, nil)
+                        } catch { errorMessage = error.localizedDescription }
+                    }
+                    .accessibilityIdentifier("chat.host_pairing.forget.confirm.action")
+                    Button(tr("common.cancel", "Cancel", comment: "Cancel action"), role: .cancel) {}
+                } message: { _ in
+                    Text(tr("chat.host_pairing.forget.confirm.message", "Nola will clear the trusted host identity. Conversations remain on this device.", comment: "Forget pairing confirmation message"))
+                }
+            } else if let check = hostCheck, selectedModel?.baseURL.flatMap(URL.init(string:)) == check.url {
+                Text(String(localized: "chat.host.reconnect_bound")).font(.callout).foregroundStyle(.primary)
             }
-            .pickerStyle(.menu)
-            .accessibilityIdentifier("chat.preferences.compaction")
             if let s = hostComputerUseStatus {
                 hostStatusBlock(
                     title: tr("chat.more_settings.computer_use.title", "Computer-use host", comment: "Computer-use host status title"),
@@ -381,8 +303,30 @@ struct ChatMoreSettingsSheet: View {
     private func settingValueRow(title: String, value: String) -> some View {
         HStack { Text(title); Spacer(); Text(value).font(.caption).foregroundColor(.secondary) }
     }
+}
 
+private struct ChatReplyStyleRow: View {
+    @Binding var style: String?
+    @StateObject private var model: AppleAnsweringPresentation
+    @Environment(\.locale) private var locale
 
+    init(core: IOSApplicationRuntime, style: Binding<String?>) {
+        _style = style
+        _model = StateObject(wrappedValue: AppleAnsweringPresentation(core))
+    }
+
+    var body: some View {
+        let words = AppleAnsweringText(locale), styles = model.answering?.styles ?? []
+        let forAll = styles.first { $0.id == model.answering?.style }.map { " · " + $0.name } ?? ""
+        Picker(words("style"), selection: $style) {
+            Text(verbatim: words("sameAsAll") + forAll).tag(String?.none)
+            ForEach(styles) { Text(verbatim: $0.name).tag(Optional($0.id)) }
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("chat-settings-style")
+        .task { model.load() }
+        .onCoreChange([.settings]) { model.load() }
+    }
 }
 
 nonisolated struct IOSConversationGenerationDraft: Equatable {

@@ -84,12 +84,14 @@ nonisolated struct MacExtensionItem: Identifiable, Hashable, Sendable {
     let id: String; let kind: Kind; let source: Source; let title: String
     let detail: String; let path: String?; let isEnabled: Bool; let mcpSummary: MacMCPCapabilitySummary?
     let mcpRevision: Int64?
+    /// The record in Core. A server that is only in a file of this Mac has none.
+    let mcpServerID: String?
 
     init(
         id: String, kind: Kind, source: Source, title: String, detail: String,
-        path: String?, isEnabled: Bool, mcpSummary: MacMCPCapabilitySummary? = nil, mcpRevision: Int64? = nil
+        path: String?, isEnabled: Bool, mcpSummary: MacMCPCapabilitySummary? = nil, mcpRevision: Int64? = nil, mcpServerID: String? = nil
     ) {
-        self.mcpRevision = mcpRevision
+        self.mcpRevision = mcpRevision; self.mcpServerID = mcpServerID
         self.id = id; self.kind = kind; self.source = source; self.title = title
         self.detail = detail; self.path = path; self.isEnabled = isEnabled; self.mcpSummary = mcpSummary
     }
@@ -124,7 +126,23 @@ nonisolated struct MacMCPCapabilitySummary: Hashable, Sendable {
     enum State: String, Hashable, Sendable { case configured, connected, authorizationRequired, unavailable }
     let state: State; let protocolVersion: String?
     let tools: [String]; let resources: [String]; let resourceTemplates: [String]; let prompts: [String]
-    static let configured = MacMCPCapabilitySummary(state: .configured, protocolVersion: nil, tools: [], resources: [], resourceTemplates: [], prompts: [])
+    let core: AppleMCPServerState?
+    static let configured = MacMCPCapabilitySummary(nil)
+
+    init(_ core: AppleMCPServerState?) {
+        self.core = core
+        state = switch core?.condition {
+        case .available: .connected
+        case .signInNeeded: .authorizationRequired
+        case .unavailable: .unavailable
+        case .unknown, nil: .configured
+        }
+        protocolVersion = core?.protocolVersion
+        tools = core?.tools?.keys.sorted() ?? []
+        resources = core?.resources?.keys.sorted() ?? []
+        resourceTemplates = core?.resourceTemplates?.keys.sorted() ?? []
+        prompts = core?.prompts?.keys.sorted() ?? []
+    }
     var capabilityCount: Int { tools.count + resources.count + resourceTemplates.count + prompts.count }
 }
 
@@ -546,23 +564,23 @@ actor MacExtensionsService {
             let normalized = macExtensionStrippingLegacyDigest(skill.id)
             if skillEnabledByID[normalized] == nil { skillEnabledByID[normalized] = skill.enabled }
         }
-        var mcpEnabledByNormalizedID: [String: Bool] = [:]
+        var mcpByNormalizedID: [String: MacCanonicalMCPServer] = [:]
         for server in mcpServers where server.deletedAtMs == nil {
             let normalized = macExtensionStrippingLegacyDigest(server.id)
-            if mcpEnabledByNormalizedID[normalized] == nil { mcpEnabledByNormalizedID[normalized] = server.enabled }
+            if mcpByNormalizedID[normalized] == nil { mcpByNormalizedID[normalized] = server }
         }
         var items = includeSkills ? try MacBuiltInSkillRegistry.extensionItems(store: store, skills: skills) + MacBuiltInSkillRegistry.coreItems(skills) : []
         if let workspaceURL {
             if includeSkills {
                 items.append(contentsOf: scanSkills(root: workspaceURL, source: .workspace, limit: 120, isDedicatedSkillsDirectory: false, skillEnabledByID: skillEnabledByID))
             }
-            items.append(contentsOf: scanKnownExtensions(root: workspaceURL, source: .workspace, mcpEnabledByNormalizedID: mcpEnabledByNormalizedID, kinds: kinds, fileManager: fileManager))
+            items.append(contentsOf: scanKnownExtensions(root: workspaceURL, source: .workspace, mcpByNormalizedID: mcpByNormalizedID, kinds: kinds, fileManager: fileManager))
         }
         let globalSkills = MacAppEnvironment.shared.skillsDirectory
         if includeSkills, fileManager.fileExists(atPath: globalSkills.path) {
             items.append(contentsOf: scanSkills(root: globalSkills, source: .global, limit: 80, isDedicatedSkillsDirectory: true, skillEnabledByID: skillEnabledByID))
         }
-        items.append(contentsOf: scanKnownExtensions(root: fileManager.homeDirectoryForCurrentUser, source: .global, mcpEnabledByNormalizedID: mcpEnabledByNormalizedID, kinds: kinds, fileManager: fileManager))
+        items.append(contentsOf: scanKnownExtensions(root: fileManager.homeDirectoryForCurrentUser, source: .global, mcpByNormalizedID: mcpByNormalizedID, kinds: kinds, fileManager: fileManager))
         items.append(contentsOf: skills.compactMap { skill in
             guard let source = skill.gitHubSourceURL else { return nil }
             return MacExtensionItem(id: "managed-skill:" + skill.id, kind: .skill, source: .global, title: skill.displayName,
@@ -729,7 +747,7 @@ actor MacExtensionsService {
         servers.filter { $0.deletedAtMs == nil && !$0.id.contains(":mcp:") }.map { server in
             MacExtensionItem(id: "managed-mcp:\(server.id)", kind: .mcp, source: .global, title: server.displayName,
                              detail: managedMCPDetail(server), path: nil, isEnabled: server.enabled,
-                             mcpSummary: .configured, mcpRevision: server.revision)
+                             mcpSummary: MacMCPCapabilitySummary(server.state), mcpRevision: server.revision, mcpServerID: server.id)
         }
     }
 
@@ -779,7 +797,7 @@ actor MacExtensionsService {
         }
     }
 
-    nonisolated private static func scanKnownExtensions(root: URL, source: MacExtensionItem.Source, mcpEnabledByNormalizedID: [String: Bool], kinds: Set<MacExtensionItem.Kind>, fileManager: FileManager) -> [MacExtensionItem] {
+    nonisolated private static func scanKnownExtensions(root: URL, source: MacExtensionItem.Source, mcpByNormalizedID: [String: MacCanonicalMCPServer], kinds: Set<MacExtensionItem.Kind>, fileManager: FileManager) -> [MacExtensionItem] {
         var items: [MacExtensionItem] = []
         for relativePath in MacLocalMCPActivationStore.configurationPaths where kinds.contains(.mcp) || kinds.contains(.configuration) {
             let url = root.appendingPathComponent(relativePath)
@@ -789,10 +807,10 @@ actor MacExtensionsService {
                 guard kinds.contains(.mcp) else { continue }
                 for name in mcpNames {
                     let itemID = MacLocalMCPActivationStore.itemID(source: source, configurationURL: url, serverName: name)
-                    let isEnabled = macExtensionTrustedItemID(itemID) ? (mcpEnabledByNormalizedID[macExtensionStrippingLegacyDigest(itemID)] ?? false) : false
+                    let server = macExtensionTrustedItemID(itemID) ? mcpByNormalizedID[macExtensionStrippingLegacyDigest(itemID)] : nil
                     items.append(MacExtensionItem(id: itemID, kind: .mcp, source: source, title: name,
                                                   detail: String(localized: "mac.extensions.state.discovered_configuration") + " · " + relativePath,
-                                                  path: url.path, isEnabled: isEnabled, mcpSummary: .configured))
+                                                  path: url.path, isEnabled: server?.enabled == true, mcpSummary: MacMCPCapabilitySummary(server?.state), mcpServerID: server?.id))
                 }
             } else if kinds.contains(.configuration) {
                 items.append(MacExtensionItem(id: "\(source.rawValue):config:\(url.path)", kind: .configuration, source: source,

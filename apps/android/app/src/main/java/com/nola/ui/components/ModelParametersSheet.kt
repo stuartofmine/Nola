@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -18,7 +17,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -39,7 +37,7 @@ fun ModelParametersContent(
     modelName: String, supportsTopK: Boolean, parameters: ModelParameters,
     onUpdate: (ModelParameters) -> Unit, onDismiss: () -> Unit,
     saving: Boolean = false, error: String? = null, dismissOnSubmit: Boolean = true,
-    draftVersion: Long = 0, onReload: (() -> Unit)? = null, supportsStreamOutput: Boolean = true,
+    draftVersion: Long = 0, onReload: (() -> Unit)? = null,
     reasoningEfforts: List<String> = emptyList(), showBackTopBar: Boolean = false,
     onDirtyChange: ((Boolean) -> Unit)? = null, modifier: Modifier = Modifier,
 ) {
@@ -56,8 +54,6 @@ fun ModelParametersContent(
     var compactThresholdText by rememberSaveable(draftVersion) { mutableStateOf(parameters.compactThresholdTokens?.toString().orEmpty()) }
     val initialReasoning = baseline.reasoningPreference ?: baseline.reasoningTier ?: "automatic"
     var reasoningPreference by rememberSaveable(draftVersion) { mutableStateOf(parameters.reasoningPreference ?: parameters.reasoningTier ?: "automatic") }
-    var enableThinking by rememberSaveable(draftVersion) { mutableStateOf(parameters.enableThinking) }
-    var streamOutput by rememberSaveable(draftVersion) { mutableStateOf(parameters.streamOutput) }
     var customPrompt by rememberSaveable(draftVersion) { mutableStateOf(parameters.customSystemPrompt) }
     var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
     var reloadAfterDiscard by rememberSaveable { mutableStateOf(false) }
@@ -66,7 +62,7 @@ fun ModelParametersContent(
         (if (supportsTopK) topK != (baseline.topK ?: 40) else remoteTopKText.trim() != baseline.topK?.toString().orEmpty()) ||
         maxTokensText != baseline.maxCompletionTokens.toString() || maxContextText != baseline.maxContextTokens.toString() ||
         compactThresholdText != baseline.compactThresholdTokens?.toString().orEmpty() || reasoningPreference != initialReasoning ||
-        enableThinking != baseline.enableThinking || streamOutput != baseline.streamOutput || customPrompt != baseline.customSystemPrompt
+        customPrompt != baseline.customSystemPrompt
     LaunchedEffect(dirty) { onDirtyChange?.invoke(dirty) }
 
     val maxTokensValue = maxTokensText.toIntOrNull()
@@ -84,7 +80,7 @@ fun ModelParametersContent(
         maxTokensText = defaults.maxCompletionTokens.toString(); maxContextText = defaults.maxContextTokens.toString()
         compactThresholdText = defaults.compactThresholdTokens?.toString().orEmpty()
         reasoningPreference = defaults.reasoningPreference ?: defaults.reasoningTier ?: "automatic"
-        enableThinking = defaults.enableThinking; streamOutput = defaults.streamOutput; customPrompt = defaults.customSystemPrompt
+        customPrompt = defaults.customSystemPrompt
     }
     val listState = rememberLazyListState()
     LaunchedEffect(error, saving) { if (error != null && !saving) listState.animateScrollToItem(0) }
@@ -152,23 +148,10 @@ fun ModelParametersContent(
             }
             item {
                 Spacer(Modifier.height(16.dp))
-                SwitchParameterRow(enableThinking, !saving, { enableThinking = it }) {
-                    Text(stringResource(R.string.models_show_thinking), style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(R.string.models_show_thinking_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Spacer(Modifier.height(16.dp))
                 NolaTextField(
                     value = customPrompt, enabled = !saving, onValueChange = { customPrompt = it },
                     label = { Text(stringResource(R.string.models_custom_system_prompt)) }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
                 )
-            }
-            if (supportsStreamOutput) {
-                item {
-                    Spacer(Modifier.height(12.dp))
-                    SwitchParameterRow(streamOutput, !saving, { streamOutput = it }, Modifier.testTag("model-parameters-stream")) {
-                        Text(stringResource(R.string.chat_stream_output))
-                    }
-                }
             }
             item { Spacer(Modifier.height(16.dp)) }
         }
@@ -180,7 +163,7 @@ fun ModelParametersContent(
                     compactThresholdTokens = compactValue,
                     reasoningTier = when { reasoningPreference == initialReasoning -> baseline.reasoningTier; reasoningPreference in REASONING_TIERS -> reasoningPreference; else -> null },
                     reasoningPreference = when { reasoningPreference == initialReasoning -> baseline.reasoningPreference; reasoningPreference in REASONING_TIERS -> null; else -> reasoningPreference },
-                    enableThinking = enableThinking, streamOutput = streamOutput, customSystemPrompt = customPrompt.trim(),
+                    customSystemPrompt = customPrompt.trim(),
                 ))
                 if (dismissOnSubmit) onDismiss()
             },
@@ -199,20 +182,13 @@ fun ModelParametersContent(
 }
 
 @Composable
-private fun SwitchParameterRow(checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier, label: @Composable ColumnScope.() -> Unit) =
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm)).toggleable(checked, enabled, Role.Switch, onCheckedChange).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), content = label)
-        NolaSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
-    }
-
-@Composable
 private fun SliderParameterField(label: String, valueText: String, value: Float, valueRange: ClosedFloatingPointRange<Float>, enabled: Boolean, onValueChange: (Float) -> Unit) =
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
             Text(valueText, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
         }
-        Slider(value = value, onValueChange = onValueChange, valueRange = valueRange, enabled = enabled, modifier = Modifier.fillMaxWidth())
+        NolaSlider(value = value, onValueChange = onValueChange, valueRange = valueRange, enabled = enabled, modifier = Modifier.fillMaxWidth())
     }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -221,7 +197,7 @@ fun ModelParametersSheet(
     modelName: String, supportsTopK: Boolean, parameters: ModelParameters,
     onUpdate: (ModelParameters) -> Unit, onDismiss: () -> Unit,
     saving: Boolean = false, error: String? = null, dismissOnSubmit: Boolean = true,
-    draftVersion: Long = 0, onReload: (() -> Unit)? = null, supportsStreamOutput: Boolean = true, reasoningEfforts: List<String> = emptyList(),
+    draftVersion: Long = 0, onReload: (() -> Unit)? = null, reasoningEfforts: List<String> = emptyList(),
 ) {
     var dirty by remember(draftVersion) { mutableStateOf(false) }
     var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
@@ -233,7 +209,7 @@ fun ModelParametersSheet(
     NolaModalBottomSheet(modifier = Modifier.dismissImeOnBlankTap(), onDismissRequest = requestDismiss, sheetState = sheetState) {
         ModelParametersContent(
             modelName, supportsTopK, parameters, onUpdate, onDismiss, saving, error, dismissOnSubmit,
-            draftVersion, onReload, supportsStreamOutput, reasoningEfforts, showBackTopBar = false,
+            draftVersion, onReload, reasoningEfforts, showBackTopBar = false,
             onDirtyChange = { dirty = it }, modifier = Modifier.fillMaxHeight(0.92f).imePadding().navigationBarsPadding(),
         )
     }

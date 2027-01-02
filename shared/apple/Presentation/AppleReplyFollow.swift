@@ -19,6 +19,8 @@ final class AppleReplyHold {
 
     /// The reader has just sent something. The next reply is new, even if it appears whole.
     func expectReply() { expectsReply = true }
+    /// A saved reply also grows while its chat opens, by its pictures and interfaces. That is not a new reply.
+    func watches(_ id: UUID) -> Bool { expectsReply || reply == id }
 
     /// True in the moment the reply no longer fits and has to stay at its beginning.
     func holds(_ current: UUID, written: Bool, height: CGFloat, viewport: CGFloat,

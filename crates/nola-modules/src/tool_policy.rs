@@ -16,7 +16,12 @@ pub fn network_enabled(store: &Store) -> bool {
 
 /// The rules of work that nobody attends: cautious, and without trust in the files of a project.
 pub fn unattended(store: &Store, workspace: &Path, home: Option<&Path>) -> EffectivePolicy {
-    EffectivePolicy::load(workspace, home, false, Some(PermissionProfile::Cautious), network_enabled(store))
+    unattended_as(store, workspace, home, PermissionProfile::Cautious)
+}
+
+/// The same with the permissions that the person chose for this work.
+pub(crate) fn unattended_as(store: &Store, workspace: &Path, home: Option<&Path>, profile: PermissionProfile) -> EffectivePolicy {
+    EffectivePolicy::load(workspace, home, profile == PermissionProfile::AllowAll, Some(profile), network_enabled(store))
 }
 
 /// Read at execution time, even in a worker without an interactive host. Says whether a script may run.

@@ -59,6 +59,8 @@ struct IOSConversationInspector: View {
     @State private var loading: Bool
     @State private var failed = false
     @State private var retry = 0
+    @State private var changedMeanwhile = false
+    @State private var pause: Task<Void, Never>?
     @State private var supportsGoalControl: Bool
     @State private var pendingGoalControl: AppleGoalControlIntent?
     @State private var goalControlNotice: String?
@@ -288,6 +290,7 @@ struct IOSConversationInspector: View {
             loadedOwner = conversationID; loading = (facts == nil && plan == nil); failed = false
             guard pane != .resources, let owner = conversationID else { loading = false; return }
             repeat {
+                changedMeanwhile = false
                 do {
                     let result = try await loadProgress(owner)
                     guard !Task.isCancelled, conversationID == owner else { return }
@@ -325,8 +328,15 @@ struct IOSConversationInspector: View {
                 let hasTasks = facts?.task_projection?.tasks.values.contains { $0.isActive || $0.view?.tone == "active" } ?? false
                 let active = processingState.blocksInput || hasTasks || pendingGoalControl != nil
                     || ["running", "pending"].contains(facts?.goal_projection?.active?.status ?? "")
-                do { try await Task.sleep(for: .seconds(active ? 3 : 15)) } catch { return }
+                // A change in Core ends the wait, never a read. The wait covers a chat on another computer.
+                guard !changedMeanwhile else { continue }
+                let wait = Task { _ = try? await Task.sleep(for: .seconds(active ? 3 : 15)) }
+                pause = wait
+                await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
             } while !Task.isCancelled
+        }
+        .onCoreChange([.activity, .goals, .conversationState]) {
+            if failed { retry += 1 } else { changedMeanwhile = true; pause?.cancel() }
         }
     }
 

@@ -17,7 +17,7 @@ extension ChatManager {
         guard let model = conversation.selectedModelInfo, model.isWebBackend else { return nil }
         guard let execution = ensureExecutionForConversation(conversationID),
               let provider = execution.remoteSubmissionProviders[conversationID.uuidString]
-                ?? (execution.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider,
+                ?? execution.host,
               provider.matchesUIHost(baseURL: model.baseURL, certificateSHA256: model.tlsCertificateSHA256) else {
             throw IOSApplicationRuntimeError.rejected(NSLocalizedString("chat.host.reconnect_bound", value: "Reconnect to the Host bound to this conversation.", comment: "Reconnect bound host"))
         }
@@ -34,7 +34,7 @@ extension ChatManager {
         let provider: WebAgentProvider?
         if let owner { provider = try uiProvider(conversationID: owner) }
         else if getCurrentModel()?.isWebBackend == true {
-            guard let value = (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider else {
+            guard let value = host else {
                 throw IOSApplicationRuntimeError.rejected("Reconnect the selected Host before choosing an expert.")
             }
             provider = value
@@ -106,14 +106,6 @@ extension ChatManager {
         execution.discardLocalGoalControl()
     }
 
-
-    func enabledLocalSkillSnapshots() -> [IOSAgentSkillSnapshot] {
-        container.chatMemoryProfileStore.loadProfile().uploadedSkills.filter(\.enabled).map {
-            IOSAgentSkillSnapshot(id: $0.id.uuidString, name: $0.name, summary: $0.description,
-                instructions: $0.content, version: $0.version, requiredTools: $0.requiredTools ?? [],
-                validationSteps: $0.validationSteps ?? [], packageReference: $0.packageReference)
-        }
-    }
 
     func controlLocalGoal(_ control: AppleGoalControl?) async throws -> Bool {
         guard let owner = currentConversationId, isConversationExecution,
@@ -410,6 +402,8 @@ extension ChatManager {
     func submitUIInteraction(_ input: AppleUISubmission<AgentCoreJSONValue>) async -> AppleUISubmissionOutcome<AgentCoreJSONValue> {
         do {
             let source = try uiIntentSource(identity: input.interaction.identity)
+            // A click that only changes the interface sends nothing, so there is nothing to look up after a break.
+            if input.interaction.action?.isLocal == true { return await deliverUIInteraction(input, source: source) }
             let journal = uiIntentJournal
             try journal.stage(input, source: source)
             let outcome = await deliverUIInteraction(input, source: source)
@@ -552,7 +546,7 @@ extension ChatManager {
                     try Task.checkCancellation()
                     guard !self.remoteUIWakeSuppressed, self.remoteObservationForeground, self.currentConversationId == conversationID,
                           try self.uiProvider(conversationID: conversationID)?.uiIntentSource == provider.uiIntentSource,
-                          ((self.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider)?.uiIntentSource == provider.uiIntentSource else { return }
+                          self.host?.uiIntentSource == provider.uiIntentSource else { return }
                     self.remoteQueuedUIIdentity = .init(queuedSubmissionID: head.command_id,
                         userMessageID: "ui:\(head.command_id):user")
                     defer { self.remoteQueuedUIIdentity = nil }
@@ -659,8 +653,7 @@ extension ChatManager {
             throw IOSApplicationRuntimeError.rejected("Invalid queued UI input identity")
         }
         let item = try envelope.item(commandID: commandID)
-        queuedUIInput = (.init(commandID: commandID, leaseOwner: leaseOwner, deliveryAttempt: lease.delivery_attempt),
-            .init(queuedSubmissionID: commandID, userMessageID: item.id))
+        queuedUIInput = .init(queuedSubmissionID: commandID, userMessageID: item.id)
         defer { queuedUIInput = nil }
         _ = try await processMessage(item.action.summary, inputOrigin: .interactiveUser)
     }

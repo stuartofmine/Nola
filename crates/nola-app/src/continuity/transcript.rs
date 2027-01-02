@@ -44,7 +44,7 @@ fn one_line(value: &str) -> String {
         .collect()
 }
 
-fn label(lang: TuiLocale, role: &str) -> &'static str {
+pub(crate) fn label(lang: TuiLocale, role: &str) -> &'static str {
     if role == "user" {
         lang.pick([
             "You",

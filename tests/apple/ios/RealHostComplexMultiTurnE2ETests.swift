@@ -81,8 +81,6 @@ final class RealHostComplexMultiTurnE2ETests: XCTestCase {
             prefs["expected_parent_message_id"] = parent
         }
         return ModelInput(
-            dateRange: .init(start: "2026-12-03", end: "2026-12-03"),
-            candidates: [],
             userPrefs: prefs
         )
     }

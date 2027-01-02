@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaAlertDialog
 import com.nola.ui.components.NolaMenu
 import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.NolaTextField
@@ -237,7 +238,7 @@ internal fun WorkerPairingContent(
         }
     }
     removing?.let { record ->
-        AlertDialog(
+        NolaAlertDialog(
             onDismissRequest = { removing = null },
             title = { Text(workerCopy("revokePair")) },
             text = {

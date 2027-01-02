@@ -121,8 +121,9 @@ class ScheduledActionRepositoryImpl @Inject constructor(
     override suspend fun create(action: ScheduledActionEntity) = definitionWrites.withLock { save(action) }
 
     private suspend fun save(action: ScheduledActionEntity, expectedRevision: Long? = null) = withContext(Dispatchers.IO) {
-        val host = com.nola.core.AndroidAgentPermissionBroker(context).runtimeIdentity("automation-definition").hostId
-            ?: error("Automation needs an identified local Host")
+        val device = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID)?.trim()
+        check(!device.isNullOrEmpty()) { "Automation needs an identified local Host" }
+        val host = "android-device:$device"
         val dataSourceBindings = action.sourceReferences()
         applicationRuntime.saveAutomationDefinition(action.id, action.name, action.enabled, buildJsonObject {
             put("url", action.url); put("format", action.format); put("frequency", action.scheduleFrequency)

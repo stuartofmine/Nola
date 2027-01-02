@@ -46,7 +46,6 @@ class PreferenceDataStore @Inject constructor(
         private val KEY_HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
         private val KEY_ONBOARDING_RUNTIME_CHOICE = stringPreferencesKey("onboarding_runtime_choice")
         private val KEY_ONBOARDING_PLANNED_SOURCES = stringPreferencesKey("onboarding_planned_sources")
-        private val KEY_BACKEND_BASE_URL = stringPreferencesKey("backend_base_url")
         private val KEY_WEB_HOST_BASE_URL = stringPreferencesKey("web_host_base_url")
         private val KEY_WEB_HOST_ID = stringPreferencesKey("web_host_id")
         private val KEY_WEB_HOST_CERTIFICATE_SHA256 = stringPreferencesKey("web_host_certificate_sha256")
@@ -54,7 +53,6 @@ class PreferenceDataStore @Inject constructor(
         private val KEY_ACTIVE_WEB_HOST_ID = stringPreferencesKey("active_web_host_id")
         private val KEY_DEFAULT_MODEL_SELECTION = stringPreferencesKey("default_model_selection")
         private val KEY_CLIENT_UUID = stringPreferencesKey("client_uuid")
-        private val KEY_AGENT_MODE_ENABLED = booleanPreferencesKey("agent_mode_enabled")
         private val KEY_AGENT_PERMISSION_PROFILE = stringPreferencesKey("agent_permission_profile")
         private val KEY_HYBRID_DEVICE_TOOLS_ENABLED = booleanPreferencesKey("hybrid_device_tools_enabled")
         private val KEY_HYBRID_DEVICE_CAPABILITIES = stringSetPreferencesKey("hybrid_device_capabilities")
@@ -119,8 +117,6 @@ class PreferenceDataStore @Inject constructor(
     }
 
     val hasCompletedOnboarding: Flow<Boolean> = prefFlow(KEY_HAS_COMPLETED_ONBOARDING, false)
-    val backendBaseUrl: Flow<String> = prefFlow(KEY_BACKEND_BASE_URL, "")
-    val backendAccessToken: Flow<String> = store.data.map { secureTokenStore.readBackendAccessToken() ?: "" }
     val webHostBaseUrl: Flow<String> = prefFlow(KEY_WEB_HOST_BASE_URL, "")
     val webHostToken: Flow<String> = store.data.map { secureTokenStore.readWebHostToken() ?: "" }
     val webHostIdentity: Flow<String> = prefFlow(KEY_WEB_HOST_ID, "")
@@ -143,7 +139,6 @@ class PreferenceDataStore @Inject constructor(
     }.distinctUntilChanged()
     val webHostCertificateSha256: Flow<String> = prefFlow(KEY_WEB_HOST_CERTIFICATE_SHA256, "")
     val clientUuid: Flow<String> = prefFlow(KEY_CLIENT_UUID, "")
-    val isAgentModeEnabled: Flow<Boolean> = prefFlow(KEY_AGENT_MODE_ENABLED, false)
 
     internal data class HostDeviceGrants(val identity: String, val enabled: Boolean, val capabilities: Set<String>)
     internal val hostDeviceGrants: Flow<HostDeviceGrants> = store.data.map { p ->
@@ -384,7 +379,6 @@ class PreferenceDataStore @Inject constructor(
         if (savedDefault(prefs)?.str("source") == ModelInfo.ModelSource.WebHost.name) prefs.remove(KEY_DEFAULT_MODEL_SELECTION)
     }
 
-    suspend fun setAgentModeEnabled(enabled: Boolean) = setPref(KEY_AGENT_MODE_ENABLED, enabled)
     /** Earlier versions kept a second default for new chats here. Returns it once; Core holds the only one now. */
     suspend fun takeSavedPermissionDefault(): AndroidAgentPermissionMode? {
         val saved = store.data.first()[KEY_AGENT_PERMISSION_PROFILE] ?: return null
@@ -421,5 +415,4 @@ class PreferenceDataStore @Inject constructor(
         return clientUuid.first().ifBlank { generated }
     }
 
-    suspend fun clearAll() { secureTokenStore.clearAll(); store.edit { it.clear() } }
 }

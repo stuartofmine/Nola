@@ -21,61 +21,20 @@ nonisolated struct AppleCanonicalProductSetting: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated struct AppleCanonicalPendingSyncChange: Codable, Equatable, Sendable {
-    let operationID: String
-    let entityType: String
-    let entityID: String
-    let revision: Int64
-    let deleted: Bool
-    let payloadJSON: String
-    let createdAtMs: Int64
+/// What the last contact with an MCP server showed. Core finds and keeps it.
+nonisolated struct AppleMCPServerState: Decodable, Hashable, Sendable {
+    let availability, error, protocolVersion: String?
+    let signedIn: Bool?
+    let checkedAtMs: Int64?
+    let tools, resources, resourceTemplates, prompts: [String: AppleCoreJSONValue]?
 
     private enum CodingKeys: String, CodingKey {
-        case revision, deleted
-        case operationID = "operation_id"
-        case entityType = "entity_type"
-        case entityID = "entity_id"
-        case payloadJSON = "payload_json"
-        case createdAtMs = "created_at_ms"
+        case availability, error, tools, resources, prompts
+        case protocolVersion = "protocol_version"
+        case signedIn = "signed_in"
+        case checkedAtMs = "checked_at_ms"
+        case resourceTemplates = "resource_templates"
     }
-}
-
-nonisolated struct AppleCanonicalSyncCursor: Codable, Equatable, Sendable {
-    let replicaID: String
-    let cursor: Int64
-    let updatedAtMs: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case cursor
-        case replicaID = "replica_id"
-        case updatedAtMs = "updated_at_ms"
-    }
-}
-
-nonisolated struct AppleCanonicalRemoteSyncChange: Codable, Equatable, Sendable {
-    let cursor: Int64
-    let operationID: String
-    let entityType: String
-    let entityID: String
-    let revision: Int64
-    let deleted: Bool
-    let payloadJSON: String
-    let createdAtMs: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case cursor, revision, deleted
-        case operationID = "operation_id"
-        case entityType = "entity_type"
-        case entityID = "entity_id"
-        case payloadJSON = "payload_json"
-        case createdAtMs = "created_at_ms"
-    }
-}
-
-nonisolated struct AppleCanonicalRemoteSyncPageResult: Codable, Equatable, Sendable {
-    let applied: Int
-    let skipped: Int
-    let cursor: Int64
 }
 
 nonisolated struct AppleCanonicalMCPServer: Codable, Equatable, Sendable {
@@ -87,6 +46,8 @@ nonisolated struct AppleCanonicalMCPServer: Codable, Equatable, Sendable {
     let createdAtMs: Int64
     let updatedAtMs: Int64
     let deletedAtMs: Int64?
+    /// Only what Core answered has one.
+    var state: AppleMCPServerState?
 
     private enum CodingKeys: String, CodingKey {
         case id, enabled, revision
@@ -97,6 +58,23 @@ nonisolated struct AppleCanonicalMCPServer: Codable, Equatable, Sendable {
         case deletedAtMs = "deleted_at_ms"
     }
 }
+
+nonisolated extension AppleCanonicalMCPServer {
+    init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        id = try row.decode(String.self, forKey: .id)
+        displayName = try row.decode(String.self, forKey: .displayName)
+        enabled = try row.decode(Bool.self, forKey: .enabled)
+        configurationJSON = try row.decode(String.self, forKey: .configurationJSON)
+        revision = try row.decode(Int64.self, forKey: .revision)
+        createdAtMs = try row.decode(Int64.self, forKey: .createdAtMs)
+        updatedAtMs = try row.decode(Int64.self, forKey: .updatedAtMs)
+        deletedAtMs = try row.decodeIfPresent(Int64.self, forKey: .deletedAtMs)
+        state = try AppleMCPServerState(from: decoder)
+    }
+}
+
+nonisolated struct AppleMCPSignIn: Decodable, Sendable { let id: String; let address: String? }
 
 nonisolated struct AppleCanonicalModelProfile: Codable, Equatable, Sendable {
     let id: String
@@ -112,9 +90,12 @@ nonisolated struct AppleCanonicalModelProfile: Codable, Equatable, Sendable {
     let createdAtMs: Int64
     let updatedAtMs: Int64
     let deletedAtMs: Int64?
+    /// Core's answer: it only makes pictures or videos, so nobody can chat with it.
+    var onlyMedia: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case id, provider, runtime, selected, enabled, revision
+        case onlyMedia = "only_media"
         case displayName = "display_name"
         case modelName = "model_name"
         case sourceJSON = "source_json"
@@ -169,6 +150,7 @@ nonisolated struct AppleCanonicalModelProfile: Codable, Equatable, Sendable {
         createdAtMs = try container.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? 0
         updatedAtMs = try container.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? createdAtMs
         deletedAtMs = try container.decodeIfPresent(Int64.self, forKey: .deletedAtMs)
+        onlyMedia = try container.decodeIfPresent(Bool.self, forKey: .onlyMedia)
     }
 }
 

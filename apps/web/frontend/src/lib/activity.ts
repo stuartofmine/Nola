@@ -1,5 +1,4 @@
 import { executionConversationRoute } from './results';
-import { stripMarkdownPreview } from './markdown';
 import { formatTaskExecutionTarget } from './v2Chat';
 export type ActivityCursor = {created_at_ms: number; run_id: string};
 export type ActivityOwner = {conversation_id: string; run_id: string; assistant_message_id: string};
@@ -26,7 +25,7 @@ export type ActivityEntry = ActivityOwner & {
 };
 
 export function activitySummaryText(entry: ActivityEntry): string {
-    return stripMarkdownPreview(entry.summary || entry.progress_text || '');
+    return entry.summary || entry.progress_text || '';
 }
 
 export function activityExecutionTarget(entry: ActivityEntry | null | undefined): string {

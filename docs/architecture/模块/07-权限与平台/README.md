@@ -43,27 +43,14 @@ PermissionRequest、Grant、Decision 分离；平台权限适配器不能修改 
 
 ### 共享 Host 工具与客户端权限目录的一致性
 
-执行目录的权威来源是 Rust Host 的 `tools::specs()`；Mac 的
-`MacCoreToolPolicy` 只为权限挑战提供身份绑定能力凭据，不定义另一个执行器。
-它将目录划分为共享文件/进程/编排工具、网络、Mac 日历提醒、托管浏览器、
-原生浏览器及桌面操作。分区必须互斥，合集必须恰好覆盖实际注册工具；
-删除工具时同步删除凭据入口，不能保留旧名字。新增工具须同时具备 Core
-策略元数据，否则不能因 Host 有 handler 就宣称平台已经接通。
+工具目录只有一份，由 Core 的 `ToolRegistry` 在每个回合组成；各客户端没有自己的工具表，也不判断工具是否允许。
 
-`apps/cli/src/tools/platform_catalog_contract_tests.rs` 用实际 Rust 注册结果核对
-Mac 分区集合及 Core 元数据，阻止手写目录继续漂移。Mac 原生测试另外核对
-身份绑定后工具仍在 enabled 集合；集合检查不能替代真实平台执行验收。
-远端开发工具包含后台任务能力，须在凭据中同时声明 background；
-缺少该能力会导致已注册的终端续输与子任务控制被策略层过滤。
+手机本机会话使用同一个 Core。`core_agent_turn.rs` 的 `DESKTOP_ONLY_BUILTIN_TOOLS` 去掉需要终端、桌面或浏览器的工具，
+`device_bridge.rs` 加上手机能提供的工具。客户端用 `device_capabilities` 报告自己具备剪贴板、位置、日历中的哪些，
+配对电脑使用手机时还可以读写用户选定的文件。读取通讯录、日历、提醒事项、健康等数据源时，只提供当前会话允许的来源。
 
-iOS/Android 原生设备目录不注入桌面 shell 或语言服务器；这些工具在连接
-Agent Host 时由该 Host 提供，客户端只呈现授权及结果。Web 同样使用 Host
-执行目录。Core 对 terminal_input、language_service_list/query 明确只接受
-AgentHost 路由，不能用 background/files 能力把它们声明为手机原生、云端或
-浏览器本地处理器；六平台矩阵测试覆盖这些拒绝分支。
-平台可用性不等于用户同意，具体进程/文件、会话所有权以及系统
-授权仍由执行时策略验证。Mac 远端配置投影仍需进一步以实际 Host manifest
-取代客户端推导；本次集合契约不宣称已经解决动态插件目录或远端 OS 差异。
+是否询问用户也由 Core 决定，审批请求带有给人看的内容预览（`spoken_arguments`）。客户端显示请求、取得系统权限并执行，
+再把结果或失败原因交回 Core。平台可用性不等于用户同意，具体文件、会话所有权和系统授权仍在执行时检查。
 
 - [PERMISSION_BOUNDARY_CONTRACT](PERMISSION_BOUNDARY_CONTRACT.md)：包含 CLI 工作区外普通访问、模型主动申请敏感读取审批及 2026-10-20 验证范围。
 - [PERMISSION_CLOSURE](PERMISSION_CLOSURE.md)

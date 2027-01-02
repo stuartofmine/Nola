@@ -87,8 +87,7 @@ pub const GROUPS: &[Group] = &[
         tools: &[
             "web_search",
             "web_fetch",
-            "device_github_skill_find",
-            "device_github_skill_install",
+            "github_skill",
         ],
         context_kinds: &["web_retrieval"],
     },

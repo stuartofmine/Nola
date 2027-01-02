@@ -54,6 +54,34 @@ pub(crate) fn conversation_engine(
     nola_engine::AgentEngine::new(store, registry, caller)
         .with_conversation_runtime(crate::shared_conversation_runtime())
         .with_bot_context(crate::bot_conversation::engine_bot_context)
+        .with_standing_context(crate::answering::blocks)
+}
+
+/// Puts the older messages of a chat into a summary, on request of its person. The model of the chat writes it; where
+/// Core cannot reach that model, the summary is an extract. The same for every client, command and messenger.
+pub(crate) fn compact_now(store: &Store, conversation: &str) -> Result<Value, (&'static str, String)> {
+    let id = crate::runtime_state::resolve_canonical_session_id(store, conversation);
+    if crate::shared_conversation_runtime().is_conversation_active(&id) {
+        return Err(("active_run_in_progress", "cannot compact while a run is active".into()));
+    }
+    let session = store.get_session(&id).map_err(|e| ("storage_error", e.to_string()))?;
+    // Another model must not read a chat only because its own cannot be reached.
+    let route = crate::conversation_model::stored_route(store, &crate::config::load_active_config(store), session.as_ref()).ok();
+    let (client, route) = match route {
+        Some(mut route) => {
+            crate::config::ensure_fresh_route_credentials(store, &mut route);
+            (nola_llm::LlmClient::new(120).ok(), Some(route))
+        }
+        None => (None, crate::conversation_model::context_route(store, None, session.as_ref())),
+    };
+    let mut report = nola_engine::compact_session_now(store, client.as_ref(), route.as_ref(), &id).map_err(|e| ("compaction_error", e))?;
+    let [before, after] = ["before_messages", "after_messages"].map(|key| report[key].as_u64().unwrap_or_default());
+    let usage = crate::daemon::context::build_context_usage_json(store, &id, report["checkpoint_revision"].as_i64().unwrap_or_default());
+    report["context"] = json!({
+        "used_tokens": usage["used_tokens"], "context_window_tokens": usage["context_window_tokens"], "usage_percent": usage["usage_percent"],
+        "replaced_item_count": before.saturating_sub(after), "remaining_item_count": after,
+    });
+    Ok(report)
 }
 
 /// Canonical per-turn resolved policy derived from `SecurityPolicySnapshot`,
@@ -499,9 +527,7 @@ where
         session.is_some(),
         last_synced_seq,
     );
-    if let Some(knowledge_block) = crate::web_api::conversation_knowledge_block(store, conv_id) {
-        effective_prompt = format!("{}\n\n{effective_prompt}", knowledge_block.text);
-    }
+    effective_prompt.insert_str(0, &crate::answering::for_agent(store, conv_id, session.is_some()));
     if let Some(bot_block) = crate::bot_conversation::external_bot_context(store, conv_id, recall_query, &effective_prompt) {
         effective_prompt = format!("{}\n\n{effective_prompt}", bot_block.text);
     }
@@ -649,9 +675,7 @@ where
             // Begin a new conversation and tell the agent what this chat says.
             session = None;
             run_prompt = build_external_agent_history_prompt(store, conv_id, prompt, false, 0);
-            if let Some(knowledge_block) = crate::web_api::conversation_knowledge_block(store, conv_id) {
-                run_prompt = format!("{}\n\n{run_prompt}", knowledge_block.text);
-            }
+            run_prompt.insert_str(0, &crate::answering::for_agent(store, conv_id, false));
             if let Some(bot_block) =
                 crate::bot_conversation::external_bot_context(store, conv_id, recall_query, &run_prompt)
             {

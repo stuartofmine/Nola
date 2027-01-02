@@ -3,6 +3,7 @@
 //! and cancellation-safe turn lifecycle guards.
 
 use crate::json_args::JsonValueExt;
+use crate::reply_writer::{ReplyWriter, Written};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -217,10 +218,10 @@ fn prepare_chat_turn(
     state: &WebServerState, conversation_id: &str, body: Value, caller: TurnCaller,
 ) -> Result<StartedTurn, (u16, Value)> {
     let TurnCaller { crypto_tok, paired_mobile, local_trust, via_handoff: caller_via_handoff, locale } = caller;
-    let WebServerState { store, suite, conversation_runtime: runtime, browser_manager, mcp_manager, pty_manager,
+    let WebServerState { store, suite, conversation_runtime: runtime, browser_manager, pty_manager,
         shell_pipeline, subagent_manager, host_id, .. } = state;
     let (store, runtime, host_id) = (store.clone(), Arc::clone(runtime), host_id.clone());
-    let (suite, browser_manager, mcp_manager) = (Arc::clone(suite), Arc::clone(browser_manager), Arc::clone(mcp_manager));
+    let (suite, browser_manager) = (Arc::clone(suite), Arc::clone(browser_manager));
     let (pty_manager, shell_pipeline, subagent_manager) = (Arc::clone(pty_manager), Arc::clone(shell_pipeline), Arc::clone(subagent_manager));
     let conversation_id = crate::runtime_state::resolve_canonical_session_id(&store, conversation_id);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -252,13 +253,14 @@ fn prepare_chat_turn(
     // privileges and never changes the toolset or explicit stop semantics.
     let resumable = paired_mobile || body["keep_running_on_disconnect"] == true;
     let mut raw_prompt = crate::turn_context::chat_request_text(&body);
+    let mut clicked = None;
     if let Some(id) = body["queued_user_command_id"].as_str() {
         let text = body["client_id"].as_str()
             .filter(|c| !c.is_empty() && body["submission_id"] == id && body["request_digest"].is_string())
             .ok_or_else(|| "queued action identity mismatch".to_owned())
-            .and_then(|c| nola_modules::a2ui::queued_ui_action_text(&store, &super::paired_ui_queue_key(&conversation_id, c), id));
+            .and_then(|c| nola_modules::a2ui::queued_ui_action(&store, &super::paired_ui_queue_key(&conversation_id, c), id));
         match text {
-            Ok(t) => raw_prompt = t,
+            Ok((text, prompt)) => { raw_prompt = text; clicked = Some(prompt); }
             Err(error) => return Err((409, json!({"error": error}))),
         }
     }
@@ -291,18 +293,15 @@ fn prepare_chat_turn(
             }
         }
     } else { None };
-    let mut prompt = raw_prompt.clone();
     let mut selected_expert_ids: Vec<String> = body.arr_any(&["selected_experts", "selectedExperts"])
         .into_iter().flatten()
         .filter_map(|v| v.as_str().or_else(|| v.str_any(&["agent_id", "agentId", "expert_id", "id"])))
         .map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string)
         .collect();
 
-    if let Some(ui_act) = body.get("ui_action").or_else(|| body.get("uiAction")).filter(|v| !v.is_null()) {
-        if let Ok(act_json) = serde_json::to_string(ui_act) {
-            prompt.push_str(&format!("\n\n[UI Action Context]\n{act_json}"));
-        }
-    }
+    let prompt = clicked.unwrap_or_else(|| {
+        nola_modules::a2ui::model_prompt(&raw_prompt, body.get("ui_action").or_else(|| body.get("uiAction")).unwrap_or(&Value::Null))
+    });
 
     let mut cfg = load_active_config(&store);
     let (sess, conv_meta, conversation_settings) = match store.get_session(&conversation_id).and_then(|session| {
@@ -345,6 +344,7 @@ fn prepare_chat_turn(
     };
     let initial_profile = settings.get("permission_profile").and_then(Value::as_str)
         .and_then(|s| PermissionProfile::parse_strict(s).ok());
+    let answering = body["answering"].clone();
     let explicit_auto_recall = body.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]);
     let turn_policy = match crate::turn_context::resolve_session_turn_policy(
         &store, &cfg, &conversation_id, explicit_auto_recall, initial_profile, explicit_body_profile,
@@ -804,9 +804,8 @@ fn prepare_chat_turn(
         let discovered_mcp_tools = if is_external_turn {
             Vec::new()
         } else {
-            crate::tool_catalog::register_mcp(&suite, &mut registry, &mcp_manager, Some(&cancel), &conversation_id, false)
+            crate::tool_catalog::register_mcp(&suite, &mut registry, Some(&cancel), &conversation_id, false)
         };
-        let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
         if !is_external_turn { devices.register(&store, &mut registry, hybrid_device_tools, false); }
         let subagents = {
             let mut guard = subagent_manager.lock().unwrap();
@@ -854,6 +853,9 @@ fn prepare_chat_turn(
 
         let mut frozen_blocks = build_frozen_system_blocks(&effective_workspace_root, &cfg);
         frozen_blocks.extend(collect_conversation_context_blocks(&store, &suite, &conversation_id, &settings));
+        if answering.is_object() {
+            frozen_blocks.extend(crate::answering::told(&store, &conversation_id, route.context_window, &answering));
+        }
         if !requested_experts.is_empty() {
             frozen_blocks.push(crate::turn_context::delegation_block(json!(requested_experts)));
         }
@@ -867,87 +869,23 @@ fn prepare_chat_turn(
             cancel: Arc::clone(&cancel), auto_recall_memory, inbox: Some(inbox),
         };
 
-        let ui_owner = nola_modules::a2ui::UiSurfaceOwner {
-            authority_id: ui_authority_id, conversation_id: conv_id_c.clone(),
-            participant_id: "assistant".into(), context_id: "conversation".into(),
-            originating_run_id: runtime_run_id.clone(), message_id: turn_assistant_msg_id, part_id: String::new(),
-        };
-        let ui_surface_prefix = format!(
-            "ui_{}",
-            runtime_run_id.trim_start_matches("run-").chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect::<String>()
-        );
-        let mut ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
-        let mut visible_text_acc = String::new();
-        let mut committed_visible_text_len: usize = 0;
+        let mut writer = ReplyWriter::new(&store, &runtime, &conv_id_c, &runtime_run_id, &turn_assistant_msg_id, true);
         let mut turn_image_attachments: Vec<Value> = Vec::new();
-
-        // Hot-path SSE emitter: serializes `AgentEvent::TextDelta` directly without intermediate `serde_json::Value`.
-        let emit_streaming_ui_output = |out: nola_modules::intelligent_ui::StreamingUiOutput,
-                                        visible_text_acc: &mut String,
-                                        paired_turn: &mut Option<PairedTurnJournal>| {
-            if !out.visible_text_delta.is_empty() {
-                visible_text_acc.push_str(&out.visible_text_delta);
-                let filtered_ev = AgentEvent::TextDelta { delta: out.visible_text_delta };
-                runtime.apply_event(&conv_id_c, &filtered_ev);
-                if let Some(pt) = paired_turn.as_mut() {
-                    for j_frame in pt.on_agent_event(&store, &filtered_ev) {
-                        send_sse(&tx, &j_frame, crypto_ref);
-                    }
-                }
-                if let Some(bytes) = encode_sse_serializable(&filtered_ev, crypto_ref) {
-                    let _ = tx.send(bytes);
-                }
+        let show = |written: Written, paired_turn: &mut Option<PairedTurnJournal>| match written {
+            Written::Words(words) => {
+                for frame in paired_turn.as_mut().map(|pt| pt.on_agent_event(&store, words)).unwrap_or_default() { send_sse(&tx, &frame, crypto_ref); }
+                // The hot path: no `Value` in between.
+                if let Some(bytes) = encode_sse_serializable(words, crypto_ref) { let _ = tx.send(bytes); }
             }
-            for update in out.updates {
-                let result = if update.is_delete {
-                    nola_modules::a2ui::delete_ui_surface(&store, &conv_id_c, &update.surface_id)
-                } else {
-                    nola_modules::a2ui::render_ui_surface_for_owner(&store, ui_owner.clone(), &update.spec)
-                };
-                if let Ok(Some(snapshot)) = result {
-                    if let Ok(val) = serde_json::to_value(&snapshot) {
-                        runtime.record_ui_surface(&conv_id_c, val.clone());
-                        if let Some(pt) = paired_turn.as_mut() {
-                            for j_frame in pt.publish_ui_surface(&store, &snapshot) {
-                                send_sse(&tx, &j_frame, crypto_ref);
-                            }
-                        }
-                        send_sse(&tx, &json!({ "type": "ui_surface", "snapshot": val }), crypto_ref);
-                    }
-                }
+            Written::Interface(snapshot, saved) => {
+                for frame in paired_turn.as_mut().map(|pt| pt.publish_ui_surface(&store, snapshot)).unwrap_or_default() { send_sse(&tx, &frame, crypto_ref); }
+                send_sse(&tx, &json!({ "type": "ui_surface", "snapshot": saved }), crypto_ref);
             }
         };
 
-        let on_sse_event = |mut ev: AgentEvent| {
-            match &ev {
-                AgentEvent::ModelRetry(notice) => return send_sse(&tx, &retry_frame(notice), crypto_ref),
-                AgentEvent::StreamReset => {
-                    ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
-                    visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len()));
-                }
-                AgentEvent::TextDelta { delta } => {
-                    emit_streaming_ui_output(ui_compiler.push_delta(delta), &mut visible_text_acc, &mut paired_turn);
-                    return;
-                }
-                AgentEvent::ToolStarted { .. } => {
-                    emit_streaming_ui_output(ui_compiler.finish(), &mut visible_text_acc, &mut paired_turn);
-                    committed_visible_text_len = visible_text_acc.len();
-                }
-                AgentEvent::TurnCompleted { final_text, .. } => {
-                    if visible_text_acc.is_empty() && ui_compiler.surface_count() == 0
-                        && ui_compiler.active_surface_id().is_none() && !final_text.is_empty()
-                    {
-                        emit_streaming_ui_output(ui_compiler.push_delta(final_text), &mut visible_text_acc, &mut paired_turn);
-                    }
-                    emit_streaming_ui_output(ui_compiler.finish(), &mut visible_text_acc, &mut paired_turn);
-                }
-                _ => {}
-            }
-            if let AgentEvent::TurnCompleted { final_text, .. } = &mut ev {
-                if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() {
-                    final_text.clone_from(&visible_text_acc);
-                }
-            }
+        let on_sse_event = |ev: AgentEvent| {
+            if let AgentEvent::ModelRetry(notice) = &ev { return send_sse(&tx, &retry_frame(notice), crypto_ref); }
+            let Some(ev) = writer.take(ev, &mut |written| show(written, &mut paired_turn)) else { return };
             runtime.apply_event(&conv_id_c, &ev);
             if let Some(pt) = paired_turn.as_mut() {
                 for j_frame in pt.on_agent_event(&store, &ev) {
@@ -987,7 +925,7 @@ fn prepare_chat_turn(
             engine.run_with_media(&ctx, &prompt, user_media, run_cfg, on_sse_event)
         };
 
-        emit_streaming_ui_output(ui_compiler.finish(), &mut visible_text_acc, &mut paired_turn);
+        writer.finish(&mut |written| show(written, &mut paired_turn));
         let effective_attribution_model = if is_external_turn {
             external_reported_model.as_deref()
         } else {
@@ -1001,16 +939,8 @@ fn prepare_chat_turn(
         };
         let _commit_guard = crate::runtime_state::conversation_commit_guard();
 
-        let compiled_ui = ui_compiler.surface_count() > 0;
         let artifact = match &run_res {
-            Ok(res) => {
-                let clean = if compiled_ui || !visible_text_acc.is_empty() {
-                    visible_text_acc.as_str()
-                } else {
-                    res.final_text.as_str()
-                };
-                runtime.finish_turn_ok(&conv_id_c, clean, res.usage.clone(), res.cancelled)
-            }
+            Ok(res) => runtime.finish_turn_ok(&conv_id_c, writer.text(&res.final_text), res.usage.clone(), res.cancelled),
             Err(err) => runtime.finish_turn_error_canonical(&conv_id_c, crate::reasons::told(err, locale)),
         };
         let Some(artifact) = artifact else {
@@ -1056,13 +986,13 @@ fn prepare_chat_turn(
                 // A provider can report an error on interruption. Project the
                 // same cancellation and partial output as a cooperative stop.
                 let (steps, stop_reason) = outcome.map(|res| (res.steps, res.stop_reason)).unwrap_or_default();
-                let final_content = if compiled_ui { visible_text_acc } else { artifact.text };
+                let final_content = artifact.text;
                 let status = nola_engine::runtime::turn_completion_status(
                     cancelled, stop_reason.as_deref(), &final_content,
                     !ui_surfaces.is_empty() || !turn_image_attachments.is_empty(),
                 );
                 if session_accepts_turn_result(&store, &conv_id_c, &tx, crypto_ref) {
-                    let reply_progress = artifact.reply_progress.filter(|_| status == "completed" && !compiled_ui);
+                    let reply_progress = artifact.reply_progress.filter(|_| status == "completed");
                     let mut ok_payload = json!({
                         "run_id": runtime_run_id, "content": final_content, "reasoning": reasoning, "toolCalls": tool_calls,
                         "status": status, "stop_reason": stop_reason, "cancelled": cancelled,

@@ -39,6 +39,8 @@ const NO_SKILLS: Text = ["No skills available.", "暂无可用技能。", "尚�
 const NO_MEMORY: Text = ["No matching memory entries.", "没有匹配的长期记忆。", "沒有符合的長期記憶。", "一致する記憶はありません。", "일치하는 장기 기억이 없습니다.", "Keine passenden Erinnerungen.", "No hay recuerdos coincidentes.", "Aucun souvenir correspondant.", "Нет подходящих записей памяти.", "Nenhuma entrada de memória correspondente.", "لا توجد إدخالات ذاكرة مطابقة.", "Nessuna voce di memoria corrispondente.", "कोई मेल खाने वाली मेमोरी प्रविष्टि नहीं मिली।", "Tidak ada entri memori yang cocok."];
 const NO_MCP: Text = ["No MCP servers configured.", "暂无 MCP 服务。", "尚無 MCP 服務。", "MCP サーバーが設定されていません。", "설정된 MCP 서버가 없습니다.", "Keine MCP-Server eingerichtet.", "No hay servidores MCP configurados.", "Aucun serveur MCP configuré.", "Серверы MCP не настроены.", "Nenhum servidor MCP configurado.", "لا توجد خوادم MCP مُكوّنة.", "Nessun server MCP configurato.", "कोई MCP सर्वर कॉन्फ़िगर नहीं है।", "Tidak ada server MCP yang dikonfigurasi."];
 const NO_GOALS: Text = ["No autonomous goals yet.", "暂无自主目标。", "尚無自主目標。", "自律目標はありません。", "자율 목표가 없습니다.", "Keine autonomen Ziele.", "No hay objetivos autónomos.", "Aucun objectif autonome.", "Нет автономных целей.", "Nenhuma meta autônoma ainda.", "لا توجد أهداف ذاتية بعد.", "Nessun obiettivo autonomo ancora presente.", "अभी कोई स्वायत्त लक्ष्य नहीं हैं।", "Belum ada tujuan otonom."];
+const NEEDS_SIGN_IN: Text = ["needs sign-in", "需要登录", "需要登入", "サインインが必要", "로그인 필요", "Anmeldung nötig", "requiere iniciar sesión", "connexion requise", "нужен вход", "precisa de login", "يلزم تسجيل الدخول", "accesso richiesto", "साइन-इन ज़रूरी", "perlu masuk"];
+const UNREACHABLE: Text = ["unavailable", "不可用", "無法使用", "利用不可", "사용할 수 없음", "nicht verfügbar", "no disponible", "indisponible", "недоступно", "indisponível", "غير متاح", "non disponibile", "अनुपलब्ध", "tidak tersedia"];
 
 /// How a list looks: the column of `Text` and how much fits.
 #[derive(Clone, Copy)]
@@ -118,7 +120,28 @@ impl Lists {
 
     pub fn mcp(self, store: &Store, workspace: &Path, limits: &BotCapabilities) -> Result<String, StoreError> {
         let servers = crate::local_models_plugins::effective_mcp_servers(store, workspace)?;
-        Ok(self.show(servers.iter().filter(|s| limits.allows_mcp(&s.id)).map(|s| self.row(&s.id, &s.name, self.toggle(s.enabled))), NO_MCP))
+        Ok(self.show(servers.iter().filter(|s| limits.allows_mcp(&s.id)).map(|s| {
+            // What the last contact showed says more than the switch.
+            let state = store.get_kv(&nola_store::db::mcp_status_key(&s.id)).ok().flatten().unwrap_or_default();
+            let detail = match state["availability"].as_str().filter(|_| s.enabled) {
+                Some("authorization_required") => self.pick(NEEDS_SIGN_IN),
+                Some("unavailable") => self.pick(UNREACHABLE),
+                _ => self.toggle(s.enabled),
+            };
+            self.row(&s.id, &s.name, detail)
+        }), NO_MCP))
+    }
+
+    /// What the servers offered when they were last asked. An empty `server` means all.
+    pub fn mcp_tools(self, store: &Store, workspace: &Path, server: &str) -> Result<String, StoreError> {
+        let mut tools = Vec::new();
+        for one in crate::local_models_plugins::effective_mcp_servers(store, workspace)?.iter().filter(|s| s.enabled && (server.is_empty() || s.id == server)) {
+            let state = store.get_kv(&nola_store::db::mcp_status_key(&one.id))?.unwrap_or_default();
+            for (name, about) in state["tools"].as_object().into_iter().flatten() {
+                tools.push(self.row(&one.id, name, field(about, &["description"])));
+            }
+        }
+        Ok(self.show(tools.into_iter(), NO_TOOLS))
     }
 
     pub fn skills(self, store: &Store, workspace: &Path, home: Option<&Path>, limits: &BotCapabilities) -> Result<String, StoreError> {

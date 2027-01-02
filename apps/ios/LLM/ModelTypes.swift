@@ -1,21 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// File Overview:
-// - Purpose: Implements ModelTypes logic in the iOS LLM integration layer.
-// - Interfaces:
-//   - LMModel
-//   - SummaryItem
-//   - ModelOutput
-//   - ModelInput
-// - APIs:
-//   - none
-//
-//
-//  ModelTypes.swift
-//  Nola
-//
-//  Defines shared model types for LLM interactions.
-//
-
+// What a model is and what one message carries, as the views and services name it.
 import Foundation
 #if canImport(MLXLMCommon) && !os(macOS)
 import MLXLMCommon
@@ -74,44 +58,118 @@ extension LMModel: Identifiable, Hashable {
 }
 #endif
 
-// MARK: - Model Output
+public typealias AgentCoreJSONValue = AppleCoreJSONValue
 
-nonisolated public struct SummaryItem: Codable, Hashable {
-    public let text: String
-    public let priority: Double
-    public let dedupeKey: String
-    public let action: String?
-    
-    public init(text: String, priority: Double, dedupeKey: String, action: String? = nil) {
-        self.text = text
-        self.priority = priority
-        self.dedupeKey = dedupeKey
-        self.action = action
+nonisolated extension Dictionary where Key == String, Value == AgentCoreJSONValue {
+    func string(_ key: String) -> String? { self[key]?.stringScalar }
+    func array(_ key: String) -> [AgentCoreJSONValue]? { self[key]?.journalArray }
+    func object(_ key: String) -> [String: AgentCoreJSONValue]? { self[key]?.objectFields }
+
+    func bool(_ key: String) -> Bool? {
+        guard case .bool(let value)? = self[key] else { return nil }
+        return value
+    }
+
+    func iosInt64(_ key: String) -> Int64? { integer(key) }
+
+    private func integer<T: FixedWidthInteger>(_ key: String) -> T? {
+        switch self[key] {
+        case .number(let value): return T(exactly: value)
+        case .signedInteger(let value): return T(exactly: value)
+        case .unsignedInteger(let value): return T(exactly: value)
+        default: return nil
+        }
     }
 }
 
-nonisolated public struct ModelOutput: Codable, Hashable {
-    public let items: [SummaryItem]
-    public let explain: String?
-
-    public static let empty = ModelOutput(items: [], explain: nil)
+nonisolated public enum ModelWireProtocol: String, Codable, Hashable, Sendable {
+    case chatCompletions = "chat_completions"
+    case responses
+    case anthropic
+    case gemini
 }
 
-// MARK: - Model Input
+nonisolated public enum ChatOutputTokenField: String, Codable, CaseIterable, Sendable {
+    case auto
+    case maxTokens = "max_tokens"
+    case maxCompletionTokens = "max_completion_tokens"
+}
 
-nonisolated public struct ModelInput: Codable, Hashable {
-    public struct DateRange: Codable, Hashable { public let start: String; public let end: String }
-    public struct Candidate: Codable, Hashable {
-        public let type: String
-        public let title: String?
-        public let name: String?
-        public let date: String?
-        public let start: String?
-        public let due: String?
-        public let relation: String?
-        public let notesTag: String?
-        public let durationMin: Int?
+/// Missing model execution metadata never grants optional capabilities.
+nonisolated public struct ModelExecutionCapabilities: Codable, Hashable, Sendable {
+    public var toolCalls: Bool = false
+    public var imageInput: Bool = false
+    public var nativePdfInput: Bool?
+    public var imageGeneration: Bool = false
+    public var videoGeneration: Bool = false
+    public var reasoning: Bool = false
+    public var samplingParameters: Bool = false
+    public var samplingRequiresNoReasoning: Bool = false
+    public var chatOutputTokenField: ChatOutputTokenField? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case toolCalls, imageInput, nativePdfInput, imageGeneration, videoGeneration, reasoning, samplingParameters, samplingRequiresNoReasoning, chatOutputTokenField
+        case image_generation, video_generation, native_pdf_input
     }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        toolCalls = try fields.decodeIfPresent(Bool.self, forKey: .toolCalls) ?? false
+        imageInput = try fields.decodeIfPresent(Bool.self, forKey: .imageInput) ?? false
+        nativePdfInput = try fields.decodeIfPresent(Bool.self, forKey: .nativePdfInput)
+            ?? fields.decodeIfPresent(Bool.self, forKey: .native_pdf_input)
+        let imgGenCamel = try fields.decodeIfPresent(Bool.self, forKey: .imageGeneration)
+        let imgGenSnake = try fields.decodeIfPresent(Bool.self, forKey: .image_generation)
+        imageGeneration = imgGenCamel ?? imgGenSnake ?? false
+        let vidGenCamel = try fields.decodeIfPresent(Bool.self, forKey: .videoGeneration)
+        let vidGenSnake = try fields.decodeIfPresent(Bool.self, forKey: .video_generation)
+        videoGeneration = vidGenCamel ?? vidGenSnake ?? false
+        reasoning = try fields.decodeIfPresent(Bool.self, forKey: .reasoning) ?? false
+        samplingParameters = try fields.decodeIfPresent(Bool.self, forKey: .samplingParameters) ?? false
+        samplingRequiresNoReasoning = fields.contains(.samplingRequiresNoReasoning)
+            ? try fields.decode(Bool.self, forKey: .samplingRequiresNoReasoning) : false
+        chatOutputTokenField = fields.contains(.chatOutputTokenField)
+            ? try fields.decode(ChatOutputTokenField.self, forKey: .chatOutputTokenField) : nil
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(toolCalls, forKey: .toolCalls)
+        try container.encode(imageInput, forKey: .imageInput)
+        try container.encodeIfPresent(nativePdfInput, forKey: .nativePdfInput)
+        try container.encode(imageGeneration, forKey: .imageGeneration)
+        try container.encode(videoGeneration, forKey: .videoGeneration)
+        try container.encode(reasoning, forKey: .reasoning)
+        try container.encode(samplingParameters, forKey: .samplingParameters)
+        try container.encode(samplingRequiresNoReasoning, forKey: .samplingRequiresNoReasoning)
+        try container.encodeIfPresent(chatOutputTokenField, forKey: .chatOutputTokenField)
+    }
+
+    public init(
+        toolCalls: Bool = false,
+        imageInput: Bool = false,
+        nativePdfInput: Bool? = nil,
+        imageGeneration: Bool = false,
+        videoGeneration: Bool = false,
+        reasoning: Bool = false,
+        samplingParameters: Bool = false,
+        samplingRequiresNoReasoning: Bool = false,
+        chatOutputTokenField: ChatOutputTokenField? = nil
+    ) {
+        self.toolCalls = toolCalls
+        self.imageInput = imageInput
+        self.nativePdfInput = nativePdfInput
+        self.imageGeneration = imageGeneration
+        self.videoGeneration = videoGeneration
+        self.reasoning = reasoning
+        self.samplingParameters = samplingParameters
+        self.samplingRequiresNoReasoning = samplingRequiresNoReasoning
+        self.chatOutputTokenField = chatOutputTokenField
+    }
+}
+
+/// One message for the paired computer, with what belongs to this turn only.
+nonisolated public struct ModelInput: Hashable {
     public struct Attachment: Codable, Hashable {
         public let name: String
         public let mimeType: String
@@ -133,50 +191,25 @@ nonisolated public struct ModelInput: Codable, Hashable {
             self.base64Data = base64Data
         }
     }
-    public let dateRange: DateRange
-    public let candidates: [Candidate]
-    public let userPrefs: [String: String]
 
+    public let userPrefs: [String: String]
     /// Core selects the original or the extracted text for the active route.
     public let attachments: [Attachment]
-    public let providerContinuationJSON: String?
     public let expertMentions: AppleExpertMentions?
     public let selectedExperts: [AppleMainExpertSelectionEntry]?
     public let expertSelectionSourceEpoch: String?
 
-    private enum CodingKeys: String, CodingKey {
-        case dateRange, candidates, userPrefs, attachments, providerContinuationJSON, selectedExperts, expertMentions, expertSelectionSourceEpoch
-    }
-
     public init(
-        dateRange: DateRange,
-        candidates: [Candidate],
         userPrefs: [String: String],
         attachments: [Attachment] = [],
-        providerContinuationJSON: String? = nil,
         selectedExperts: [AppleMainExpertSelectionEntry]? = nil,
         expertMentions: AppleExpertMentions? = nil,
         expertSelectionSourceEpoch: String? = nil
     ) {
-        self.dateRange = dateRange
-        self.candidates = candidates
         self.userPrefs = userPrefs
         self.attachments = attachments
-        self.providerContinuationJSON = providerContinuationJSON
         self.expertMentions = expertMentions
         self.selectedExperts = selectedExperts
         self.expertSelectionSourceEpoch = expertSelectionSourceEpoch
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.dateRange = try container.decode(DateRange.self, forKey: .dateRange)
-        self.candidates = try container.decode([Candidate].self, forKey: .candidates)
-        self.userPrefs = try container.decode([String: String].self, forKey: .userPrefs)
-        self.attachments = try container.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
-        self.providerContinuationJSON = try container.decodeIfPresent(String.self, forKey: .providerContinuationJSON)
-        self.expertMentions = try container.decodeIfPresent(AppleExpertMentions.self, forKey: .expertMentions)
-        self.selectedExperts = try container.decodeIfPresent([AppleMainExpertSelectionEntry].self, forKey: .selectedExperts)
-        self.expertSelectionSourceEpoch = try container.decodeIfPresent(String.self, forKey: .expertSelectionSourceEpoch)
     }
 }

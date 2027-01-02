@@ -58,10 +58,13 @@ pub(super) fn reply_model_discovery(
         discovery::fetch_with_headers(endpoint, protocol, &key, &headers, refresh)
     };
     let (status, payload) = match result {
-        Ok((_, rows)) => (200, json!({
-            "models": rows.iter().map(|row| &row["model_id"]).collect::<Vec<_>>(),
-            "catalog": rows,
-        })),
+        Ok((_, rows)) => match saved_id.map(|id| discovery::keep(store, id, &rows)).unwrap_or(Ok(0)) {
+            Ok(added) => (200, json!({
+                "models": rows.iter().map(|row| &row["model_id"]).collect::<Vec<_>>(),
+                "catalog": rows, "added": added,
+            })),
+            Err((code, message)) => (super::code_http_status(code), json!({"ok": false, "error": code, "message": message})),
+        },
         Err(err) => {
             let status = if err.contains("empty") || err.contains("invalid") { 400 } else { 502 };
             (status, json!({"ok": false, "error": "model_discovery_failed", "message": err}))

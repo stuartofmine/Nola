@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::json_args::JsonValueExt;
+use crate::reply_writer::{ReplyWriter, Written};
 use crate::runtime_state::normalize_reasoning_effort;
 use crate::turn_context::ChatAgent;
 
@@ -17,11 +18,12 @@ pub(super) struct HostRunOverrides {
     pub(super) goal_control: Option<Value>,
     pub(super) goal_wake_id: Option<String>,
     pub(super) resume: Option<bool>,
+    /// A model that the app names, with the key that only the app can read. Core knows everything else about it.
+    pub(super) named_model: Option<serde_json::Map<String, Value>>,
     pub(super) connection_id: Option<String>,
     pub(super) model_id: Option<String>,
     pub(super) endpoint: Option<String>,
     pub(super) api_key: Option<String>,
-    pub(super) protocol: Option<String>,
     pub(super) execution_backend: Option<String>,
     pub(super) execution_model: Option<String>,
     pub(super) permission_profile: Option<PermissionProfile>,
@@ -36,12 +38,6 @@ pub(super) struct HostRunOverrides {
     pub(super) max_iterations: Option<usize>,
     pub(super) context_window_tokens: Option<usize>,
     pub(super) image_input: Option<bool>,
-    pub(super) native_pdf_input: Option<bool>,
-    pub(super) reasoning_supported: Option<bool>,
-    pub(super) tool_calls_supported: Option<bool>,
-    pub(super) sampling_parameters: Option<bool>,
-    pub(super) sampling_requires_no_reasoning: Option<bool>,
-    pub(super) stream_reasoning: Option<bool>,
     pub(super) selected_experts: Vec<Value>,
     pub(super) expert_mentions: Vec<Value>,
     pub(super) context_components: Vec<Value>,
@@ -64,6 +60,16 @@ pub(super) struct HostPermissionDecision {
     pub(super) allow: bool,
     pub(super) allow_in_session: bool,
     pub(super) allow_always: bool,
+}
+
+fn generation_params(raw: &Value) -> Result<nola_types::GenerationParams, String> {
+    let generation: nola_types::GenerationParams = serde_json::from_value(raw.clone())
+        .map_err(|e| format!("invalid generation parameters: {e}"))?;
+    if [generation.presence_penalty, generation.frequency_penalty].into_iter()
+        .flatten().any(|v| !(-2.0..=2.0).contains(&v)) {
+        return Err("sampling penalty outside -2..2".into());
+    }
+    Ok(generation)
 }
 
 fn is_allow_decision_str(d: &str) -> bool {
@@ -155,19 +161,17 @@ pub(super) fn handle_run_subcommand(
             .ok_or("host request missing 'prompt' or 'message'")?;
         let session_id = req.str_non_empty(&["conversation_id", "session_id", "conversationId"]).map(str::to_owned).or_else(|| opts.session_id.clone());
         let resume = req.bool_any(&["resume"]).or_else(|| session_id.as_deref().and_then(|id| store.get_session(id).ok().flatten()).map(|_| true));
-        let mut connection_id = req.str_non_empty(&["connection_id", "connectionId"]).map(str::to_owned);
-        let mut model_id = req.str_non_empty(&["model_id", "model", "modelId"]).map(str::to_owned);
-        if let Some(pid) = req.str_non_empty(&["model_profile_id"]).filter(|p| p.starts_with("conn:") || p.starts_with("configured:conn:")) {
-            let (id, name) = crate::conversation_model::profile_route(store, pid).ok_or("model_not_configured")?;
-            if connection_id.as_ref().is_some_and(|c| c != &id) || model_id.as_ref().is_some_and(|m| m != &name) {
-                return Err("model_not_configured".into());
+        let connection_id = req.str_non_empty(&["connection_id", "connectionId"]).map(str::to_owned);
+        let model_id = req.str_non_empty(&["model_id", "model", "modelId"]).map(str::to_owned);
+        let named_model = req.str_non_empty(&["model_profile_id"]).map(|id| {
+            let mut named = serde_json::Map::from_iter([("profile_id".to_owned(), json!(id))]);
+            for (key, sent) in [("profile_revision", "model_profile_revision"), ("api_key", "api_key")] {
+                if let Some(value) = req.get(sent).filter(|value| !value.is_null()) { named.insert(key.into(), value.clone()); }
             }
-            connection_id = Some(id);
-            model_id = Some(name);
-        }
-        let mc = req.val_any(&["model_capabilities", "modelCapabilities"]);
+            named
+        });
         let overrides = HostRunOverrides {
-            session_id, resume, connection_id,
+            session_id, resume, named_model, connection_id,
             goal_control: goal_control.cloned(),
             goal_wake_id: goal_wake_id.map(str::to_owned),
             submission_id: req.str_non_empty(&["submission_id", "run_id"]).map(str::to_owned),
@@ -177,7 +181,6 @@ pub(super) fn handle_run_subcommand(
             model_id,
             endpoint: req.str_non_empty(&["endpoint", "base_url", "baseURL"]).map(str::to_owned),
             api_key: req.str_any(&["api_key", "apiKey", "credential"]).map(str::to_owned),
-            protocol: req.str_any(&["model_protocol", "modelProtocol", "protocol", "wire_protocol", "wireProtocol"]).map(str::to_owned),
             execution_backend: req.str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"]).map(str::to_owned),
             execution_model: req.str_non_empty(&["execution_model", "executionModel"]).map(str::to_owned),
             permission_profile: crate::runtime_state::request_permission_profile(&req)?,
@@ -194,19 +197,13 @@ pub(super) fn handle_run_subcommand(
             top_p: req.f64_any(&["top_p", "topP"]),
             top_k: req.u64_any(&["top_k", "topK"]).filter(|&n| n >= 1).and_then(|n| u32::try_from(n).ok()),
             generation: match req.get("generation_options").filter(|v| v.is_object()) {
-                Some(options) => Some(crate::core_llm_bridge::generation_params(options)?),
+                Some(options) => Some(generation_params(options)?),
                 None => None,
             },
             max_output_tokens: req.u64_any(&["max_output_tokens", "maxOutputTokens"]).map(|n| n as usize),
             max_iterations: req.u64_any(&["max_iterations", "maxIterations"]).map(|n| n as usize),
             context_window_tokens: req.u64_any(&["context_window_tokens", "contextWindowTokens", "context_window"]).map(|n| n as usize),
-            image_input: mc.and_then(|c| c.bool_any(&["vision_input", "image_input", "imageInput"])).or_else(|| req.bool_any(&["vision_input"])),
-            native_pdf_input: mc.and_then(|c| c.bool_any(&["native_pdf_input", "nativePdfInput"])),
-            reasoning_supported: mc.and_then(|c| c.bool_any(&["reasoning"])),
-            tool_calls_supported: mc.and_then(|c| c.bool_any(&["native_tool_calls", "tool_calls", "toolCalls"])),
-            sampling_parameters: mc.and_then(|c| c.bool_any(&["sampling_parameters", "samplingParameters"])),
-            sampling_requires_no_reasoning: mc.and_then(|c| c.bool_any(&["sampling_requires_no_reasoning", "samplingRequiresNoReasoning"])),
-            stream_reasoning: mc.and_then(|c| c.bool_any(&["stream_reasoning", "streamReasoning"])),
+            image_input: req.bool_any(&["vision_input", "image_input", "imageInput"]),
             selected_experts: req.arr_any(&["selected_experts", "selectedExperts"]).cloned().unwrap_or_default(),
             expert_mentions: req.arr_any(&["expert_mentions", "expertMentions"]).cloned().unwrap_or_default(),
             device_tools: req.arr_any(&["device_tools"]).cloned().unwrap_or_default(),
@@ -286,6 +283,10 @@ fn enrich_route_from_overrides_and_catalog(
     store: &Store, cfg: &AppliedConfig, opts: &CliOptions,
     overrides: Option<&HostRunOverrides>, route: &mut ModelRouteConfig,
 ) {
+    if overrides.is_some_and(|o| o.named_model.is_some()) {
+        if opts.no_tools { route.capabilities.tool_calls = false; }
+        return;
+    }
     if let Some(ov) = overrides {
         if let Some(v) = ov.temperature { route.temperature = Some(v); }
         if let Some(v) = ov.top_p { route.top_p = Some(v); }
@@ -295,17 +296,6 @@ fn enrich_route_from_overrides_and_catalog(
         if let Some(v) = ov.max_output_tokens { route.max_output_tokens = Some(v); }
         if let Some(v) = ov.context_window_tokens { route.context_window = v; }
         if let Some(v) = ov.image_input { route.capabilities.image_input = v; }
-        if let Some(v) = ov.native_pdf_input { route.capabilities.native_pdf_input = v; }
-        if let Some(v) = ov.reasoning_supported { route.capabilities.reasoning = v; }
-        if let Some(v) = ov.tool_calls_supported { route.capabilities.tool_calls = v; }
-        if let Some(sp) = ov.sampling_parameters {
-            route.capabilities.sampling_parameters = sp;
-            if !sp { route.temperature = None; route.top_p = None; route.top_k = None; }
-        }
-        if let Some(conditional) = ov.sampling_requires_no_reasoning {
-            route.capabilities.sampling_requires_no_reasoning = conditional;
-        }
-        if let Some(v) = ov.stream_reasoning { route.capabilities.stream_reasoning = v; }
     }
     if !route.capabilities.image_input && overrides.and_then(|o| o.image_input).is_none() {
         let ep_norm = route.endpoint.trim_end_matches('/');
@@ -436,10 +426,10 @@ pub(super) fn execute_agent_turn(
     };
     enrich_route_from_overrides_and_catalog(store, &cfg, opts, overrides.as_ref(), &mut route);
 
-    let queued_text = overrides.as_ref().and_then(|o| o.queued_user_command_id.as_deref())
-        .map(|id| nola_modules::a2ui::queued_ui_action_text(store, &format!("agent_cmd_queue:{effective_session_id}"), id))
+    let clicked = overrides.as_ref().and_then(|o| o.queued_user_command_id.as_deref())
+        .map(|id| nola_modules::a2ui::queued_ui_action(store, &format!("agent_cmd_queue:{effective_session_id}"), id))
         .transpose()?;
-    let prompt = queued_text.as_deref().unwrap_or(prompt);
+    let prompt = clicked.as_ref().map_or(prompt, |(text, _)| text);
 
     let explicit_profile = overrides.as_ref().and_then(|o| o.permission_profile).or_else(|| resolve_explicit_cli_profile(opts));
     let network_allowed = if opts.network_policy.is_some() {
@@ -612,7 +602,7 @@ pub(super) fn execute_agent_turn(
 
     if !opts.no_tools {
         register_planning_tools(store.clone(), &planning, &mut registry);
-        let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path, &effective_session_id);
+        let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, &effective_session_id);
         crate::execution_backends::ensure_external_expert_runner_registered();
         let mut sb = SubagentManager::new(store.clone(), Arc::clone(&caller));
         if let Some(ref rec) = atif_recorder { sb = sb.with_atif_recorder(Arc::clone(rec)); }
@@ -674,9 +664,6 @@ pub(super) fn execute_agent_turn(
     if let Some(lease) = &execution {
         frozen_blocks.push(lease.instructions());
     } else if let Some(block) = crate::web_api::conversation_goal_block(store, &effective_session_id) {
-        frozen_blocks.push(block);
-    }
-    if let Some(block) = crate::web_api::conversation_knowledge_block(store, &effective_session_id) {
         frozen_blocks.push(block);
     }
     if let Some(block) = crate::web_api::available_subagent_experts_block(suite) {
@@ -816,7 +803,7 @@ pub(super) fn execute_agent_turn(
     }
     if res.cancelled { return Ok(130); }
     if let Some(reason) = res.stop_reason.as_deref() {
-        eprintln!("{}", crate::tui::incomplete_turn_notice(reason, effective_lang.as_deref()));
+        eprintln!("{}", crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang.as_deref(), None).reply_ending(reason));
         return Ok(1);
     }
     Ok(0)
@@ -948,6 +935,7 @@ fn run_canonical_mac_host_turn(
     let originals = crate::conversation_resources::QuestionAttachments::native(
         conv_id, &mut question, &ov.attachments, &[],
     );
+    let mut clicked = None;
     store.with_write_tx(|tx| {
         if let Some(owner) = tx.get_kv(&owner_key)?.filter(|o| !o.is_null()) {
             let prev = owner["run_id"].as_str().unwrap_or_default();
@@ -958,7 +946,7 @@ fn run_canonical_mac_host_turn(
         }
         if let Some(command) = &ov.queued_user_command_id {
             if command != &run_id { return Err(nola_store::StoreError::Other("queued action identity mismatch".into())); }
-            nola_modules::a2ui::consume_ui_action(tx, &format!("agent_cmd_queue:{conv_id}"), command, Some(prompt), None)?;
+            clicked = Some(nola_modules::a2ui::consume_ui_action(tx, &format!("agent_cmd_queue:{conv_id}"), command, Some(prompt))?);
         }
         if let Some(lease) = ov.automation_execution_lease.as_ref().filter(|_| automation_occ_id.is_some()) {
             crate::daemon::automation_run::bind(tx, lease, &crate::daemon::automation_run::ScheduledTurn {
@@ -1011,20 +999,8 @@ fn run_canonical_mac_host_turn(
         seq
     };
 
-    let (mut compactions, mut tool_count, mut recorded_surfaces) = (Vec::new(), 0usize, Vec::<Value>::new());
-    let ui_owner = nola_modules::a2ui::UiSurfaceOwner {
-        authority_id: crate::web_api::ensure_source_store_epoch(store), conversation_id: conv_id.to_string(),
-        participant_id: "assistant".into(), context_id: "conversation".into(),
-        originating_run_id: run_id.clone(), message_id: assistant_msg_id.clone(), part_id: String::new(),
-    };
-    let ui_surface_prefix = format!(
-        "ui_{}",
-        run_id.trim_start_matches("run-").chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect::<String>()
-    );
-    let mut ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
-    let (mut visible_text_acc, mut committed_visible_text_len) = (String::new(), 0usize);
-
-    let (effective_prompt, user_media) = input.finish(prompt, attachment_reads.then_some(ctx));
+    let (mut compactions, mut tool_count) = (Vec::new(), 0usize);
+    let (effective_prompt, user_media) = input.finish(clicked.as_deref().unwrap_or(prompt), attachment_reads.then_some(ctx));
     let mut journal_pub = crate::daemon::live_journal::LiveJournalPublisher::new(
         json!({
             "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
@@ -1038,67 +1014,21 @@ fn run_canonical_mac_host_turn(
     let host_runtime = crate::shared_conversation_runtime();
     host_runtime.begin_turn(conv_id, run_id.clone(), run_cfg.route.model.clone(), Arc::clone(&cancel));
 
-    let emit_streaming_ui_output = |out: nola_modules::intelligent_ui::StreamingUiOutput,
-                                    visible_text_acc: &mut String,
-                                    journal_pub: &mut crate::daemon::live_journal::LiveJournalPublisher,
-                                    recorded_surfaces: &mut Vec<Value>| {
-        if !out.visible_text_delta.is_empty() {
-            visible_text_acc.push_str(&out.visible_text_delta);
-            let filtered = AgentEvent::TextDelta { delta: out.visible_text_delta.clone() };
-            host_runtime.apply_event(conv_id, &filtered);
-            for j in journal_pub.on_agent_event(store, &filtered) { emit_line(&j); }
-            emit_line(&json!({"type": "text_delta", "delta": out.visible_text_delta, "session_id": conv_id}));
+    let mut writer = ReplyWriter::new(store, &host_runtime, conv_id, &run_id, &assistant_msg_id, true);
+    let show = |written: Written, journal: &mut crate::daemon::live_journal::LiveJournalPublisher| match written {
+        Written::Words(words) => {
+            for j in journal.on_agent_event(store, words) { emit_line(&j); }
+            if let AgentEvent::TextDelta { delta } = words { emit_line(&json!({"type": "text_delta", "delta": delta, "session_id": conv_id})); }
         }
-        for update in out.updates {
-            let result = if update.is_delete {
-                nola_modules::a2ui::delete_ui_surface(store, conv_id, &update.surface_id)
-            } else {
-                nola_modules::a2ui::render_ui_surface_for_owner(store, ui_owner.clone(), &update.spec)
-            };
-            if let Ok(Some(snap)) = result {
-                if let Ok(val) = serde_json::to_value(&snap) {
-                    host_runtime.record_ui_surface(conv_id, val.clone());
-                    for j in journal_pub.publish_ui_surface(store, &snap) { emit_line(&j); }
-                    let sid = snap.identity.surface_id.as_str();
-                    if let Some(ex) = recorded_surfaces.iter_mut().find(|s| s.pointer("/identity/surface_id").and_then(Value::as_str) == Some(sid)) {
-                        *ex = val.clone();
-                    } else {
-                        recorded_surfaces.push(val.clone());
-                    }
-                    emit_line(&json!({"type": "ui_surface", "session_id": conv_id, "snapshot": val}));
-                }
-            }
+        Written::Interface(snapshot, saved) => {
+            for j in journal.publish_ui_surface(store, snapshot) { emit_line(&j); }
+            emit_line(&json!({"type": "ui_surface", "session_id": conv_id, "snapshot": saved}));
         }
     };
 
-    let on_event = |mut ev: AgentEvent| {
+    let on_event = |ev: AgentEvent| {
         if let Some(lease) = &execution { lease.observe(&ev); }
-        match &ev {
-            AgentEvent::StreamReset => {
-                ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
-                visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len()));
-            }
-            AgentEvent::TextDelta { delta } => {
-                emit_streaming_ui_output(ui_compiler.push_delta(delta), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
-                return;
-            }
-            AgentEvent::ToolStarted { .. } => {
-                emit_streaming_ui_output(ui_compiler.finish(), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
-                committed_visible_text_len = visible_text_acc.len();
-            }
-            AgentEvent::TurnCompleted { final_text, .. } => {
-                if visible_text_acc.is_empty() && ui_compiler.surface_count() == 0
-                    && ui_compiler.active_surface_id().is_none() && !final_text.is_empty()
-                {
-                    emit_streaming_ui_output(ui_compiler.push_delta(final_text), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
-                }
-                emit_streaming_ui_output(ui_compiler.finish(), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
-            }
-            _ => {}
-        }
-        if let AgentEvent::TurnCompleted { final_text, .. } = &mut ev {
-            if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() { final_text.clone_from(&visible_text_acc); }
-        }
+        let Some(ev) = writer.take(ev, &mut |written| show(written, &mut journal_pub)) else { return };
         host_runtime.apply_event(conv_id, &ev);
         for j in journal_pub.on_agent_event(store, &ev) { emit_line(&j); }
         match ev {
@@ -1172,17 +1102,16 @@ fn run_canonical_mac_host_turn(
             v
         }).collect();
         for (index, notice) in compactions { tools.insert(index.min(tools.len()), notice); }
-        (turn.text, turn.reasoning, tools)
+        (turn.text, turn.reasoning, tools, turn.ui_surfaces)
     };
 
     match run_res {
         Ok(res) => {
-            emit_streaming_ui_output(ui_compiler.finish(), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
-            let eff_text = if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() { visible_text_acc.as_str() } else { res.final_text.as_str() };
-            let Some(artifact) = host_runtime.finish_turn_ok(conv_id, eff_text, res.usage.clone(), res.cancelled) else { return Ok(1) };
+            writer.finish(&mut |written| show(written, &mut journal_pub));
+            let Some(artifact) = host_runtime.finish_turn_ok(conv_id, writer.text(&res.final_text), res.usage.clone(), res.cancelled) else { return Ok(1) };
             let was_cancelled = artifact.cancelled;
             let reply_progress = artifact.reply_progress;
-            let (final_text, acc_reasoning, recorded_tools) = transcript(artifact);
+            let (final_text, acc_reasoning, recorded_tools, recorded_surfaces) = transcript(artifact);
             let status = nola_engine::runtime::turn_completion_status(
                 was_cancelled, res.stop_reason.as_deref(), &final_text, !recorded_surfaces.is_empty(),
             );
@@ -1218,7 +1147,7 @@ fn run_canonical_mac_host_turn(
             if incomplete {
                 let reason = res.stop_reason.as_deref().unwrap_or("incomplete");
                 terminal_event["code"] = json!(reason);
-                terminal_event["reason"] = json!(crate::tui::incomplete_turn_notice(reason, effective_lang));
+                terminal_event["reason"] = json!(crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang, None).reply_ending(reason));
             }
             emit_line(&terminal_event);
             if let Some(ref out_path) = opts.output_file { write_turn_output_file(out_path, &final_text)?; }
@@ -1235,7 +1164,7 @@ fn run_canonical_mac_host_turn(
             };
             let Some(artifact) = artifact else { return Ok(1) };
             let was_cancelled = artifact.cancelled;
-            let (acc_text, acc_reasoning, recorded_tools) = transcript(artifact);
+            let (acc_text, acc_reasoning, recorded_tools, recorded_surfaces) = transcript(artifact);
             let status = if was_cancelled { "cancelled" } else { "failed" };
             let finished_err = journal_pub.finish_parts(store, status, &acc_text, &acc_reasoning, false);
             if !acc_text.is_empty() || !acc_reasoning.is_empty() || !recorded_tools.is_empty() || !recorded_surfaces.is_empty() {
@@ -1341,6 +1270,10 @@ pub(super) fn resolve_route_with_overrides(
     cfg: &AppliedConfig, opts: &CliOptions, overrides: Option<&HostRunOverrides>,
     conversation: Option<(&Store, &str)>,
 ) -> Result<ModelRouteConfig, String> {
+    if let (Some(named), Some((store, id))) = (overrides.and_then(|o| o.named_model.as_ref()), conversation) {
+        let session = store.get_session(id).map_err(|e| e.to_string())?;
+        return crate::conversation_model::client_route(store, cfg, session.as_ref(), named);
+    }
     let mut connection = overrides.and_then(|o| o.connection_id.as_deref()).filter(|v| !v.trim().is_empty());
     if let Some(name) = opts.profile.as_deref().filter(|n| PermissionProfile::parse(n).is_none()) {
         let profile = if let Some(c) = cfg.connection(name) { c } else {
@@ -1396,7 +1329,6 @@ pub(super) fn resolve_route_with_overrides(
         crate::config::check_model_binding(store, &route.connection_id, &route.endpoint, &route.model)?;
     }
     if let Some(key) = overrides.and_then(|o| o.api_key.as_ref()) { route.api_key.clone_from(key); }
-    if let Some(protocol) = overrides.and_then(|o| o.protocol.as_deref()).and_then(ModelProtocol::parse) { route.protocol = protocol; }
     if let Some(effort) = overrides.and_then(|o| o.reasoning_effort.as_deref()).or(opts.reasoning_effort.as_deref()).filter(|v| !v.trim().is_empty()) {
         route.reasoning_effort = Some(effort.to_owned());
     }

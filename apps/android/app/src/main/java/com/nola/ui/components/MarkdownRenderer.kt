@@ -410,8 +410,11 @@ private fun splitMermaidSegments(markdown: String, enableMermaid: Boolean = true
     return segments.ifEmpty { listOf(MarkdownSegment.Markdown(markdown)) }
 }
 
+/** A picture of a reply, in its text or in an interface. */
+internal class ReplyPicture(val bitmap: Bitmap?, val loading: Boolean, val retry: () -> Unit)
+
 @Composable
-private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Modifier) {
+internal fun rememberReplyPicture(url: String): ReplyPicture {
     val context = LocalContext.current
     val imageLoader = LocalNolaImageLoader.current
     val cacheKey = remember(url) { "md_img|${url.trim()}" }
@@ -419,7 +422,6 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
     val cachedBitmap = remember(cacheKey, retryNonce) { if (retryNonce == 0) NolaBitmapLruCache.get(cacheKey) else null }
     var loading by remember(url, imageLoader, retryNonce) { mutableStateOf(cachedBitmap == null) }
     var bitmap by remember(url, imageLoader, retryNonce) { mutableStateOf<Bitmap?>(cachedBitmap) }
-    var showLightbox by remember(url) { mutableStateOf(false) }
 
     LaunchedEffect(url, imageLoader, retryNonce) {
         if (retryNonce == 0) {
@@ -432,6 +434,14 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
         bitmap = decoded
         loading = false
     }
+    return ReplyPicture(bitmap, loading) { retryNonce++ }
+}
+
+@Composable
+private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Modifier) {
+    val picture = rememberReplyPicture(url)
+    val bitmap = picture.bitmap
+    var showLightbox by remember(url) { mutableStateOf(false) }
 
     if (showLightbox) {
         bitmap?.let { bmp ->
@@ -448,7 +458,7 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val loadedBitmap = bitmap
         when {
-            loading -> Box(
+            picture.loading -> Box(
                 Modifier.fillMaxWidth().height(140.dp).clip(shape)
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)).border(0.75.dp, borderCol, shape),
                 contentAlignment = Alignment.Center,
@@ -465,7 +475,7 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
                 modifier = Modifier.fillMaxWidth().clip(shape)
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                     .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), shape)
-                    .clickable(role = Role.Button) { retryNonce++ }.padding(12.dp),
+                    .clickable(role = Role.Button, onClick = picture.retry).padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1966,21 +1976,19 @@ internal fun normalizeHtmlLineBreaks(text: String): String {
 internal fun normalizeLatexForMarkwon(
     markdown: String,
     streaming: Boolean = false,
-    previewLabel: String? = null,
 ): String {
     val source = normalizeHtmlLineBreaks(markdown)
     if ('$' !in source && '\\' !in source) return source
     val builder = StringBuilder(source.length)
     fun appendFormula(body: String) {
         when {
-            previewLabel != null -> builder.append(if (body.length <= 48 && body.none { it in "\\{}\n" }) body else previewLabel)
             containsCjkInLatex(body) -> builder.append(renderCjkLatexReadableFallback(body))
             else -> builder.append("$$").append(body).append("$$")
         }
     }
-    fun pending(start: Int): Boolean = (streaming || previewLabel != null) &&
+    fun pending(start: Int): Boolean = streaming &&
         source.length - start <= 512 && source.indexOf("\n\n", start) < 0
-    fun finishPending(): String = builder.append(previewLabel ?: "…").toString()
+    fun finishPending(): String = builder.append("…").toString()
 
     var i = 0
     var inFence = false

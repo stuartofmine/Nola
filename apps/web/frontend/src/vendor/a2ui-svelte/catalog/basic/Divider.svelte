@@ -22,13 +22,13 @@
 	.a2ui-divider {
 		border: none;
 		background: var(--a2ui-color-border);
-		margin: 6px 0;
+		margin: 4px 0;
 		height: 1px;
 		width: auto;
 		align-self: stretch;
 	}
 	.vertical {
-		margin: 0 6px;
+		margin: 0 4px;
 		width: 1px;
 		height: auto;
 	}

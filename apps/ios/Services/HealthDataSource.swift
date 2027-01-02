@@ -334,59 +334,6 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
         return await canReadAnySampleType(defaultReadTypes) ? .authorized : .notDetermined
     }
 
-    public func authorizationSummary() -> [String: HKAuthorizationStatus] {
-        Dictionary(uniqueKeysWithValues: defaultReadTypes.map { ("\( $0 )", healthStore.authorizationStatus(for: $0)) })
-    }
-
-    public func runDiagnostics(range: DateInterval = DateInterval(start: Date().addingTimeInterval(-7 * 24 * 3600), end: Date())) async -> [String: String] {
-        var report: [String: String] = [:]
-        for (name, type) in Self.defaultReadTypeList() {
-            var entry = "shareStatus=\(healthStore.authorizationStatus(for: type).rawValue)"
-            guard let sampleType = type as? HKSampleType else { report[name] = entry + ", not a sample type"; continue }
-            do {
-                let samples = try await fetchRawSamples(for: sampleType, range: range, limit: HKObjectQueryNoLimit, strictStart: true)
-                entry += ", samples=\(samples.count)"
-                if let latest = try await fetchRawSamples(for: sampleType, range: range, limit: 1, strictStart: true, sortDescending: true).first {
-                    entry += ", detail=\(Self.describeSample(latest, type: type, includeTimestamp: false))"
-                }
-            } catch { entry += ", error=\((error as NSError).localizedDescription)" }
-            report[name] = entry
-        }
-        return report
-    }
-
-    public func fetchRawSamplesDirect(range: DateInterval = DateInterval(start: Date().addingTimeInterval(-7 * 24 * 3600), end: Date()), limit: Int = 10) async -> [String: [String]] {
-        var out: [String: [String]] = [:]
-        for (name, type) in Self.defaultReadTypeList() {
-            guard let sampleType = type as? HKSampleType else { out[name] = ["not a sample type"]; continue }
-            do {
-                let samples = try await fetchRawSamples(for: sampleType, range: range, limit: limit, strictStart: true, sortDescending: true)
-                out[name] = samples.map { Self.describeSample($0, type: type, includeTimestamp: true) }
-            } catch { out[name] = ["error=\((error as NSError).localizedDescription)"] }
-        }
-        return out
-    }
-
-    private static func describeSample(_ sample: HKSample, type: HKObjectType, includeTimestamp: Bool) -> String {
-        if let q = sample as? HKQuantitySample {
-            let unit: HKUnit
-            if type == HKObjectType.quantityType(forIdentifier: .heartRate) || type == HKObjectType.quantityType(forIdentifier: .restingHeartRate) { unit = HKUnit(from: "count/min") }
-            else if type == HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning) { unit = .meter() }
-            else if type == HKObjectType.quantityType(forIdentifier: .activeEnergyBurned) { unit = .kilocalorie() }
-            else if type == HKObjectType.quantityType(forIdentifier: .appleExerciseTime) { unit = .minute() }
-            else { unit = .count() }
-            let suffix = includeTimestamp ? " @\(q.startDate)" : ""
-            return "quantity=\(q.quantity.doubleValue(for: unit)) \(unit.unitString)\(suffix)"
-        }
-        if let c = sample as? HKCategorySample {
-            return includeTimestamp ? "category=\(c.value) start=\(c.startDate) end=\(c.endDate)" : "category value=\(c.value), start=\(c.startDate), end=\(c.endDate)"
-        }
-        if let w = sample as? HKWorkout {
-            return includeTimestamp ? "workout=\(w.workoutActivityType.name) duration=\(w.duration) @\(w.startDate)" : "workout type=\(w.workoutActivityType.name), duration=\(w.duration)"
-        }
-        return includeTimestamp ? "sample unknown @\(sample.startDate)" : "sample type unknown"
-    }
-
     private func statisticsQuery(_ type: HKQuantityType, unit: HKUnit, options: HKStatisticsOptions, range: DateInterval) async throws -> Double? {
         try await readQuery { cont in
             let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)

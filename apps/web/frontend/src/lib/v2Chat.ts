@@ -303,7 +303,7 @@ export interface V2Expert {
     color?: string; enabled?: boolean; executionBackend?: string; defaultWorkspaceMode?: 'inherit' | 'worktree'; defaultVerifyCmd?: string;
 }
 export interface V2AgentRoom { id: string; name: string; workspaceRoot?: string; participantExpertIds: string[]; sessionId?: string; createdAtMs?: number; updatedAtMs?: number; }
-export interface V2RoleTemplate { id: string; name: string; color?: string; description?: string; role?: string; systemPrompt?: string; suggestedTools?: string[]; }
+export interface V2RoleTemplate { localized?: Obj; id: string; name: string; color?: string; description?: string; role?: string; systemPrompt?: string; suggestedTools?: string[]; }
 export interface V2ExecutionBackendOption { id: string; displayName: string; kind: 'builtin' | 'external_cli'; installed: boolean; }
 export interface V2AgentRoomsDirectory { hostId: string; rooms: V2AgentRoom[]; experts: V2Expert[]; roleTemplates: V2RoleTemplate[]; executionBackends?: V2ExecutionBackendOption[]; }
 export interface V2ExpertReply {
@@ -404,6 +404,8 @@ export interface V2DataSourceItem {
 export interface V2ConversationConfiguration {
     permissionProfile: V2PermissionProfile; reasoningEffort: V2ReasoningEffort; knowledge: string; keyPointsMarkdown: string;
     wikiMarkdown: string; executionBackend?: string; selectedModelId?: string; configurationRevision?: number; memoryEnabledOverride?: boolean | null;
+    /** The reply style of this chat, or null for the one of all chats. */
+    promptResponseStyle?: string | null;
 }
 interface V2TurnOutcome { status: 'failed' | 'cancelled' | 'incomplete'; stopReason?: string; error?: string; }
 
@@ -520,9 +522,36 @@ export interface V2ModelChoice {
     displayName: string;
     modelName: string;
     endpointId: string;
+    /** Tells two models of the same name apart. */
+    endpointName?: string;
     efforts?: string[];
     selected: boolean;
     source?: 'remote' | 'local';
+    /** Only makes pictures or videos. */
+    media?: boolean;
+}
+
+export interface V2BotChoice {
+    id: string;
+    name: string;
+    description?: string;
+    avatarColor?: string | null;
+    avatarImage?: string | null;
+}
+
+/** The Bots that stand beside the models at the message field. */
+export async function listV2BotChoices(signal?: AbortSignal): Promise<V2BotChoice[]> {
+    const { bots } = await api<{ bots?: Obj[] }>('/api/bots?in_composer=1', { signal });
+    return (bots ?? []).map(bot => ({
+        id: String(bot.id), name: String(bot.name ?? ''), description: pickStr(bot, 'description'),
+        avatarColor: pickStr(bot, 'avatar_color'), avatarImage: pickStr(bot, 'avatar_image'),
+    }));
+}
+
+/** Core decides if the Bot joins this conversation or answers in a new one that takes the draft along. */
+export async function chooseV2Bot(conversationId: string | undefined, botId: string | null): Promise<{ conversationId: string; created: boolean }> {
+    const res = await postJson<Obj>(`${conversationUrl(conversationId ?? 'new')}/bot`, { bot_id: botId, move_draft: true });
+    return { conversationId: String(res.conversation_id), created: res.created === true };
 }
 
 export interface V2SendOptions {
@@ -578,27 +607,6 @@ export interface V2StreamCallbacks {
     onError?: (message: string, canonical?: CanonicalError) => void;
 }
 
-/** What the tool works on, for a request that names no target of its own. */
-export function permissionTarget(prompt: V2PermissionPrompt): string | undefined {
-    const args = asObj(prompt.arguments);
-    if (!args) return typeof prompt.arguments === 'string' ? prompt.arguments.trim() || undefined : undefined;
-    const target = pickTrim(
-        args,
-        'command', 'cmd', 'script',
-        'path', 'file_path', 'filePath', 'target_path', 'target', 'cwd', 'directory',
-        'url', 'uri', 'endpoint', 'href',
-        'query', 'pattern', 'search', 'prompt',
-    );
-    if (target) return target;
-    const pairs = Object.entries(args)
-        .slice(0, 3)
-        .map(([k, v]) => {
-            const rendered = typeof v === 'string' ? v : (JSON.stringify(v) ?? 'undefined');
-            return `${k}: ${rendered.length > 80 ? `${rendered.slice(0, 77)}…` : rendered}`;
-        });
-    return pairs.length ? pairs.join(' · ') : undefined;
-}
-
 function conversationHeaders(signal?: AbortSignal) {
     return api<{conversations: unknown[]}>('/api/chat/conversations?header_only=true', { signal });
 }
@@ -643,29 +651,32 @@ export async function getV2Conversation(id: string, signal?: AbortSignal): Promi
 }
 
 export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelChoice[]> {
-    return (await loadV2ModelChoices(signal)).choices;
+    return (await loadV2ModelChoices(signal)).choices.filter(choice => !choice.media);
 }
 
 /** Only a complete Core catalog can establish that the user has no model choices. */
-export async function loadV2ModelChoices(signal?: AbortSignal): Promise<{ choices: V2ModelChoice[]; complete: boolean }> {
-    type RemoteItem = { id?: string; displayName?: string; modelName?: string; enabled?: boolean; selected?: boolean; capabilities?: string[]; reasoning?: ReasoningConfiguration; endpoint?: { id?: string; enabled?: boolean; wireProtocol?: string } };
+export async function loadV2ModelChoices(signal?: AbortSignal): Promise<{ choices: V2ModelChoice[]; off: Record<string, string>; complete: boolean }> {
+    type RemoteItem = { id?: string; displayName?: string; modelName?: string; enabled?: boolean; selected?: boolean; capabilities?: string[]; reasoning?: ReasoningConfiguration; /** Core: it only makes pictures or videos. */ only_media?: boolean; endpoint?: { id?: string; name?: string; enabled?: boolean; wireProtocol?: string } };
     type LocalItem = { id?: string; displayName?: string; name?: string; runtime?: string; installed?: boolean; selected?: boolean };
     const [remoteRes, localRes] = await Promise.allSettled([
         api<{ profiles?: RemoteItem[] }>('/api/model-profiles', { signal }),
         api<{ models?: LocalItem[] }>('/api/local-models', { signal }),
     ]);
     const choices: V2ModelChoice[] = [];
+    const off: Record<string, string> = {};
     const seen = new Set<string>();
     const push = (c: V2ModelChoice) => { if (!seen.has(c.id)) { seen.add(c.id); choices.push(c); } };
 
     for (const p of (remoteRes.status === 'fulfilled' && Array.isArray(remoteRes.value.profiles) ? remoteRes.value.profiles : [])) {
-        if (!p.id || p.enabled === false || p.endpoint?.enabled === false || (p.capabilities && !p.capabilities.includes('chat'))) continue;
+        if (!p.id || (p.capabilities && !p.capabilities.includes('chat'))) continue;
         const id = String(p.id);
+        if (p.enabled === false || p.endpoint?.enabled === false) { off[id] = String(p.displayName || p.modelName || id); continue; }
         push({
             id, displayName: String(p.displayName || p.modelName || id), modelName: String(p.modelName || id),
-            endpointId: String(p.endpoint?.id || ''),
+            endpointId: String(p.endpoint?.id || ''), endpointName: p.endpoint?.name || p.endpoint?.id,
             efforts: p.reasoning?.control === 'effort' ? reasoningOptions(p.reasoning, p.endpoint?.wireProtocol ?? '') : [],
             selected: p.selected === true, source: 'remote',
+            media: p.only_media === true,
         });
     }
     for (const m of (localRes.status === 'fulfilled' && Array.isArray(localRes.value.models) ? localRes.value.models : [])) {
@@ -677,7 +688,7 @@ export async function loadV2ModelChoices(signal?: AbortSignal): Promise<{ choice
         });
     }
     return {
-        choices,
+        choices, off,
         complete: remoteRes.status === 'fulfilled' && Array.isArray(remoteRes.value.profiles)
             && localRes.status === 'fulfilled' && Array.isArray(localRes.value.models),
     };
@@ -769,6 +780,7 @@ export async function getV2ConversationConfiguration(
         selectedModelId: rawModelId || undefined,
         configurationRevision: pickNum(res, 'configurationRevision'),
         memoryEnabledOverride: pickBool(res, 'memoryEnabledOverride', 'memory_enabled_override') ?? null,
+        promptResponseStyle: pickStr(res, 'promptResponseStyle') ?? null,
     };
 }
 
@@ -777,15 +789,20 @@ export async function patchV2ConversationConfiguration(
     patch: {
         permissionProfile?: V2PermissionProfile;
         reasoningEffort?: V2ReasoningEffort;
-        knowledge?: string | { keyPointsMarkdown?: string; wikiMarkdown?: string; summary?: string };
+        /** `base` is the text that the edit began from. Core refuses an edit of a text that changed since. */
+        knowledge?: { keyPointsMarkdown?: string; wikiMarkdown?: string; base?: { keyPointsMarkdown: string; wikiMarkdown: string } };
         executionBackend?: string;
         selectedModelId?: string;
         selectedModelSource?: string;
         memoryEnabledOverride?: boolean | null;
+        promptResponseStyle?: string | null;
     },
     signal?: AbortSignal,
 ): Promise<{ status: string; snapshot?: Obj }> {
-    return patchJson(`${conversationUrl(conversationId)}/configuration`, patch, signal);
+    const result = await patchJson<{ status: string; snapshot?: Obj }>(`${conversationUrl(conversationId)}/configuration`, patch, signal);
+    // Core answers a refusal with a status of its own, not with an HTTP error.
+    if (result.status === 'committed') return result;
+    throw new ApiError(result.status === 'not_found' ? 404 : 409, t(get(locale), result.status === 'not_found' ? 'chatKnowledge.missing' : 'chatKnowledge.changedElsewhere'), result.status);
 }
 
 export async function getV2WorkspaceReview(conversationId: string, signal?: AbortSignal, hostId?: string): Promise<WorkspaceReview> {
@@ -1222,7 +1239,7 @@ export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<
 }
 
 /** What to show for an expert. Core translates the texts of a built-in one; the saved name stays its handle. */
-export function expertDisplay(expert: V2Expert, language: string) {
+export function expertDisplay(expert: V2Expert | V2RoleTemplate, language: string) {
     const localized = (field: 'name' | 'description') => {
         const copy = expert.localized && pickObj(expert.localized, field);
         return (copy && pickStr(copy, language)) || expert[field];
@@ -1236,7 +1253,7 @@ function parseAgentDirectory(res: Obj): V2AgentRoomsDirectory {
         if (!id) return null;
         const tp = pickObj(t, 'tool_pack');
         return {
-            id, name: String(t.name ?? t.title ?? id), color: pickStr(t, 'color'), description: pickStr(t, 'description'), role: pickStr(t, 'role'),
+            id, localized: pickObj(t, 'localized'), name: String(t.name ?? t.title ?? id), color: pickStr(t, 'color'), description: pickStr(t, 'description'), role: pickStr(t, 'role'),
             systemPrompt: pickStr(t, 'system_prompt', 'prompt'),
             suggestedTools: strList(pickArr(t, 'suggested_tools', 'suggestedTools') ?? (tp ? pickArr(tp, 'tools') : undefined)),
         };

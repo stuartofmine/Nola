@@ -333,6 +333,8 @@ final class MacAutomationStore {
     var automations: [MacAutomation] = []
     var nextRunsByID: [UUID: Date] = [:]
     var errorMessage: String?
+    /// The message of a failed read. Only the next good read may clear it.
+    private var readFailure: String?
     var runningAutomationIDs: Set<UUID> = []
     var runningAutomationDetails: [UUID: String] = [:]
     @ObservationIgnored private var nextRunRefreshTask: Task<Void, Never>?
@@ -434,7 +436,8 @@ final class MacAutomationStore {
             catch { Logger.shared.log(.error, "MacAutomationStore", "Failed to synchronize built-in skill catalog during startup", metadata: ["error": error.localizedDescription]) }
             do { try load() }
             catch {
-                self.errorMessage = error.localizedDescription
+                readFailure = error.localizedDescription
+                errorMessage = readFailure
                 Logger.shared.log(.error, "MacAutomationStore", "Failed to load automations during startup", metadata: ["error": error.localizedDescription])
             }
         } else {
@@ -461,18 +464,22 @@ final class MacAutomationStore {
         self.platformDataService = .shared
         self.injectedWebSourceStore = nil
         self.completionNotifier = { try await MacRunNotificationService.shared.notifyAutomationCompletion(name: $0, receipt: $1) }
-        self.errorMessage = degradedError.localizedDescription
+        readFailure = degradedError.localizedDescription
+        errorMessage = readFailure
     }
 
     @MainActor
     func reloadFromStore() {
         do {
             try load()
-            errorMessage = nil
+            // A failed change stays on the page until the person acts again.
+            if errorMessage == readFailure { errorMessage = nil }
+            readFailure = nil
             refreshNextRuns()
             activityStore.synchronizeAutomationLogs(automations)
         } catch {
-            errorMessage = error.localizedDescription
+            readFailure = error.localizedDescription
+            errorMessage = readFailure
             Logger.shared.log(.error, "MacAutomationStore", "Failed to reload automations", metadata: ["error": error.localizedDescription])
         }
     }
@@ -871,7 +878,6 @@ final class MacAutomationStore {
 
     private func runSharedHost(_ automation: MacAutomation, provider: MacAppleChatConfiguration,
                                claim: MacClaimedAutomationRun) async throws -> URL {
-        guard provider.profileID != nil else { throw MacLocalCredentialError.authorizationChanged }
         guard hasWorkspace(automation) else { throw CocoaError(.fileNoSuchFile) }
         var request = try MacLocalAgentRunRequest(
             conversationID: claim.identity.conversationID, submissionID: claim.identity.submissionID,
@@ -879,11 +885,7 @@ final class MacAutomationStore {
             prompt: claim.executionSpec.prompt,
             sourceTools: automationSources(for: automation, claim: claim, model: provider.model),
             projectURL: URL(fileURLWithPath: automation.workspacePath, isDirectory: true),
-            modelID: provider.model, modelProfileID: provider.profileID,
-            siwcProfile: provider.siwcProfile, endpoint: provider.baseURL.absoluteString, apiKey: provider.apiKey,
-            contextWindowTokens: provider.contextWindowTokens, reasoningConfiguration: provider.reasoning,
-            modelParameters: provider.parameters, modelExecutionCapabilities: provider.executionCapabilities,
-            wireProtocol: provider.wireProtocol, memoryEnabled: false,
+            model: provider.named, memoryEnabled: false,
             permissionMode: ApplePermissionMode(rawValue: claim.executionSpec.permissionProfile) ?? .cautious,
             appEnvironment: appEnvironment, applicationPort: applicationPort
         )

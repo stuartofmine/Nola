@@ -52,9 +52,8 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         databaseURL: URL
     ) throws -> (port: MacApplicationPort, workspaceModel: MacWorkspaceModel) {
         let port = try MacApplicationPort(databaseURL: databaseURL)
-        let configStore = MacAppleChatConfigurationStore(applicationPort: port)
         let repository = MacCanonicalConversationRepository(store: port)
-        let agentRuntime = MacAgentHostRuntime(credentialStore: configStore)
+        let agentRuntime = MacAgentHostRuntime()
         let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"))
         let activityStore = MacActivityStore(baseDirectory: root.appendingPathComponent("Activity"))
         let suiteName = "com.gaojc.Nola.lc-bookmarks.\(UUID().uuidString)"

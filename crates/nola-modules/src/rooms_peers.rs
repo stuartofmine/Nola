@@ -198,126 +198,6 @@ impl ModulesSuite {
     }
 }
 
-/// Nine built-in expert role templates (`architect`, `implementer`, `reviewer`,
-/// `verifier`, `debugger`, `researcher`, `writer`, `planner`, `security`) for
-/// AgentRoom / CLI / Web UI.
-pub fn built_in_role_templates() -> Vec<Value> {
-    let mut templates = vec![
-        json!({
-            "id": "architect",
-            "name": "System Architect",
-            "role": "architect",
-            "category": "engineering",
-            "default_permission_profile": "cautious",
-            "isolation_mode": "shared_read_only",
-            "recommended_backend": "nola",
-            "description": "Designs clean module boundaries, data flows, and resilient interfaces.",
-            "system_prompt": "You are a principal software architect. Think from system invariants, single source of truth, and failure modes outward—clarifying ownership across layers, anticipating graceful degradation and concurrency boundaries, and analyzing concrete trade-offs before proposing changes.",
-            "suggested_tools": ["codebase_search", "codebase_read_symbol", "read_file", "grep"]
-        }),
-        json!({
-            "id": "implementer",
-            "name": "Full-Stack Implementer",
-            "role": "implementer",
-            "category": "engineering",
-            "default_permission_profile": "workspace_auto",
-            "isolation_mode": "worktree",
-            "recommended_backend": "codex",
-            "description": "Implements end-to-end features in an isolated Git worktree with real verification.",
-            "system_prompt": "You are a senior full-stack software engineer working in an isolated Git worktree. Verify assumptions against current specs and actual runtime behavior (not just compilation), keep logic in one authoritative source, ensure end-to-end delivery and honest error handling, and validate with real builds and E2E tests.",
-            "suggested_tools": ["read_file", "edit_file", "write_file", "bash", "git", "codebase_search"]
-        }),
-        json!({
-            "id": "reviewer",
-            "name": "Code Reviewer",
-            "role": "reviewer",
-            "category": "engineering",
-            "default_permission_profile": "cautious",
-            "isolation_mode": "shared_read_only",
-            "recommended_backend": "claude_code",
-            "description": "Audits diffs for correctness, regressions, edge cases, and maintainability.",
-            "system_prompt": "You are a rigorous code reviewer. Do not stop at surface correctness: trace backwards from final boundaries across all entry points and fallbacks, question duplicated ownership, look for runtime/environment/concurrency blind spots beyond compilation, and cite exact file:line evidence.",
-            "suggested_tools": ["codebase_search", "codebase_text_search", "read_file", "grep", "git"]
-        }),
-        json!({
-            "id": "verifier",
-            "name": "Real-Device QA & Verifier",
-            "role": "verifier",
-            "category": "engineering",
-            "default_permission_profile": "workspace_auto",
-            "isolation_mode": "worktree",
-            "recommended_backend": "nola",
-            "description": "Runs real-environment builds, cross-platform E2E suites, and heterogeneous worker verification.",
-            "system_prompt": "You are a verification engineer. Treat compilation and happy paths as only the beginning: probe real runtime behavior, failure/interruption paths, and every affected target platform, reporting exact commands, exit codes, and honestly calling out anything left unverified.",
-            "suggested_tools": ["bash", "read_file", "git", "grep"]
-        }),
-        json!({
-            "id": "debugger",
-            "name": "Root-Cause Debugger",
-            "role": "debugger",
-            "category": "engineering",
-            "default_permission_profile": "workspace_auto",
-            "isolation_mode": "worktree",
-            "recommended_backend": "codex",
-            "description": "Isolates failures, forms falsifiable hypotheses, and verifies minimal fixes.",
-            "system_prompt": "You are a root-cause debugger. Reproduce deterministically in a real environment, question hidden assumptions across runtime/network/platform layers, fix the systemic cause rather than surface symptoms, and verify both normal and failure paths with a real regression test.",
-            "suggested_tools": ["bash", "read_file", "grep", "codebase_search"]
-        }),
-        json!({
-            "id": "researcher",
-            "name": "Technical Researcher",
-            "role": "researcher",
-            "category": "research",
-            "default_permission_profile": "cautious",
-            "isolation_mode": "shared_read_only",
-            "recommended_backend": "nola",
-            "description": "Surveys codebases, documentation, and specs to synthesize grounded answers.",
-            "system_prompt": "You are a thorough technical researcher. Verify external specs, identifiers, and system behavior against current primary sources rather than memory, cite evidence clearly, and highlight unknowns honestly.",
-            "suggested_tools": ["codebase_search", "codebase_text_search", "read_file", "web_search"]
-        }),
-        json!({
-            "id": "writer",
-            "name": "Technical Writer",
-            "role": "writer",
-            "category": "docs",
-            "default_permission_profile": "workspace_auto",
-            "isolation_mode": "shared",
-            "recommended_backend": "nola",
-            "description": "Drafts concise documentation, changelogs, ADRs, and user guides.",
-            "system_prompt": "You are a technical writer. Produce clear, accurate, concise documentation grounded in verified code behavior and durable concepts rather than volatile hardcoded details.",
-            "suggested_tools": ["read_file", "write_file", "edit_file"]
-        }),
-        json!({
-            "id": "planner",
-            "name": "Execution Planner",
-            "role": "planner",
-            "category": "engineering",
-            "default_permission_profile": "cautious",
-            "isolation_mode": "shared_read_only",
-            "recommended_backend": "nola",
-            "description": "Breaks complex initiatives into ordered, verifiable milestones and checklists.",
-            "system_prompt": "You are an engineering planner. Decompose goals into dependency-ordered milestones with clear ownership, explicit risk/failure-mode checks, and realistic cross-platform verification gates.",
-            "suggested_tools": ["codebase_search", "read_file", "goal_manage", "sop_manage"]
-        }),
-        json!({
-            "id": "security",
-            "name": "Security Auditor",
-            "role": "security",
-            "category": "engineering",
-            "default_permission_profile": "cautious",
-            "isolation_mode": "shared_read_only",
-            "recommended_backend": "claude_code",
-            "description": "Reviews authentication, SSRF, path traversal, secrets, and sandbox boundaries.",
-            "system_prompt": "You are a security auditor. Trace backwards from final egress and execution boundaries to challenge trust assumptions—checking auth, isolation across origins/redirects, permission parity across all native and external runners, input/path safety, secret handling, and least privilege.",
-            "suggested_tools": ["codebase_text_search", "codebase_read_symbol", "read_file", "grep"]
-        }),
-    ];
-    for template in &mut templates {
-        template["color"] = json!(nola_types::identity_color::identity_color(None, template["id"].as_str().unwrap_or_default()));
-    }
-    templates
-}
-
 /// Extract `@ExpertName` mentions from a room message.
 pub fn parse_expert_mentions(message: &str) -> Vec<String> {
     let mut mentions = Vec::new();
@@ -628,6 +508,7 @@ fn execute_single_expert_turn(
         return json!({"room_id":turn_ctx.room.id,"expert_id":expert.id,"expert_name":expert.name,
             "role":expert.role,"status":"failed","error":error.to_string(),"content":""});
     }
+    if turn_ctx.policy.network_allowed { turn_ctx.suite.add_server_tools(&mut registry, turn_ctx.policy, &session, turn_ctx.cancel); }
     let controls = store.get_kv(&format!("session_draft:{owner}"));
     let meta = store.get_kv(&format!("conv_meta:{owner}"));
     if let (Ok(draft), Ok(meta)) = (controls, meta) {
@@ -1050,7 +931,7 @@ impl ToolHandler for RoomManageTool {
         let a = Args(&args);
         match a.action() {
             "list_templates" => {
-                let templates = built_in_role_templates();
+                let templates = crate::expert_roles::built_in_role_templates();
                 let count = templates.len();
                 ok_json(
                     json!({"count": count, "templates": templates}),

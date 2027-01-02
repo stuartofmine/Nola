@@ -542,15 +542,8 @@ struct IOSAgentRoomsView: View {
                 configuration: configuration, originalDefaults: editing?.defaults ?? .object([:]),
                 availableModelIDs: Set(models.map { IOSConversationGenerationOverride.modelKey(for: $0) }),
                 supportsExpertReasoning: supportsExpertReasoning, supportedReasoningEfforts: { reasoningEfforts },
-                isReadableTemplate: { templateID in
-                    if selectedRole != nil { return true }
-                    guard let id = UUID(uuidString: templateID), let promptService = container.promptTemplates else { return false }
-                    _ = try promptService.requireReadableTemplate(id: id)
-                    return true
-                },
                 removingModelOverrides: removedModelOverrides,
                 unavailableModelMessage: String(localized: "room.select_model"),
-                unavailableTemplateMessage: String(localized: "experts.templateUnavailable"),
                 unsupportedReasoningMessage: String(localized: "experts.configuration.unsupported"),
                 unavailableReasoningMessage: String(localized: "experts.reasoning.selectSupported")
             )

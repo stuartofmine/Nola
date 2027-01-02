@@ -39,11 +39,9 @@ struct MacExpertDirectoryManagementView: View {
     @State private var pendingNavigation: Navigation?
     @State private var copiedPromptRoleID: String?
     @State private var showsAdvancedSettings = false
-    @StateObject private var templates = MacPromptLibrary.service
 
     private enum Navigation { case select(MacPersistentAgent?), preview(AppleExpertRoleTemplate), close }
 
-    private var readableTemplates: [PromptTemplate] { templates.templates.filter(templates.canReadTemplate) }
     private var filteredRoleTemplates: [AppleExpertRoleTemplate] {
         AppleExpertDirectoryFilter.filterRoles(roleTemplates, query: sidebarQuery, locale: locale)
     }
@@ -725,12 +723,7 @@ struct MacExpertDirectoryManagementView: View {
                     availableModelIDs: Set(currentOptions.map(\.id)),
                     supportsExpertReasoning: supportsExpertReasoning,
                     supportedReasoningEfforts: { try workspace.agentReasoningEfforts?(configuration.modelID) ?? [] },
-                    isReadableTemplate: { id in
-                        readableTemplates.contains(where: { $0.id.uuidString == id })
-                            || roleTemplates.contains(where: { $0.id == id })
-                    },
                     unavailableModelMessage: String(localized: "Choose an available expert model."),
-                    unavailableTemplateMessage: String(localized: "Choose a readable prompt template."),
                     unsupportedReasoningMessage: String(localized: "This Host does not support expert reasoning levels."),
                     unavailableReasoningMessage: String(localized: "Choose an available expert reasoning level.")
                 )
@@ -781,6 +774,7 @@ private struct MacBotSettingsDraft: Equatable {
     var permissionProfile = ""
     var enabled = true
     var mobileAccessible = false
+    var showInComposer = true
     var capabilities = AppleBotCapabilities()
     var tags: [String] = []
     var tagInput = ""
@@ -798,6 +792,7 @@ private struct MacBotSettingsDraft: Equatable {
         permissionProfile = bot.permission_profile ?? ""
         enabled = bot.enabled
         mobileAccessible = bot.isMobileAccessible
+        showInComposer = bot.show_in_composer ?? true
         capabilities = bot.capabilities ?? AppleBotCapabilities()
         tags = bot.resolvedTags
     }
@@ -1260,8 +1255,14 @@ struct MacBotsCenterView: View {
                                 .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
 
-                                // Card 2: Host & Mobile Access
+                                // Card 2: where a person finds this Bot
                                 VStack(alignment: .leading, spacing: 8) {
+                                    Toggle(botCopy("inComposerToggle"), isOn: $form.showInComposer)
+                                        .toggleStyle(.macSwitch).accessibilityIdentifier("bot-in-composer")
+                                    Text(botCopy("inComposerHint"))
+                                        .font(.callout)
+                                        .foregroundStyle(.primary)
+                                    Divider().padding(.vertical, 6)
                                     Text(botCopy("hostMobileAccess"))
                                         .font(.callout.weight(.semibold))
                                         .foregroundStyle(.primary)
@@ -1744,6 +1745,7 @@ struct MacBotsCenterView: View {
                         permissionProfile: submission.permissionProfile,
                         enabled: submission.enabled,
                         mobileAccessible: submission.mobileAccessible,
+                        showInComposer: submission.showInComposer,
                         tags: submission.tags, capabilities: submission.capabilities,
                         expectedUpdatedAtMs: revision
                     )

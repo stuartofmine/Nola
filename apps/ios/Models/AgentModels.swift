@@ -163,30 +163,9 @@ nonisolated public enum FetchPolicyType: String, Codable {
     case onDemand
 }
 
-nonisolated public struct FetchPolicy: Codable {
-    public let type: FetchPolicyType
-    public let value: String? // seconds as string for interval or cron expression
-
-    public init(type: FetchPolicyType, value: String? = nil) {
-        self.type = type
-        self.value = value
-    }
-}
-
 // Helpers: JSON encoder/decoder with ISO8601 date strategy
 public extension JSONDecoder {
-    nonisolated static func nolaDecoder() -> JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
-    }
 }
 
 public extension JSONEncoder {
-    nonisolated static func nolaEncoder() -> JSONEncoder {
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .iso8601
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return e
-    }
 }

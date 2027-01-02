@@ -27,6 +27,7 @@
     import DesktopSettings from '../components/DesktopSettings.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import SoftwareUpdateSettings from '../components/SoftwareUpdateSettings.svelte';
+    import AnsweringSettings from '../components/AnsweringSettings.svelte';
     import LanguagePreference from '../components/LanguagePreference.svelte';
     import SubagentRoutingSettingsCard from '../components/SubagentRoutingSettingsCard.svelte';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
@@ -88,10 +89,11 @@
     let hookSettingsChanged = false;
     let hookListChanged = false;
     let bridgeChanged = false;
+    // Reading again keeps the message about the person's last action.
+    let hooksReadFailed = false;
     async function loadUserHooks() {
         if (hooksLoading || hooksBusy || disposed) return;
         hooksLoading = true;
-        hooksError = '';
         try {
             const res = await api<{ user_hooks?: CommandHookItem[]; user_hooks_unreadable?: boolean }>('/api/settings/hooks');
             if (disposed) return;
@@ -100,8 +102,9 @@
             cachedUserHooks = userHooks;
             hooksUnreadable = res.user_hooks_unreadable === true;
             hooksReady = !hooksUnreadable;
+            if (hooksReadFailed) { hooksReadFailed = false; hooksError = ''; }
         } catch {
-            if (!disposed) hooksError = t($locale, 'settings.readFailed');
+            if (!disposed) { hooksReadFailed = true; hooksError = t($locale, 'settings.readFailed'); }
         } finally {
             if (!disposed) hooksLoading = false;
         }
@@ -313,7 +316,7 @@
         else overview = true;
     }
     function revealCategory(category: Category) {
-        if (!pageLocation.active() || !narrow) return;
+        if (!pageLocation.active()) return;
         requestAnimationFrame(() => {
             if (!pageLocation.active() || disposed) return;
             const rail = pageElements.query<HTMLElement>('.settings-sidebar [role="tablist"]');
@@ -471,6 +474,7 @@
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
         {#if visited.has('agent')}
+            <AnsweringSettings />
             <section class="card preferences-card">
                 <h2>{t($locale, 'settings.agentDefaults.title')}</h2>
                 <label>{t($locale, 'settings.agentDefaults.executionBackend')}
@@ -645,7 +649,7 @@
     .hook-add-form{border-top:1px solid var(--hairline);margin-top:8px;padding-block:12px;display:grid;gap:10px}
     .hook-add-form label:not(:has(> [role=switch])){display:grid;gap:6px}
     .hook-add-form label:has(> [role=switch]){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:44px;padding:4px 0}
-    .hook-add-form select,.hook-add-form input[type='text']{width:min(340px,100%);min-height:36px}
+    .hook-add-form select,.hook-add-form input[type='text']{width:min(340px,100%)}
     .about-poem{margin-top:auto;padding:32px 4px 8px;background:transparent;text-align:center;color:var(--muted);opacity:0.88;font-size:var(--text-detail);line-height:1.9;letter-spacing:0.02em}
     .about-poem p{margin:0}
     @media (pointer: coarse), (max-width: 760px) {
@@ -690,12 +694,15 @@
     .settings-overview strong { font-size: 1rem; line-height: 1.375rem; font-weight: 550; }
     .settings-chevron { display: inline-flex; flex: none; color: var(--ink-muted); }
     @container settings (max-width: 720px) {
-        .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+        .settings-layout { grid-template: auto 1fr / minmax(0, 1fr); gap: 16px; }
         .settings-sidebar { position: static; }
-        .settings-sidebar [role=tablist] { display: flex; flex-direction: row; min-height: 0; overflow-x: auto; scrollbar-width: thin; gap: 4px; padding: 3px; scroll-padding-inline: 4px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 10px; }
+        /* The same track and pill as every other row of tabs. */
+        .settings-sidebar [role=tablist] { flex-direction: row; min-height: 0; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 3px; background: var(--glass-track-bg); box-shadow: inset 0 0 0 1px var(--glass-track-border); border-radius: 999px; }
         .settings-group, .settings-group.pinned-bottom { display: contents; margin-top: 0; padding-top: 0; border-top: 0; }
         .settings-group-label { display: none; }
-        .settings-sidebar button { flex: 0 0 auto; text-align: center; min-height: 44px; padding: 5px 12px; white-space: nowrap; }
+        .settings-sidebar button { flex: none; min-height: var(--tab-size); padding: 4px 14px; border: 1px solid transparent; border-radius: 999px; color: var(--muted); font-size: .8125rem; white-space: nowrap; }
+        .settings-sidebar button .settings-icon { display: none; }
+        .settings-sidebar button[aria-selected=true] { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); }
     }
     @media (max-width: 760px) {
         .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }

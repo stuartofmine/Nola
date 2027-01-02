@@ -1964,7 +1964,7 @@ fn query_codex_usage() -> Value {
     let bearer = format!("Bearer {token}");
     let mut headers: Vec<(&str, &str)> = vec![
         ("Authorization", &bearer),
-        ("User-Agent", "codex_cli_rs/0.174.0"),
+        ("User-Agent", "Nola/2.0"),
         ("Accept", "application/json"),
     ];
     if let Some(acc) = account_id {
@@ -5109,15 +5109,11 @@ where
         if status.is_none() {
             if !told_to_exit && (cancel.load(Ordering::Acquire) || Instant::now() >= leave_by) {
                 told_to_exit = true;
-                let mut reaped_guard = reaped.lock().unwrap_or_else(|e| e.into_inner());
-                if !*reaped_guard {
-                    terminate_child_process_group(child_pid, &mut child, true);
-                    *reaped_guard = true;
-                }
-                status = exit_status(&mut child)?;
-                if status.is_some() {
-                    continue;
-                }
+                // Given back before `exit_status` takes it again.
+                let mut reaped = reaped.lock().unwrap_or_else(|e| e.into_inner());
+                if !*reaped { terminate_child_process_group(child_pid, &mut child, true); }
+                *reaped = true;
+                continue;
             }
             if Instant::now() >= hard_kill_deadline {
                 let _ = child.kill();
@@ -5389,11 +5385,25 @@ pub fn build_execution_targets_snapshot(store: &nola_store::Store) -> Value {
 /// execution-targets provider into `nola-engine`'s `expert_executor` hooks so
 /// `spawn_agent`, `delegate_expert`, `list_execution_targets`, and room/peer expert
 /// calls use authoritative Core routing and execute external backends directly
-/// through `run_external_agent_turn`.
+/// through `run_external_agent_turn`. Also what work that `nola-modules` runs gets from the app.
 pub(crate) fn ensure_external_expert_runner_registered() {
     use std::sync::{Arc, Once};
     static REGISTER: Once = Once::new();
     REGISTER.call_once(|| {
+        nola_modules::bring_from_app(nola_modules::FromApp {
+            server_tools: |suite, registry, cancel, session| {
+                crate::tool_catalog::register_mcp(suite, registry, Some(cancel), session, cfg!(any(target_os = "android", target_os = "ios")));
+            },
+            own_tools: |store, registry| crate::register_media_generation_tools(registry, Arc::new(store.clone()), None),
+            instructions: |store, workspace| crate::config::build_frozen_system_blocks(workspace, &crate::config::load_active_config(store)),
+            standing_context: crate::answering::blocks,
+            compact: crate::turn_context::compact_now,
+            model: |store| {
+                let mut route = crate::config::resolve_model_route(&crate::config::load_active_config(store)).ok()?;
+                crate::config::ensure_fresh_route_credentials(store, &mut route);
+                Some((Arc::new(crate::config::http_model_caller(300).ok()?), route))
+            },
+        });
         nola_engine::expert_executor::register_scoped_external_runner(Arc::new(
             |owner, req: nola_engine::expert_executor::ExternalExpertTurnRequest,
              on_delta: &mut dyn FnMut(nola_types::ModelStreamDelta)| {

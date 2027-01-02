@@ -425,9 +425,6 @@ struct AppleModelParametersView: View {
         parameterCard(title: NSLocalizedString("model.parameters.output", value: "Output Controls", comment: ""), symbol: "nola-chat") {
             #if os(macOS)
             if route.isLocal { Label(String(localized: "Parameters apply the next time the model starts.", table: "ModelCenter"), systemImage: "power").font(.caption.weight(.medium)).foregroundStyle(.secondary); rowDivider }
-            Toggle(String(localized: "mac.model_parameters.stream"), isOn: $parameters.streamOutput).toggleStyle(.macSwitch)
-            Toggle(String(localized: "mac.model_parameters.thinking"), isOn: $parameters.showThinking).toggleStyle(.macSwitch)
-            rowDivider
             VStack(alignment: .leading, spacing: 7) {
                 Text(String(localized: "mac.model_parameters.custom_prompt")).font(.subheadline.weight(.medium))
                 macEditorBox($parameters.customSystemPrompt, font: .body, minHeight: 92).accessibilityIdentifier("model-parameters-system-prompt")
@@ -439,15 +436,13 @@ struct AppleModelParametersView: View {
                 macEditorBox($parameters.stopSequences, font: .system(.body, design: .monospaced), minHeight: 70)
             }
             #else
-            Picker(NSLocalizedString("model.parameters.response_style", value: "Response Style", comment: ""), selection: $parameters.responseStyle) { ForEach(PromptResponseStyle.allCases) { Text($0.displayName).tag($0) } }.pickerStyle(.segmented)
-            Text(NSLocalizedString("model.parameters.response_style.hint", value: "Only the selected response style prompt is injected into the system prompt. You can also switch it temporarily in a new chat.", comment: "")).font(.caption).foregroundColor(.secondary)
+            Text(NSLocalizedString("model.parameters.custom_system_prompt", value: "Custom system prompt", comment: "")).font(.body.weight(.medium))
             TextEditor(text: $parameters.customSystemPrompt).accessibilityIdentifier("model-parameters-system-prompt").focused($focusedField, equals: .systemPrompt)
                 .frame(minHeight: 100).font(.body).padding(DesignTokens.spacing_sm).scrollContentBackground(.hidden)
                 .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1) }
                 .id(FieldKey.systemPrompt)
             Text(NSLocalizedString("model.parameters.custom_system_prompt.hint", value: "可选：追加到内置 system prompt 后。建议写稳定的长期偏好（例如输出格式、语气、优先级）。", comment: "")).font(.caption).foregroundColor(.secondary)
-            Toggle(L10n.modelParametersStreamOutput, isOn: $parameters.streamOutput)
             if !route.isLocal && !reasoningEfforts.isEmpty {
                 HStack {
                     Text(ReasoningEffortPresentation.title); Spacer(minLength: 12)
@@ -458,8 +453,10 @@ struct AppleModelParametersView: View {
                     }.labelsHidden().accessibilityIdentifier("model-parameters-reasoning")
                 }.frame(minHeight: 44)
             }
-            Toggle(L10n.modelParametersShowThinking, isOn: $parameters.showThinking)
-            Text(NSLocalizedString("model.parameters.show_thinking.hint", value: "Shows available reasoning summaries. Turning this off does not change the selected reasoning effort.", comment: "")).font(.caption).foregroundColor(.secondary)
+            if route.isLocal {
+                Toggle(String(localized: "model.parameters.think_first"), isOn: $parameters.showThinking)
+                Text(String(localized: "model.parameters.think_first.hint")).font(.caption).foregroundColor(.secondary)
+            }
             numericFieldRow(field: .seed, title: String(localized: "model.parameters.seed.optional"),
                             detail: "", placeholder: "", text: $seedText, allowNegative: true,
                             decimal: false, id: "model-parameter-seed")
@@ -624,7 +621,7 @@ struct AppleModelParametersView: View {
     private var currentFingerprint: ModelParameterDraftFingerprint {
         let topK = String(LocalSamplingSettings(parameters: parameters).topK), rep = String(LocalSamplingSettings(parameters: parameters).repetitionPenalty)
         return ModelParameterDraftFingerprint(
-            values: [String(parameters.maxContextLength), parameters.compactThresholdTokens.map(String.init) ?? "", String(parameters.maxOutputTokens), topK, parameters.topK.map(String.init) ?? "", String(parameters.topP), String(parameters.temperature), String(parameters.presencePenalty), String(parameters.frequencyPenalty), rep, seedText, parameters.stopSequences, reasoningPreference, String(parameters.showThinking), String(parameters.streamOutput), String(describing: parameters.responseStyle), parameters.customSystemPrompt],
+            values: [String(parameters.maxContextLength), parameters.compactThresholdTokens.map(String.init) ?? "", String(parameters.maxOutputTokens), topK, parameters.topK.map(String.init) ?? "", String(parameters.topP), String(parameters.temperature), String(parameters.presencePenalty), String(parameters.frequencyPenalty), rep, seedText, parameters.stopSequences, reasoningPreference, String(parameters.showThinking), parameters.customSystemPrompt],
             numericInput: Dictionary(uniqueKeysWithValues: numericText.map { ($0.key.rawValue, $0.value) }),
             displayedNumbers: [FieldKey.context.rawValue: String(parameters.maxContextLength), FieldKey.output.rawValue: String(parameters.maxOutputTokens),
                                FieldKey.compactThreshold.rawValue: parameters.compactThresholdTokens.map(String.init) ?? "",

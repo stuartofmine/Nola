@@ -61,7 +61,7 @@
 
 Nola 的單一執行檔 Rust 代理執行環境（`nola run --json --atif-trajectory`）於 Hugging Face [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite) 完成第三方固定權重盲測（**Terminal-Bench 2.1** 87 題 + **DeepSWE v1.1** 50 題，共 **137 道工程任務 / 411 輪測試**，`network_policy: deny`），完整 ATIF-v1.7 軌跡公開於 [**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola)：
 
-- **總榜第 3 名（綜合通過率 `66.9%`，95% CI `62.0%–72.1%`）** — 於 30 個受測代理框架中**統計並列第一梯隊**，同題集超越 **OpenCode**（`66.8%`）、**Oppi**（`66.0%`）與 **Grok Build**（`65.3%`）。
+- **總榜第 3 名（綜合通過率 `66.9%`，95% CI `62.0%–72.1%`）** — 於 30 個受測代理框架中**統計並列第一梯隊**，與同題集的 **OpenCode**（`66.8%`）、**Oppi**（`66.0%`）、**Grok Build**（`65.3%`）處於同一水準，差距遠小於信賴區間。
 - 搭配 `DeepSeek-V4.1-Flash (low)` 時，**DeepSWE v1.1 通過率達 `80.0%`（`40/50`）**，綜合通過率 **`77.4%`**（單題平均成本 `$0.051`）；搭配 `GLM-5.3-Flash (low)` 綜合通過率 **`65.3%`**。
 
 ---
@@ -145,8 +145,9 @@ nola config init && nola config check && nola config apply
 nola                                           # 啟動互動式終端對話
 nola --resume                                  # 恢復最近一次對話
 nola web --host 127.0.0.1 --port 5001          # 啟動本機 Web Host
-nola skills install 'https://github.com/<owner>/<repo>/tree/<commit>/skills/<name>'
 ```
+
+從 GitHub 新增 Skill：在對話中告訴 Nola、開啟應用程式的 Skill 頁面，或在終端中輸入 `/skills install <owner>/<repo>`。
 
 ### 3. 手機配對主機與已登入 Chrome 橋接
 
@@ -232,6 +233,12 @@ cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null
 node --test apps/web/tests/real_browser_e2e.mjs
 ./scripts/run_real_e2e_suite.sh
 ```
+
+---
+
+## 致謝
+
+Nola 的結構化修補程式解析與危險指令偵測改寫自 [OpenAI Codex](https://github.com/openai/codex)（Apache-2.0）。Bot 的 `soul.md` / `agents.md` / `memory.md` 檔案慣例受 [OpenClaw](https://github.com/openclaw/openclaw) 啟發。設計過程中也參考了 [OpenCode](https://github.com/anomalyco/opencode) 與 [pi](https://github.com/earendil-works/pi) 的公開原始碼。感謝這些專案。包含的第三方程式碼請見 [THIRD_PARTY_NOTICES.md](../../LICENSES/THIRD_PARTY_NOTICES.md)。
 
 ---
 

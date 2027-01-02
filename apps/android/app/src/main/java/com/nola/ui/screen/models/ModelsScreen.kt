@@ -6,7 +6,6 @@ import android.text.format.Formatter
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -63,7 +62,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -73,6 +71,7 @@ import com.nola.data.local.CorePresentationPolicy
 import com.nola.data.local.OnCoreChange
 import com.nola.data.local.ApiModelCatalog
 import com.nola.data.local.parseModelNames
+import com.nola.domain.model.contextSize
 import com.nola.ui.screen.failureMessageWithDetail
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.remote.dto.HostModelProfileDto
@@ -88,7 +87,7 @@ import com.nola.llm.local.DeviceModelCatalogEntry
 import com.nola.llm.local.DeviceModelFit
 import com.nola.llm.local.DeviceModelStore
 import com.nola.llm.local.LocalModelDownloadSource
-import com.nola.llm.provider.discoverRemoteModelsViaCore
+import com.nola.llm.discoverRemoteModelsViaCore
 import com.nola.ui.components.*
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.CancellationException
@@ -194,6 +193,7 @@ fun ModelsScreen(
         runningLocalModelId = runningLocalModelId, onSelect = viewModel::selectModel, onStartLocal = onStartLocal,
         onEdit = onEdit, onDeleteLocal = onDeleteLocal, onTest = viewModel::openModelTest,
         onCapabilities = onCapabilities, onParams = viewModel::openParameters,
+        switching = state.switching, onSwitch = viewModel::switchModel,
     )
 
     modelToDelete?.let { model ->
@@ -313,8 +313,7 @@ fun ModelsScreen(
     if (state.showParameters) {
         state.parameterTarget?.let { target ->
             ModelParametersSheet(
-                modelName = target.name, supportsTopK = target.source == ModelInfo.ModelSource.Local,
-                supportsStreamOutput = target.source != ModelInfo.ModelSource.WebHost, parameters = state.parameters,
+                modelName = target.name, supportsTopK = target.source == ModelInfo.ModelSource.Local, parameters = state.parameters,
                 reasoningEfforts = state.parameterSnapshot?.reasoningEfforts.orEmpty(), onUpdate = viewModel::updateParameters,
                 saving = state.savingParameters, error = state.parameterError, draftVersion = state.parameterEditorVersion,
                 onReload = viewModel::reloadParameters, dismissOnSubmit = false, onDismiss = viewModel::closeParameters,
@@ -335,6 +334,14 @@ fun ModelsScreen(
     val tabHaptics = rememberNolaHaptics()
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val undoHost = remember { SnackbarHostState() }
+    val undoLabel = rememberModelChoiceStrings()("undo")
+    LaunchedEffect(state.switchNotice) {
+        val notice = state.switchNotice ?: return@LaunchedEffect
+        val answer = undoHost.showSnackbar(notice.text, actionLabel = undoLabel, duration = SnackbarDuration.Long)
+        if (answer == SnackbarResult.ActionPerformed) viewModel.undoSwitch(notice) else viewModel.forgetSwitch(notice)
+    }
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -561,6 +568,8 @@ fun ModelsScreen(
             }
         }
     }
+    SnackbarHost(undoHost, Modifier.align(Alignment.BottomCenter).padding(NolaSpacing.lg))
+    }
 }
 
 @Composable
@@ -697,6 +706,7 @@ fun ModelListCard(
     onSelect: (ModelInfo) -> Unit, onStartLocal: ((ModelInfo) -> Unit)? = null, onEdit: ((ModelInfo) -> Unit)? = null,
     onDeleteLocal: ((ModelInfo) -> Unit)? = null, onTest: ((ModelInfo) -> Unit)? = null,
     onCapabilities: ((ModelInfo) -> Unit)? = null, onParams: (ModelInfo) -> Unit,
+    switching: Map<String, Boolean> = emptyMap(), onSwitch: ((ModelInfo, Boolean) -> Unit)? = null,
 ) {
     NolaGroup(title) {
         val anyActivating = activatingModelId != null
@@ -710,7 +720,8 @@ fun ModelListCard(
                     onClick = { onSelect(model) }, onStartLocal = onStartLocal?.let { action -> { action(model) } },
                     onEdit = onEdit?.takeUnless { model.managedConnection }?.let { action -> { action(model) } }, onDeleteLocal = onDeleteLocal?.let { action -> { action(model) } },
                     onTest = onTest?.let { action -> { action(model) } }, onCapabilities = onCapabilities?.let { action -> { action(model) } },
-                    onParams = { onParams(model) },
+                    onParams = { onParams(model) }, isOn = switching[model.selectionId] ?: model.enabled,
+                    onSwitch = onSwitch?.takeIf { model.source == ModelInfo.ModelSource.Cloud }?.let { action -> { on -> action(model, on) } },
                 )
             }
             if (index != models.lastIndex) NolaGroupDivider(inset = 64.dp)
@@ -817,7 +828,7 @@ private fun DeviceModelCatalogRow(
                 Text(entry.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 NolaBadge(text = fitLabel, tint = fitTint)
             }
-            Text("${DeviceModelCatalog.formatGb(entry.byteSize)} · ${entry.quantization} · ${entry.contextWindow / 1024}K",
+            Text("${DeviceModelCatalog.formatGb(entry.byteSize)} · ${entry.quantization} · ${contextSize(entry.contextWindow.toLong())}",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (downloading) {
                 if (progress != null) {
@@ -855,6 +866,7 @@ fun ModelRow(
     model: ModelInfo, isSelected: Boolean, isActivating: Boolean, isAnyActivating: Boolean = isActivating, isRunning: Boolean = false,
     onClick: () -> Unit, onStartLocal: (() -> Unit)? = null, onEdit: (() -> Unit)? = null,
     onDeleteLocal: (() -> Unit)? = null, onTest: (() -> Unit)? = null, onCapabilities: (() -> Unit)? = null, onParams: () -> Unit,
+    isOn: Boolean = true, onSwitch: ((Boolean) -> Unit)? = null,
 ) {
     val (sourceIcon, sourceTint, detailRes) = when (model.source) {
         ModelInfo.ModelSource.Cloud -> Triple(NolaIcons.Cloud, MaterialTheme.colorScheme.primary, R.string.models_cloud_detail)
@@ -865,23 +877,30 @@ fun ModelRow(
     // The whole row selects the model; the trailing side only reports state.
     Row(
         Modifier.fillMaxWidth().testTag(MODEL_ROW_TEST_TAG_PREFIX + model.selectionId)
-            .selectable(selected = isSelected, enabled = !isAnyActivating, role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = isSelected, enabled = !isAnyActivating && isOn, role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 60.dp).padding(start = NolaSpacing.lg, end = NolaSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(NolaRadius.md)).background(sourceTint.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
-            Icon(sourceIcon, null, tint = sourceTint, modifier = Modifier.size(18.dp))
+        // The mark of the model in use stands where the icon of its kind is, so the name keeps its room.
+        val markTint = if (isSelected) MaterialTheme.colorScheme.onPrimary else if (isOn) sourceTint else MaterialTheme.colorScheme.onSurfaceVariant
+        val markFill = if (isSelected) MaterialTheme.colorScheme.primary else markTint.copy(alpha = 0.10f)
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(NolaRadius.md)).background(markFill), contentAlignment = Alignment.Center) {
+            if (isActivating) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            else Icon(if (isSelected) NolaIcons.Check else sourceIcon, if (isSelected) stringResource(R.string.models_selected) else null, tint = markTint, modifier = Modifier.size(18.dp))
         }
         Column(Modifier.weight(1f).padding(horizontal = NolaSpacing.md, vertical = NolaSpacing.sm).testTag(MODEL_ROW_COPY_TEST_TAG_PREFIX + model.selectionId)) {
-            Text(model.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(model.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (isOn) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
             val route = model.endpointHost?.let { host ->
                 model.endpointProtocol?.let { "$host · " + wireProtocolLabel(it) } ?: host
             }
             Text(route ?: stringResource(detailRes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Row(Modifier.testTag(MODEL_ROW_ACTIONS_TEST_TAG_PREFIX + model.selectionId), verticalAlignment = Alignment.CenterVertically) {
-            if (isActivating) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-            else if (isSelected) Icon(NolaIcons.Check, stringResource(R.string.models_selected), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+            if (onSwitch != null) NolaSwitch(
+                checked = isOn, onCheckedChange = onSwitch,
+                modifier = Modifier.testTag("models.switch." + model.selectionId).semantics { contentDescription = model.name },
+            )
             if (model.source == ModelInfo.ModelSource.Local && onStartLocal != null) {
                 TextButton(onClick = { if (isRunning) haptics.warning() else haptics.primaryAction(); onStartLocal() }, enabled = !isAnyActivating) {
                     Text(stringResource(if (isRunning) R.string.models_stop else R.string.models_start))

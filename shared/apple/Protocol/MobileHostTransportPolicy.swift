@@ -28,10 +28,6 @@ nonisolated struct AppleHostConnectionSetup: Sendable {
                     accessToken: value.access_token.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    static func isRelayPairingURL(_ raw: String) -> Bool {
-        extractRelayRoomID(raw) != nil
-    }
-
     static func extractRelayRoomID(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let hashIdx = trimmed.firstIndex(of: "#") else { return nil }

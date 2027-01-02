@@ -7,7 +7,7 @@ mod copy;
 use crate::json_args::JsonValueExt;
 use crate::runtime_state::{normalize_reasoning_effort, patch_control_ack, read_control};
 use crate::tui::i18n::TuiLocale;
-use nola_engine::{compact_session_now, load_session_plan};
+use nola_engine::load_session_plan;
 use nola_modules::command_lists::{self as lists, Lists};
 use nola_modules::ModulesSuite;
 use nola_store::Store;
@@ -134,9 +134,14 @@ fn err_result(cmd: &str, message: impl Into<String>) -> Value {
     })
 }
 
-pub(crate) fn is_side_question(args: &Value) -> bool {
+pub(crate) fn is_side_question(args: &Value) -> bool { asks_for(args, "/btw") }
+
+/// It waits for a model.
+pub(crate) fn is_compaction(args: &Value) -> bool { asks_for(args, "/compact") }
+
+fn asks_for(args: &Value, command: &str) -> bool {
     args.str_non_empty(&["input", "command", "text"])
-        .and_then(parse_slash_input).is_some_and(|(cmd, _)| cmd == "/btw")
+        .and_then(parse_slash_input).is_some_and(|(cmd, _)| cmd == command)
 }
 
 fn parse_slash_input(input: &str) -> Option<(String, String)> {
@@ -533,8 +538,9 @@ pub(crate) fn execute_in(
 
         "/compact" => {
             let Some(cid) = conv_id else { return Ok(no_conversation()) };
-            let result = match compact_session_now(store, None, None, cid) {
+            let result = match crate::turn_context::compact_now(store, cid) {
                 Ok(value) => value,
+                Err(("active_run_in_progress", _)) => return Ok(err_result(cmd, busy_text(loc))),
                 Err(_) => return Ok(err_result(cmd, loc.pick(copy::COMPACT_FAILED))),
             };
             if result["compacted"] != true {

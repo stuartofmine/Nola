@@ -40,6 +40,7 @@ nonisolated enum MacRemoteContextPayload {
 nonisolated struct MacRemoteModelProfile: Hashable, Sendable {
     let hostID, profileID, displayName, modelName: String
     let revision: UInt64
+    var onlyMedia = false
 }
 
 nonisolated struct MacRemoteModelCatalogSnapshot: Equatable, Sendable {
@@ -70,7 +71,7 @@ nonisolated enum MacRemoteModelCatalog {
     static func decode(settings: [String: Any], expectedHostID: String?) throws -> [MacRemoteModelProfile] {
         do {
             return try AppleRemoteHostModelCatalog.profiles(settings: settings, expectedHostID: expectedHostID).map {
-                MacRemoteModelProfile(hostID: $0.hostID, profileID: $0.profileID, displayName: $0.displayName, modelName: $0.modelName, revision: $0.revision)
+                MacRemoteModelProfile(hostID: $0.hostID, profileID: $0.profileID, displayName: $0.displayName, modelName: $0.modelName, revision: $0.revision, onlyMedia: $0.onlyMedia)
             }
         } catch { throw MacRemoteHostError.invalidResponse }
     }
@@ -1305,21 +1306,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 let identity = identifier ?? title
                 let occurrence = occurrences[identity, default: 0]
                 occurrences[identity] = occurrence + 1
-                let mcpSummary: MacMCPCapabilitySummary? = kind == .mcp ? MacMCPCapabilitySummary(
-                    state: {
-                        switch (value["availability"] as? String)?.lowercased() {
-                        case "available": return .connected
-                        case "authorization_required": return .authorizationRequired
-                        case "unavailable": return .unavailable
-                        default: return value["protocol_version"] == nil ? .configured : .connected
-                        }
-                    }(),
-                    protocolVersion: value["protocol_version"] as? String,
-                    tools: (value["tools"] as? [String: Any])?.keys.sorted() ?? [],
-                    resources: (value["resources"] as? [String: Any])?.keys.sorted() ?? [],
-                    resourceTemplates: (value["resource_templates"] as? [String: Any])?.keys.sorted() ?? [],
-                    prompts: (value["prompts"] as? [String: Any])?.keys.sorted() ?? []
-                ) : nil
+                let mcpSummary = kind == .mcp ? MacMCPCapabilitySummary((try? JSONSerialization.data(withJSONObject: value))
+                    .flatMap { try? AppleApplicationJSONCodec.makeDecoder().decode(AppleMCPServerState.self, from: $0) }) : nil
                 items.append(MacExtensionItem(
                     id: "host:\(kind.rawValue):\(identity):\(occurrence)",
                     kind: kind, source: .connectedHost, title: title, detail: detail, path: nil,
@@ -1401,12 +1389,6 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch, configuration: MacRemoteHostConfiguration?) async throws -> AppleConversationRuntimeSnapshot {
         let ep = endpoint(for: try configuration ?? requireConversationConfiguration(conversationID))
         return try await mapClientError { try await AppleRemoteHostAPI.patchConversationControlState(endpoint: ep, conversationID: conversationID, patch: patch, timeout: 20) }
-    }
-
-    func updateRemoteConversationModelOverride(conversationId: String, modelOverride: String?, configuration: MacRemoteHostConfiguration? = nil) async throws {
-        let trimmed = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let patch = (trimmed?.isEmpty == false) ? AppleConversationControlPatch(modelOverride: trimmed) : AppleConversationControlPatch(clearModelOverride: true)
-        _ = try await patchConversationControlState(conversationID: conversationId, patch: patch, configuration: configuration)
     }
 
     /// The managed server already returns its canonical snapshot on POST. Submit only the
@@ -2111,6 +2093,9 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         if !submission.attachments.isEmpty {
             payload["attachments"] = try submission.attachments.map { try $0.payload(local: false) }
         }
+        let port = configurationStore.applicationPort
+        let answering = try await Task.detached(priority: .userInitiated) { try port.answeringForPairedComputer(conversationID: conversationID) }.value
+        if !answering.isEmpty { payload["answering"] = answering }
         payload["expert_dispatch"] = "main_agent"
         if let replacement = submission.replacement {
             // Bind and dispatch exactly the range prepared by the source conversation.

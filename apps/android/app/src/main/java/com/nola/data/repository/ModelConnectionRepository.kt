@@ -41,6 +41,9 @@ class ModelConnectionRepository(private val runtime: AndroidApplicationRuntime) 
         return presets
     }
 
+    /** Turn a model on or off. Core answers with what a person should hear about and how to take it back. */
+    fun switch(command: JsonObject): JsonObject = runtime.execute(buildJsonObject { put("type", "model"); put("command", command) }).jsonObject
+
     fun load(): ModelConnectionInventory {
         fun read(type: String, vararg keys: String) = runtime.execute(buildJsonObject {
             put("type", "model"); put("command", buildJsonObject { put("type", type) })

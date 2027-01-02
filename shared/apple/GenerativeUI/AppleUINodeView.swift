@@ -16,9 +16,10 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
     let present: (String) -> Void
     var depth = 0
     var presentationOnly = false
-    var actionsDisabled = false
     var isStreaming = false
     var staggerIndex = 0
+    /// A box in a row whose boxes are equally high.
+    var fillsHeight = false
     var onTextFocusChanged: (String, Bool) -> Void = { _, _ in }
     @State private var selectedTab = 0
     @State private var numericDraft: String?
@@ -75,22 +76,19 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                 AppleUIIconView(name: node.props["name"]?.journalString, svgPath: node.props["name"]?.journalObject?["svgPath"]?.journalString,
                                 label: node.props["ariaLabel"]?.journalString ?? node.props["name"]?.journalString ?? String(localized: "Icon"))
             case "Row", "Column", "List":
-                let isRow = node.component == "Row"
-                let childIDs = node.slots["children"] ?? []
-                let isStretchableRow = isRow && !childIDs.isEmpty && childIDs.allSatisfy {
-                    guard let c = snapshot.nodes[$0]?.component else { return false }; return c == "Metric" || c == "Card"
-                }
-                AppleUIAxisLayout(
-                    horizontal: isRow || (node.component == "List" && node.props["direction"]?.journalString == "horizontal"),
-                    justify: node.props["justify"]?.journalString ?? "start",
-                    align: node.props["align"]?.journalString ?? (isRow ? (isStretchableRow ? "stretch" : "center") : "stretch"),
-                    spacing: layoutGap(node.props["gap"])
-                ) { children(node, "children", weighted: node.component != "List") }
+                let horizontal = node.component == "Row" || (node.component == "List" && node.props["direction"]?.journalString == "horizontal")
+                let align = node.props["align"]?.journalString ?? (horizontal ? "center" : "stretch")
+                AppleUIAxisLayout(horizontal: horizontal, justify: node.props["justify"]?.journalString ?? "start", align: align,
+                                  spacing: layoutGap(node.props["gap"])) { children(node, "children", stretches: horizontal && align == "stretch") }
+            case "Image":
+                AppleUIPictureView(source: node.props["src"]?.journalString ?? "", alt: node.props["alt"]?.journalString ?? "", caption: node.props["caption"]?.journalString ?? "",
+                                   ratio: numericDouble(node.props["ratio"]).flatMap { $0 > 0 ? CGFloat($0) : nil } ?? 1.5, contain: node.props["fit"]?.journalString == "contain",
+                                   width: numericDouble(node.props["width"]).flatMap { $0 > 0 ? CGFloat($0) : nil }, opens: !presentationOnly)
             case "Card":
                 let slotName = (node.slots["child"]?.isEmpty == false) ? "child" : "children"
                 let shape = RoundedRectangle(cornerRadius: depth == 0 ? 16 : 12, style: .continuous)
                 VStack(alignment: .leading, spacing: depth == 0 ? 12 : 10) { children(node, slotName) }
-                    .padding(depth == 0 ? 18 : 14).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(depth == 0 ? 18 : 14).frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
                     .background(shape.fill(Color(depth == 0 ? "NolaSurface" : "NolaSurfaceRaised"))
                         .shadow(color: depth == 0 ? appleUICardShadow(colorScheme) : .clear, radius: (depth == 0 && colorScheme != .dark) ? 6 : 0, y: (depth == 0 && colorScheme != .dark) ? 2 : 0))
                     .overlay(shape.strokeBorder(appleUICardBorder(colorScheme), lineWidth: 1))
@@ -107,7 +105,7 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                     .buttonStyle(AppleUIButtonStyle(variant: variant, fontScale: fontScale))
                     .padding(.top, variant == "primary" ? 4 : 0)
                     .accessibilityIdentifier("a2ui.action.\(node.component_id)")
-                    .disabled(actionsDisabled || node.actions["action"] == nil || !node.validation_errors.isEmpty)
+                    .disabled(node.actions["action"] == nil || !node.validation_errors.isEmpty)
                 }
             case "TextField":
                 let labelText = label(node), placeholder = node.props["placeholder"]?.journalString ?? "", variant = node.props["variant"]?.journalString
@@ -138,7 +136,7 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                     let steps = scalar(node.props["steps"], as: Double.self) ?? 0
                     let rawValue = scalar(value(id, "value", node.props["value"]), as: Double.self) ?? minimum
                     let currentValue = rawValue.isFinite ? rawValue : minimum
-                    let formattedValue = (currentValue.rounded() == currentValue ? Int(exactly: currentValue.rounded()).map(String.init) : nil) ?? String(format: "%.1f", currentValue)
+                    let formattedValue = (currentValue.rounded() == currentValue ? Int(exactly: currentValue.rounded()).map(String.init) : nil) ?? String(format: "%.4g", currentValue)
                     let step = (steps.isFinite && steps > 0) ? (maximum - minimum) / steps : 0
                     let sliderLabel = label(node), tint = appleUISemanticToneColors(tone: "accent", colorScheme: colorScheme).solid
                     VStack(alignment: .leading, spacing: 8) {
@@ -229,10 +227,9 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                     ).id(node.instance_id)
                 } else { AppleUIInlineErrorCaption(message: String(localized: "a2ui.error.invalidTable", defaultValue: "Table columns are missing or invalid.")) }
             case "Chart":
-                let chartType = node.props["chartType"]?.journalString ?? "bar"
-                if let series = parseChartSeries(node.props["series"], labels: node.props["labels"], values: node.props["values"]), !series.isEmpty {
-                    AppleUIChartView(chartType: chartType, title: node.props["title"]?.journalString, series: series,
-                                     unit: node.props["unit"]?.journalString, showLegend: scalar(node.props["showLegend"], as: Bool.self) ?? (chartType == "pie" || chartType == "donut"))
+                if let plot = AppleUIChartPlot(node.props) {
+                    AppleUIChartView(plot: plot, kind: node.props["chartType"]?.journalString ?? "bar", title: node.props["title"]?.journalString ?? "",
+                                     caption: node.props["caption"]?.journalString ?? "", showLegend: scalar(node.props["showLegend"], as: Bool.self))
                 } else { AppleUIInlineErrorCaption(message: String(localized: "a2ui.error.invalidChart", defaultValue: "Chart series data is missing or invalid.")) }
             case "Metric":
                 let metricLabel = node.props["label"]?.journalString ?? "", metricValue = displayString(node.props["value"])
@@ -240,7 +237,7 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                     AppleUIInlineErrorCaption(message: String(localized: "a2ui.error.invalidMetric", defaultValue: "Metric value is missing."))
                 } else {
                     AppleUIMetricView(label: metricLabel, value: metricValue, delta: node.props["delta"].map { displayString($0) },
-                                      trend: node.props["trend"]?.journalString ?? "neutral", caption: node.props["caption"]?.journalString)
+                                      trend: node.props["trend"]?.journalString ?? "neutral", caption: node.props["caption"]?.journalString, fillsHeight: fillsHeight)
                 }
             case "Badge":
                 let badgeText = displayString(node.props["text"])
@@ -264,24 +261,23 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                 let calloutTitle = node.props["title"]?.journalString, calloutText = node.props["text"]?.journalString ?? ""
                 if (calloutTitle ?? "").isEmpty && calloutText.isEmpty {
                     AppleUIInlineErrorCaption(message: String(localized: "a2ui.error.invalidCallout", defaultValue: "Callout content is missing."))
-                } else { AppleUICalloutView(title: calloutTitle, text: calloutText, tone: node.props["tone"]?.journalString ?? "info", fontScale: fontScale) }
+                } else { AppleUICalloutView(title: calloutTitle, text: calloutText, tone: node.props["tone"]?.journalString ?? "info", fontScale: fontScale, fillsHeight: fillsHeight) }
             default:
                 Text("\(String(localized: "a2ui.component.unsupported", defaultValue: "Component unavailable:")) \(node.component)").foregroundStyle(.secondary)
             }
         }
     }
-    private func children(_ node: AppleUINode<JSON>, _ slot: String, presentationOnly labelOnly: Bool = false, weighted: Bool = false) -> some View {
-        let childIDs = node.slots[slot] ?? []
-        let equalizeRowChildren = weighted && node.component == "Row" && !childIDs.isEmpty
-            && childIDs.allSatisfy { let c = snapshot.nodes[$0]?.component; return c == "Metric" || c == "Card" }
-            && !childIDs.contains { (scalar(snapshot.nodes[$0]?.props["weight"], as: Double.self) ?? 0) > 0 }
-        return ForEach(Array(childIDs.enumerated()), id: \.element) { index, child in
-            let explicitWeight = scalar(snapshot.nodes[child]?.props["weight"], as: Double.self) ?? 0
+    private func children(_ node: AppleUINode<JSON>, _ slot: String, presentationOnly labelOnly: Bool = false, stretches: Bool = false) -> some View {
+        ForEach(Array((node.slots[slot] ?? []).enumerated()), id: \.element) { index, child in
             AnyView(AppleUINodeView(id: child, snapshot: snapshot, value: value, edit: edit, dispatch: dispatch, present: present,
-                depth: depth + 1, presentationOnly: presentationOnly || labelOnly, actionsDisabled: actionsDisabled,
-                isStreaming: isStreamingActive, staggerIndex: index, onTextFocusChanged: onTextFocusChanged))
-                .layoutValue(key: AppleUIChildWeight.self, value: weighted ? (equalizeRowChildren ? 1 : CGFloat(explicitWeight)) : 0)
+                depth: depth + 1, presentationOnly: presentationOnly || labelOnly,
+                isStreaming: isStreamingActive, staggerIndex: index, fillsHeight: stretches, onTextFocusChanged: onTextFocusChanged))
+                .layoutValue(key: AppleUIRowRoomKey.self, value: rowRoom(child))
         }
+    }
+    private func rowRoom(_ child: String) -> AppleUIRowRoom? {
+        guard let props = snapshot.nodes[child]?.props, let share = numericDouble(props["share"]), share > 0 else { return nil }
+        return AppleUIRowRoom(share: CGFloat(share), least: CGFloat(max(0, numericDouble(props["minWidth"]) ?? 0)), hug: scalar(props["hug"], as: Bool.self) ?? false)
     }
     private func binding<T: Codable>(_ node: AppleUINode<JSON>, default fallback: T) -> Binding<T> {
         Binding(get: { scalar(value(id, "value", node.props["value"]), as: T.self) ?? fallback },
@@ -384,25 +380,6 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
             }
             return nil
         }
-    }
-    private func parseChartSeries(_ value: JSON?, labels: JSON? = nil, values: JSON? = nil) -> [AppleUIChartDatum]? {
-        if let array = value?.journalArray {
-            let items: [AppleUIChartDatum] = array.enumerated().compactMap { idx, item in
-                guard let obj = item.journalObject, let num = numericDouble(obj["value"]), num.isFinite else { return nil }
-                return AppleUIChartDatum(id: idx, label: obj["label"]?.journalString ?? "#\(idx + 1)", value: num, colorSpec: obj["color"]?.journalString)
-            }
-            if !items.isEmpty { return items }
-        }
-        if let valueArray = values?.journalArray, !valueArray.isEmpty {
-            let labelArray = labels?.journalArray ?? []
-            let items: [AppleUIChartDatum] = valueArray.enumerated().compactMap { idx, rawVal in
-                guard let num = numericDouble(rawVal), num.isFinite else { return nil }
-                let rawLabel = idx < labelArray.count ? displayString(labelArray[idx]) : ""
-                return AppleUIChartDatum(id: idx, label: rawLabel.isEmpty ? "#\(idx + 1)" : rawLabel, value: num, colorSpec: nil)
-            }
-            if !items.isEmpty { return items }
-        }
-        return nil
     }
     private func label(_ node: AppleUINode<JSON>) -> String { node.props["label"]?.journalString ?? node.props["ariaLabel"]?.journalString ?? "" }
     private func textFont(_ variant: String?) -> Font {
@@ -510,7 +487,7 @@ private struct AppleUIButtonBody<Label: View>: View {
     }
 }
 
-private struct AppleUIFlowLayout: Layout {
+struct AppleUIFlowLayout: Layout {
     var spacing: CGFloat = 8; var lineSpacing: CGFloat = 8
     private struct Row { var items: [(index: Int, size: CGSize)] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -600,21 +577,6 @@ private struct AppleUINumericInput: ViewModifier {
     }
 }
 
-final class AppleUINumberFormatter: Formatter {
-    override func string(for obj: Any?) -> String? { obj as? String }
-    override func getObjectValue(_ obj: AutoreleasingUnsafeMutablePointer<AnyObject?>?, for string: String,
-                                 errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
-        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let scanner = Scanner(string: trimmed); scanner.locale = Locale.current
-        guard trimmed.isEmpty || (scanner.scanDecimal() != nil && scanner.isAtEnd) else {
-            error?.pointee = String(localized: "Enter a number") as NSString; return false
-        }
-        obj?.pointee = string as NSString; return true
-    }
-    override func isPartialStringValid(_ partialString: String, newEditingString: AutoreleasingUnsafeMutablePointer<NSString?>?,
-                                       errorDescription: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool { true }
-}
-
 // MARK: - Inline Markdown, Wave Reveal & Error Boundary
 
 private struct AppleUIWaveRevealModifier: ViewModifier {
@@ -681,7 +643,7 @@ private func appleUIMarkdownText(_ attributed: AttributedString, reveals: [Apple
     return output
 }
 
-private struct AppleUIInlineErrorCaption: View {
+struct AppleUIInlineErrorCaption: View {
     let message: String
     @Environment(\.colorScheme) private var colorScheme
     var body: some View {
@@ -702,7 +664,7 @@ private struct AppleUISemanticToneColors { let solid, gradientEnd, foreground, b
 private func appleUICardBorder(_ colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color.white.opacity(0.085) : Color.black.opacity(0.075) }
 private func appleUICardShadow(_ colorScheme: ColorScheme) -> Color { colorScheme == .dark ? .clear : Color.black.opacity(0.035) }
 
-private extension View {
+extension View {
     func appleUIRaisedCard(colorScheme: ColorScheme, clipped: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return Group { if clipped { self.clipShape(shape) } else { self } }
@@ -712,7 +674,7 @@ private extension View {
     }
 }
 
-private func appleUIChartPalette(for colorScheme: ColorScheme) -> [Color] {
+func appleUIChartPalette(for colorScheme: ColorScheme) -> [Color] {
     colorScheme == .dark
         ? [Color(red: 0.486, green: 0.608, blue: 1.000), Color(red: 0.361, green: 0.796, blue: 0.722),
            Color(red: 0.929, green: 0.702, blue: 0.380), Color(red: 0.698, green: 0.588, blue: 1.000),
@@ -751,44 +713,6 @@ private func appleUISemanticToneColors(tone: String, colorScheme: ColorScheme) -
                      background: dark ? Color.white.opacity(0.08) : Color.black.opacity(0.045),
                      border: dark ? Color.white.opacity(0.16) : Color.black.opacity(0.12))
     }
-}
-
-private func appleUIParseColor(_ spec: String?, fallbackIndex: Int, colorScheme: ColorScheme) -> Color {
-    let palette = appleUIChartPalette(for: colorScheme)
-    if let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-        switch raw.lowercased() {
-        case "accent", "info", "blue", "indigo": return palette[0]
-        case "success", "green", "teal": return palette[1]
-        case "warning", "amber", "orange": return palette[2]
-        case "purple", "plum", "lavender": return palette[3]
-        case "danger", "error", "red", "rose": return palette[4]
-        case "neutral", "gray", "grey", "slate": return palette[5]
-        default:
-            if raw.hasPrefix("#"), let rgb = UInt64(raw.dropFirst(), radix: 16) {
-                switch raw.count - 1 {
-                case 3: return Color(red: Double((rgb & 0xF00) >> 8) / 15, green: Double((rgb & 0x0F0) >> 4) / 15, blue: Double(rgb & 0x00F) / 15)
-                case 6: return Color(red: Double((rgb & 0xFF0000) >> 16) / 255, green: Double((rgb & 0x00FF00) >> 8) / 255, blue: Double(rgb & 0x0000FF) / 255)
-                case 8: return Color(red: Double((rgb & 0xFF000000) >> 24) / 255, green: Double((rgb & 0x00FF0000) >> 16) / 255, blue: Double((rgb & 0x0000FF00) >> 8) / 255, opacity: Double(rgb & 0x000000FF) / 255)
-                default: break
-                }
-            }
-        }
-    }
-    return palette[abs(fallbackIndex) % palette.count]
-}
-
-private func appleUIFormatMetricNumber(_ value: Double, unit: String?) -> String {
-    let base: String
-    if value.isFinite {
-        let f = NumberFormatter(); f.numberStyle = .decimal
-        if value.truncatingRemainder(dividingBy: 1) == 0, abs(value) <= Double(Int64.max / 2) {
-            f.maximumFractionDigits = 0; base = f.string(from: NSNumber(value: Int64(value))) ?? String(Int64(value))
-        } else {
-            f.maximumFractionDigits = 2; base = f.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
-        }
-    } else { base = "0" }
-    guard let unit, !unit.isEmpty else { return base }
-    return (unit == "%" || unit == "°") ? "\(base)\(unit)" : "\(base) \(unit)"
 }
 
 // MARK: - 1. Table Primitive
@@ -914,177 +838,10 @@ private struct AppleUITableView: View {
     }
 }
 
-// MARK: - 2. Chart Primitive
-
-private struct AppleUIChartDatum: Identifiable, Hashable { let id: Int; let label: String; let value: Double; let colorSpec: String? }
-
-private struct AppleUIPieSliceShape: Shape {
-    let startAngle, endAngle: Angle
-    func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        var path = Path(); path.move(to: center)
-        path.addArc(center: center, radius: min(rect.width, rect.height) / 2, startAngle: startAngle, endAngle: endAngle, clockwise: false)
-        path.closeSubpath(); return path
-    }
-}
-
-private struct AppleUIChartView: View {
-    let chartType: String; let title: String?; let series: [AppleUIChartDatum]; let unit: String?; let showLegend: Bool
-    @Environment(\.colorScheme) private var colorScheme
-    private var normalizedType: String { ["line", "pie", "donut", "bar"].contains(chartType.lowercased()) ? chartType.lowercased() : "bar" }
-    var body: some View {
-        let primaryFg = colorScheme == .dark ? Color.white : Color.primary
-        let secondaryFg = colorScheme == .dark ? Color.white.opacity(0.66) : Color.secondary
-        VStack(alignment: .leading, spacing: 12) {
-            if let title, !title.isEmpty { Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(primaryFg) }
-            switch normalizedType {
-            case "line": lineChart(secondaryFg: secondaryFg)
-            case "pie": pieChart(isDonut: false, primaryFg: primaryFg, secondaryFg: secondaryFg)
-            case "donut": pieChart(isDonut: true, primaryFg: primaryFg, secondaryFg: secondaryFg)
-            default: barChart(secondaryFg: secondaryFg)
-            }
-            if showLegend { legendView(primaryFg: primaryFg, secondaryFg: secondaryFg) }
-        }
-        .padding(14).frame(maxWidth: .infinity, alignment: .leading).appleUIRaisedCard(colorScheme: colorScheme)
-    }
-    private func dashedGridlines(count: Int, color: Color) -> some View {
-        GeometryReader { geo in
-            Path { path in
-                guard count >= 2 else { return }
-                for i in 0..<count {
-                    let y = geo.size.height * CGFloat(i) / CGFloat(count - 1)
-                    path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: geo.size.width, y: y))
-                }
-            }.stroke(color, style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
-        }
-    }
-    private func barChart(secondaryFg: Color) -> some View {
-        let maxValue = max(series.map { max($0.value, 0) }.max() ?? 0, 1e-9)
-        let gridColor = colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.085)
-        return GeometryReader { geo in
-            let barPlotHeight = max(geo.size.height - 42, 40)
-            ZStack(alignment: .bottom) {
-                dashedGridlines(count: 3, color: gridColor).frame(height: barPlotHeight).padding(.bottom, 22)
-                HStack(alignment: .bottom, spacing: 10) {
-                    ForEach(Array(series.enumerated()), id: \.element.id) { idx, datum in
-                        let barHeight = max(CGFloat(max(datum.value, 0) / maxValue) * barPlotHeight, datum.value > 0 ? 4 : 0)
-                        let barColor = appleUIParseColor(datum.colorSpec, fallbackIndex: idx, colorScheme: colorScheme)
-                        VStack(spacing: 4) {
-                            Text(appleUIFormatMetricNumber(datum.value, unit: unit)).font(.caption2.monospacedDigit()).foregroundStyle(secondaryFg)
-                                .lineLimit(1).minimumScaleFactor(0.75).padding(.horizontal, 2).background(Color("NolaSurfaceRaised").opacity(0.88)).frame(height: 16)
-                            UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: 2, bottomTrailingRadius: 2, topTrailingRadius: 6, style: .continuous)
-                                .fill(LinearGradient(colors: [barColor, barColor.opacity(0.78)], startPoint: .top, endPoint: .bottom)).frame(height: barHeight)
-                            Text(datum.label).font(.caption2).foregroundStyle(secondaryFg).lineLimit(1).truncationMode(.tail).frame(height: 18)
-                        }.frame(maxWidth: .infinity)
-                    }
-                }
-            }
-        }.frame(height: 182)
-    }
-    private func smoothLinePath(points: [CGPoint]) -> Path {
-        var path = Path()
-        guard let first = points.first else { return path }
-        path.move(to: first)
-        for i in 1..<points.count {
-            let p = points[i - 1], c = points[i], midX = (p.x + c.x) / 2
-            path.addCurve(to: c, control1: CGPoint(x: midX, y: p.y), control2: CGPoint(x: midX, y: c.y))
-        }
-        return path
-    }
-    private func lineChart(secondaryFg: Color) -> some View {
-        let values = series.map(\.value), minVal = min(values.min() ?? 0, 0), span = max(max(values.max() ?? 1, minVal + 1e-9) - minVal, 1e-9)
-        let strokeColor = appleUIParseColor(series.first?.colorSpec, fallbackIndex: 0, colorScheme: colorScheme)
-        let gridColor = colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.085)
-        return VStack(alignment: .leading, spacing: 6) {
-            GeometryReader { geo in
-                let w = max(geo.size.width, 1), h = max(geo.size.height, 1), inset: CGFloat = 10
-                let usableW = max(w - inset * 2, 1), usableH = max(h - inset * 2, 1)
-                let points: [CGPoint] = series.enumerated().map { idx, datum in
-                    let x = series.count <= 1 ? w / 2 : inset + usableW * CGFloat(idx) / CGFloat(series.count - 1)
-                    return CGPoint(x: x, y: inset + usableH * (1 - CGFloat((datum.value - minVal) / span)))
-                }
-                ZStack {
-                    dashedGridlines(count: 3, color: gridColor).padding(.vertical, inset)
-                    if points.count >= 2 {
-                        let curve = smoothLinePath(points: points)
-                        Path { area in
-                            area.addPath(curve)
-                            if let last = points.last, let first = points.first {
-                                area.addLine(to: CGPoint(x: last.x, y: h - inset)); area.addLine(to: CGPoint(x: first.x, y: h - inset)); area.closeSubpath()
-                            }
-                        }.fill(LinearGradient(colors: [strokeColor.opacity(0.16), .clear], startPoint: .top, endPoint: .bottom))
-                        curve.stroke(strokeColor, style: StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round))
-                    }
-                    ForEach(Array(points.enumerated()), id: \.offset) { idx, pt in
-                        let dotColor = appleUIParseColor(series[idx].colorSpec, fallbackIndex: 0, colorScheme: colorScheme)
-                        Circle().fill(Color("NolaSurfaceRaised")).frame(width: 8, height: 8).overlay(Circle().strokeBorder(dotColor, lineWidth: 2)).position(pt)
-                    }
-                }
-            }.frame(height: 156)
-            HStack {
-                ForEach(Array(series.enumerated()), id: \.element.id) { idx, datum in
-                    if series.count <= 6 || idx == 0 || idx == series.count - 1 || idx == series.count / 2 {
-                        Text(datum.label).font(.caption2).foregroundStyle(secondaryFg).lineLimit(1)
-                        if idx < series.count - 1 { Spacer(minLength: 4) }
-                    }
-                }
-            }
-        }
-    }
-    @ViewBuilder private func pieChart(isDonut: Bool, primaryFg: Color, secondaryFg: Color) -> some View {
-        let positiveItems = series.enumerated().filter { $0.element.value > 0 }
-        let total = positiveItems.reduce(0.0) { $0 + $1.element.value }
-        if total <= 0 {
-            AppleUIInlineErrorCaption(message: String(localized: "a2ui.chart.noPositiveValues", defaultValue: "Chart has no positive values to display."))
-        } else {
-            let slices: [(index: Int, start: Angle, end: Angle, color: Color)] = {
-                var running = -90.0
-                return positiveItems.map { pair in
-                    let start = Angle.degrees(running); running += (pair.element.value / total) * 360.0
-                    return (pair.offset, start, Angle.degrees(running), appleUIParseColor(pair.element.colorSpec, fallbackIndex: pair.offset, colorScheme: colorScheme))
-                }
-            }()
-            HStack {
-                Spacer(minLength: 0)
-                ZStack {
-                    ForEach(slices, id: \.index) { slice in
-                        AppleUIPieSliceShape(startAngle: slice.start, endAngle: slice.end).fill(slice.color)
-                            .overlay(AppleUIPieSliceShape(startAngle: slice.start, endAngle: slice.end).stroke(Color("NolaSurfaceRaised"), lineWidth: 2))
-                    }
-                    if isDonut {
-                        Circle().fill(Color("NolaSurfaceRaised")).frame(width: 94, height: 94)
-                        VStack(spacing: 2) {
-                            Text(appleUIFormatMetricNumber(total, unit: unit)).font(.headline.weight(.semibold).monospacedDigit())
-                                .tracking(-0.3).foregroundStyle(primaryFg).lineLimit(1).minimumScaleFactor(0.65)
-                            Text(String(localized: "a2ui.chart.total", defaultValue: "Total")).font(.caption2.weight(.medium)).foregroundStyle(secondaryFg)
-                        }.frame(width: 82)
-                    }
-                }.frame(width: 158, height: 158)
-                Spacer(minLength: 0)
-            }
-        }
-    }
-    private func legendView(primaryFg: Color, secondaryFg: Color) -> some View {
-        let total = series.reduce(0.0) { $0 + max($1.value, 0) }, isCircular = normalizedType == "pie" || normalizedType == "donut"
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 7) {
-            ForEach(Array(series.enumerated()), id: \.element.id) { idx, datum in
-                HStack(spacing: 5) {
-                    Circle().fill(appleUIParseColor(datum.colorSpec, fallbackIndex: idx, colorScheme: colorScheme)).frame(width: 8, height: 8)
-                    Text(datum.label).font(.caption).foregroundStyle(primaryFg).lineLimit(1)
-                    Spacer(minLength: 2)
-                    let formatted = appleUIFormatMetricNumber(datum.value, unit: unit)
-                    Text(isCircular && total > 0 && datum.value >= 0 ? "\(formatted) (\(Int(((datum.value / total) * 100).rounded()))%)" : formatted)
-                        .font(.caption2.monospacedDigit()).foregroundStyle(secondaryFg).lineLimit(1)
-                }
-            }
-        }
-    }
-}
-
-// MARK: - 3-7. Metric, Badge, Progress, Accordion & Callout Primitives
+// MARK: - 2-6. Metric, Badge, Progress, Accordion & Callout Primitives
 
 private struct AppleUIMetricView: View {
-    let label, value: String; let delta: String?; let trend: String; let caption: String?
+    let label, value: String; let delta: String?; let trend: String; let caption: String?; var fillsHeight = false
     @Environment(\.colorScheme) private var colorScheme
     var body: some View {
         let primaryFg = colorScheme == .dark ? Color.white : Color.primary
@@ -1094,20 +851,25 @@ private struct AppleUIMetricView: View {
         let trendColors = appleUISemanticToneColors(tone: trendTone, colorScheme: colorScheme)
         VStack(alignment: .leading, spacing: 6) {
             if !label.isEmpty { Text(label).font(.caption.weight(.medium)).foregroundStyle(secondaryFg) }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(value).font(.title2.weight(.semibold).monospacedDigit()).tracking(-0.4).foregroundStyle(primaryFg).textSelection(.enabled)
-                if let delta, !delta.isEmpty {
-                    HStack(spacing: 3) {
-                        Image(systemName: trendIcon).font(.caption2.weight(.bold))
-                        Text(delta).font(.caption.weight(.semibold).monospacedDigit())
+            Text(value).font(.title2.weight(.semibold).monospacedDigit()).tracking(-0.4).foregroundStyle(primaryFg)
+                .lineLimit(1).minimumScaleFactor(0.7).textSelection(.enabled)
+            // The change has a line of its own, so it also fits when two stand side by side on a phone.
+            if delta?.isEmpty == false || caption?.isEmpty == false {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let delta, !delta.isEmpty {
+                        HStack(spacing: 3) {
+                            Image(systemName: trendIcon).font(.caption2.weight(.bold))
+                            Text(delta).font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        .fixedSize()
+                        .foregroundStyle(trendColors.foreground).padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(trendColors.background, in: Capsule()).overlay(Capsule().strokeBorder(trendColors.border, lineWidth: 0.75))
                     }
-                    .foregroundStyle(trendColors.foreground).padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(trendColors.background, in: Capsule()).overlay(Capsule().strokeBorder(trendColors.border, lineWidth: 0.75))
+                    if let caption, !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(secondaryFg).fixedSize(horizontal: false, vertical: true) }
                 }
             }
-            if let caption, !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(secondaryFg).fixedSize(horizontal: false, vertical: true) }
         }
-        .padding(14).frame(maxWidth: .infinity, alignment: .leading).appleUIRaisedCard(colorScheme: colorScheme)
+        .padding(14).frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading).appleUIRaisedCard(colorScheme: colorScheme)
     }
 }
 
@@ -1180,7 +942,7 @@ private struct AppleUIAccordionView<Content: View>: View {
 }
 
 private struct AppleUICalloutView: View {
-    let title: String?; let text, tone: String; var fontScale: CGFloat = 1
+    let title: String?; let text, tone: String; var fontScale: CGFloat = 1; var fillsHeight = false
     @Environment(\.colorScheme) private var colorScheme
     private var iconName: String {
         switch tone.lowercased() {
@@ -1208,6 +970,7 @@ private struct AppleUICalloutView: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.leading, 16).padding(.trailing, 14).padding(.vertical, 12)
+        .frame(maxHeight: fillsHeight ? .infinity : nil, alignment: .top)
         .background(c.background, in: shape)
         .overlay(alignment: .leading) { Capsule().fill(c.solid).frame(width: 3).padding(.vertical, 10).padding(.leading, 4) }
         .overlay(shape.strokeBorder(c.border, lineWidth: 1))

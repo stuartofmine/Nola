@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use nola_store::{Store, StoreError, StoreTx, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{path_within_workspace, ToolContext, ToolHandler, ToolRegistry};
-use nola_types::{new_id, now_ms, CapabilityDomain, SkillDescriptor, ToolExecutionResult, ToolSpec};
+use nola_types::{new_id, now_ms, CapabilityDomain, FrozenSystemBlock, SkillDescriptor, ToolExecutionResult, ToolSpec};
 use serde_json::{json, Value};
 
 use crate::tool_helpers::{deferred_spec, err_tool, ok_json, unsupported_action, Args};
@@ -18,6 +18,8 @@ use crate::ModulesSuite;
 
 const MAX_SKILL_DOWNLOAD_BYTES: u64 = 256 * 1024;
 const MAX_SUPPORTING_SKILL_FILES: usize = 16;
+/// About 2,000 tokens in every request.
+const MAX_SKILL_LIST_BYTES: usize = 8 * 1024;
 pub const KIND_SKILL_SKIP: &str = "skill_skip";
 pub const SETTINGS_REVISION: &str = "skill_settings_revision";
 
@@ -120,6 +122,26 @@ pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
     Ok(combined)
 }
 
+const GITHUB_REF: &str = "nola://github-skills/";
+
+/// Skills from GitHub lie next to the database, so every chat can use them, whatever folder it works in.
+fn skill_library(store: &Store) -> Option<PathBuf> {
+    let database = store.database_path().ok()??;
+    // The iPhone app once put the whole file name in front.
+    let earlier = PathBuf::from(format!("{}.skill-packages", database.display()));
+    Some(if earlier.is_dir() { earlier } else { database.with_extension("skill-packages") })
+}
+
+/// The folder a Skill's own files are in: beside a local SKILL.md, or in the library.
+fn skill_folder(library: Option<&Path>, reference: &str) -> Option<PathBuf> {
+    if let Some(origin) = reference.strip_prefix(GITHUB_REF) {
+        if !origin.split('/').all(is_valid_github_segment) { return None; }
+        return Some(library?.join(origin).with_extension("package")).filter(|folder| folder.is_dir());
+    }
+    // The Mac writes a real URL, where a space is `%20`.
+    url::Url::parse(reference).ok()?.to_file_path().ok()?.parent().map(Path::to_path_buf)
+}
+
 pub fn skill_catalog(store: &Store) -> Result<Vec<Value>, StoreError> {
     Ok(skill_records(store)?.into_iter().filter(|r| r["deleted_at_ms"].is_null()).collect())
 }
@@ -172,16 +194,10 @@ fn filesystem_skills(
                 else if p.file_name().and_then(|s| s.to_str()) == Some("SKILL.md") { p }
                 else { continue };
             let Some(raw) = read_skill_text(&root, &skill_file, 4 * 1024 * 1024) else { continue };
-            let mut desc = parse_skill_md(&skill_file, &raw, include_body);
             let manifest = skill_file.parent()
                 .and_then(|dir| read_skill_text(&root, &dir.join("NOLA_MANIFEST.json"), MAX_SKILL_DOWNLOAD_BYTES))
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-            if let Some(info) = &manifest {
-                if let Some(name) = info["name"].as_str().filter(|s| !s.trim().is_empty()) { desc.name = name.to_owned(); }
-                if desc.description.is_empty() {
-                    if let Some(text) = info["description"].as_str() { desc.description = text.to_owned(); }
-                }
-            }
+            let desc = describe_skill(&skill_file, &raw, manifest.as_ref(), include_body);
             if seen_names.insert(desc.name.to_ascii_lowercase()) {
                 out.push((desc, manifest));
             }
@@ -205,6 +221,7 @@ pub fn try_discover_skills(
     store: &Store, workspace_root: &Path, user_home: Option<&Path>, detailed: bool,
 ) -> Result<Vec<Value>, StoreError> {
     let mut catalog = BTreeMap::new();
+    let library = skill_library(store);
     for mut record in skill_catalog(store)? {
         let id = catalog_id(&record).to_owned();
         let mut item = json!({
@@ -212,9 +229,7 @@ pub fn try_discover_skills(
         });
         if let Some(text) = localized_skill_text(&record) { item["localized"] = text; }
         if detailed {
-            // The Mac writes a real URL, where a space is `%20`.
-            let base_dir = record["instructions_ref"].as_str().and_then(|link| url::Url::parse(link).ok())
-                .and_then(|link| link.to_file_path().ok()).and_then(|path| Some(path.parent()?.to_string_lossy().into_owned()));
+            let base_dir = record["instructions_ref"].as_str().and_then(|link| skill_folder(library.as_deref(), link));
             item["source"] = json!(if record["source"] == "built_in" { "builtin" } else { "custom" });
             item["path"] = json!(builtin_key(&record).map(|key| format!("builtin://{key}")));
             item["base_directory"] = json!(base_dir);
@@ -372,6 +387,25 @@ impl SkillChanges {
     }
 }
 
+/// Turns one Skill on or off, wherever it comes from.
+pub fn set_skill_enabled(suite: &ModulesSuite, name: &str, enabled: bool) -> Result<(), String> {
+    let store = &suite.store;
+    let all = try_discover_skills(store, &suite.workspace_root, suite.user_home.as_deref(), false).map_err(|e| e.to_string())?;
+    let off: Vec<_> = all.iter().filter_map(|skill| {
+        let shown = skill["name"].as_str()?;
+        let on = if shown.eq_ignore_ascii_case(name) { enabled } else { skill["enabled"] != false };
+        (!on).then_some(shown)
+    }).collect();
+    let changes = SkillChanges::prepare(suite, &json!({"disabled_skills": off}))?;
+    let saved = store.with_write_tx(|tx| {
+        let mut settings = tx.get_kv("agent_settings")?.unwrap_or_else(|| json!({}));
+        let saved = changes.apply(tx, &mut settings)?;
+        if saved { tx.set_kv("agent_settings", &settings)?; }
+        Ok(saved)
+    }).map_err(|e| e.to_string())?;
+    if saved { Ok(()) } else { Err("another window just changed the Skills. Try again.".into()) }
+}
+
 fn is_valid_github_segment(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
@@ -399,7 +433,7 @@ fn build_github_skill_descriptor(owner: &str, repo: &str, branch: &str, clean_pa
     })
 }
 
-pub fn prepare_github_skill_package(query_or_url: &str, skills_dir: &Path) -> Result<Value, String> {
+fn prepare_github_skill_package(query_or_url: &str, skills_dir: &Path) -> Result<Value, String> {
     let trimmed = query_or_url.trim();
     if trimmed.is_empty() { return Err("skill package reference must not be empty".into()); }
     let normalize_md = |tail: String| if tail.ends_with(".md") { tail } else { format!("{}/SKILL.md", tail.trim_end_matches('/')) };
@@ -468,7 +502,7 @@ pub fn search_github_skills(query: &str, limit: Option<usize>) -> Result<Vec<Val
     })).collect()).unwrap_or_default())
 }
 
-pub fn resolve_github_skill_install_spec(
+fn resolve_github_skill_install_spec(
     source: &str, skill_path: Option<&str>, git_ref: Option<&str>, name: Option<&str>, skills_dir: &Path,
 ) -> Result<Value, (&'static str, String)> {
     let pkg = prepare_github_skill_package(source, skills_dir).map_err(|e| ("invalid_source", e))?;
@@ -501,26 +535,61 @@ pub fn resolve_github_skill_install_spec(
     Ok(build_github_skill_descriptor(owner, repo, &branch, &clean_path, &safe_name, skills_dir))
 }
 
+/// Downloads a Skill, or its newer version, and turns it on.
 pub fn install_github_skill(
     suite: &ModulesSuite, source: &str, skill_path: Option<&str>, git_ref: Option<&str>, name: Option<&str>,
 ) -> Result<Value, (&'static str, String)> {
-    let skills_dir = suite.workspace_root.join(".nola/skills");
-    let pkg = resolve_github_skill_install_spec(source, skill_path, git_ref, name, &skills_dir)?;
-    let safe_name = pkg["name"].as_str().unwrap_or("skill");
-    let raw_url = pkg["raw_url"].as_str().ok_or(("invalid_source", "missing raw_url".into()))?;
-    let (dest, dest_dir, manifest_loaded, installed_files) = download_github_skill_files(&skills_dir, safe_name, raw_url)?;
-    let catalog = discover_skills_detailed(&suite.store, &suite.workspace_root, suite.user_home.as_deref());
-    let installed_entry = catalog.iter().find(|s| s["path"].as_str().is_some_and(|p| Path::new(p) == dest));
+    let storage = |error: StoreError| ("storage_error", error.to_string());
+    let store = &suite.store;
+    let library = skill_library(store).ok_or(("write_error", "this database has no folder for Skills".to_owned()))?;
+    let pkg = resolve_github_skill_install_spec(source, skill_path, git_ref, name, &library)?;
+    let text = |key: &str| pkg[key].as_str().unwrap_or_default();
+    let origin = format!("{}/blob/{}/{}", text("repo"), text("branch"), text("skill_path"));
+    let reference = format!("{GITHUB_REF}{origin}");
+    let folder = library.join(&origin).with_extension("package");
+    let (Some(parent), Some(leaf)) = (folder.parent(), folder.file_name().and_then(|leaf| leaf.to_str())) else {
+        return Err(("invalid_path", "invalid skill_path".into()));
+    };
+    if folder.ancestors().take_while(|path| path.starts_with(&library)).any(Path::is_symlink) {
+        return Err(("symlink_rejected", "the folder for Skills contains a symlink".into()));
+    }
+    let (file, folder, manifest_loaded, files) = download_github_skill_files(parent, leaf, text("raw_url"))?;
+    let read = |path: &Path| read_skill_text(&folder, path, MAX_SKILL_DOWNLOAD_BYTES);
+    let raw = read(&file).ok_or(("invalid_skill", "SKILL.md is not readable text".to_owned()))?;
+    let manifest = read(&folder.join("NOLA_MANIFEST.json")).and_then(|raw| serde_json::from_str(&raw).ok());
+    // Without a name of its own a Skill is called like its folder in the repository.
+    let skill = describe_skill(&Path::new(text("name")).join("SKILL.md"), &raw, manifest.as_ref(), true);
+    if skill.body.trim().is_empty() { return Err(("invalid_skill", "SKILL.md has no instructions".into())); }
+
+    let known = try_discover_skills(store, &suite.workspace_root, suite.user_home.as_deref(), false).map_err(storage)?;
+    let wanted = name.map(str::trim).filter(|name| !name.is_empty()).unwrap_or(&skill.name);
+    let (id, shown) = store.with_write_tx(|tx| {
+        let earlier = tx.list_module_records::<Value>("skill")?.into_iter().find(|row| row["instructions_ref"] == reference.as_str());
+        let id = earlier.as_ref().and_then(|row| row["id"].as_str()).map_or_else(new_id, str::to_owned);
+        // Two Skills with one name could not be told apart by the person or the model.
+        let taken = |name: &str| known.iter().any(|other| other["id"] != id.as_str() && other["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        let shown = [wanted.to_owned(), format!("{wanted} ({})", text("owner")), format!("{wanted} ({})", text("repo"))]
+            .into_iter().find(|name| !taken(name)).unwrap_or_else(|| origin.clone());
+        let revision = earlier.as_ref().map_or(0, |row| row["revision"].as_u64().unwrap_or(1)) + 1;
+        let now = now_ms();
+        write_skill(tx, &json!({
+            "id": id, "source": "user", "version": "1.0.0", "display_name": shown, "summary": skill.description, "category": "custom",
+            "instructions_ref": reference, "instructions_text": skill.body, "required_tools": [], "default_mode": "inline", "enabled": true,
+            "created_at_ms": earlier.as_ref().and_then(|row| row["created_at_ms"].as_i64()).unwrap_or(now),
+            "updated_at_ms": now, "deleted_at_ms": null, "revision": revision,
+        }))?;
+        advance_skill_revision(tx)?;
+        Ok((id, shown))
+    }).map_err(storage)?;
     Ok(json!({
-        "name": safe_name, "load_name": installed_entry.and_then(|s| s["name"].as_str()),
-        "description": installed_entry.and_then(|s| s["description"].as_str()).unwrap_or(""),
-        "repo": pkg["repo"], "branch": pkg["branch"], "skill_path": pkg["skill_path"], "raw_url": raw_url,
-        "path": dest.display().to_string(), "base_directory": dest_dir.display().to_string(),
-        "manifest_loaded": manifest_loaded, "supporting_files": installed_files
+        "id": id, "name": shown, "load_name": shown, "description": skill.description,
+        "repo": pkg["repo"], "branch": pkg["branch"], "skill_path": pkg["skill_path"], "raw_url": pkg["raw_url"],
+        "path": file.display().to_string(), "base_directory": folder.display().to_string(),
+        "manifest_loaded": manifest_loaded, "supporting_files": files
     }))
 }
 
-pub fn download_github_skill_files(
+fn download_github_skill_files(
     skills_dir: &Path, name: &str, raw_url: &str,
 ) -> Result<(PathBuf, PathBuf, bool, Vec<String>), (&'static str, String)> {
     if !is_valid_github_segment(name) || !raw_url.starts_with("https://raw.githubusercontent.com/") {
@@ -537,6 +606,16 @@ pub fn download_github_skill_files(
         Ok(Some(bytes))
     };
     fetch_and_install_skill(skills_dir, name, raw_url, fetch)
+}
+
+fn describe_skill(path: &Path, raw: &str, manifest: Option<&Value>, include_body: bool) -> SkillDescriptor {
+    let mut skill = parse_skill_md(path, raw, include_body);
+    let Some(info) = manifest else { return skill };
+    if let Some(name) = info["name"].as_str().filter(|s| !s.trim().is_empty()) { skill.name = name.to_owned(); }
+    if skill.description.is_empty() {
+        if let Some(text) = info["description"].as_str() { skill.description = text.to_owned(); }
+    }
+    skill
 }
 
 fn parse_skill_md(path: &Path, raw: &str, include_body: bool) -> SkillDescriptor {
@@ -572,7 +651,7 @@ fn parse_skill_md(path: &Path, raw: &str, include_body: bool) -> SkillDescriptor
     SkillDescriptor { name, description, path: path.display().to_string(), body: if include_body { body.to_owned() } else { String::new() } }
 }
 
-pub fn validate_skill_relative_file_path(rel: &str) -> Result<PathBuf, String> {
+fn validate_skill_relative_file_path(rel: &str) -> Result<PathBuf, String> {
     let normalized = rel.trim().replace('\\', "/");
     if normalized.is_empty() || normalized.starts_with('/') || normalized.contains(['?', '#']) {
         return Err(format!("invalid supporting skill file path '{rel}'"));
@@ -590,7 +669,7 @@ pub fn validate_skill_relative_file_path(rel: &str) -> Result<PathBuf, String> {
     Ok(clean)
 }
 
-pub fn extract_manifest_supporting_files(manifest: &Value) -> Result<Vec<String>, String> {
+fn extract_manifest_supporting_files(manifest: &Value) -> Result<Vec<String>, String> {
     let Some(arr) = manifest.get("files").and_then(Value::as_array) else { return Ok(Vec::new()) };
     if arr.len() > MAX_SUPPORTING_SKILL_FILES {
         return Err(format!("NOLA_MANIFEST.json declares {} supporting files (max {MAX_SUPPORTING_SKILL_FILES})", arr.len()));
@@ -616,16 +695,16 @@ impl ToolHandler for GithubSkillTool {
     fn spec(&self) -> ToolSpec {
         deferred_spec(
             "github_skill",
-            "Search GitHub for Nola SKILL.md repositories or install a skill into .nola/skills (action: find|install).",
+            "Search GitHub for repositories with a SKILL.md, or install a skill from one for all chats (action: find|install).",
             json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["find", "install"] },
                     "query": { "type": "string", "description": "Search keywords (for action=find)" },
-                    "repo": { "type": "string", "description": "owner/repo (for action=install)" },
+                    "repo": { "type": "string", "description": "owner/repo or a GitHub link to the skill (for action=install)" },
                     "branch": { "type": "string", "description": "Git ref (default HEAD)" },
                     "skill_path": { "type": "string", "description": "Path to SKILL.md in repo (default SKILL.md)" },
-                    "name": { "type": "string", "description": "Local skill directory name" }
+                    "name": { "type": "string", "description": "Name to show instead of the one in SKILL.md" }
                 },
                 "required": ["action"]
             }),
@@ -646,36 +725,11 @@ impl ToolHandler for GithubSkillTool {
                 Err((code, msg)) => err_tool(code, msg),
             },
             "install" => {
-                let Some(repo) = a.str("repo") else { return err_tool("missing_param", "missing 'repo' (owner/name)"); };
-                let parts: Vec<&str> = repo.split('/').collect();
-                if parts.len() != 2 || !is_valid_github_segment(parts[0]) || !is_valid_github_segment(parts[1]) {
-                    return err_tool("invalid_repo", "repo must strictly be 'owner/name' using [A-Za-z0-9._-]");
-                }
-                let skill_path = a.str_or("skill_path", "SKILL.md").trim_start_matches('/');
-                if !is_valid_skill_path(skill_path) {
-                    return err_tool("invalid_path", "invalid skill_path segment or traversal forbidden");
-                }
-                let safe_name = sanitize_skill_name(a.str_or("name", parts[1]));
-                if safe_name.is_empty() { return err_tool("invalid_name", "invalid skill name"); }
-                let branch = a.str_or("branch", "HEAD");
-                if !is_valid_github_segment(branch) { return err_tool("invalid_repo", "invalid GitHub ref"); }
-                let raw_url = format!("https://raw.githubusercontent.com/{repo}/{branch}/{skill_path}");
-                let root = self.suite.workspace_root.join(".nola/skills");
-                match download_github_skill_files(&root, &safe_name, &raw_url) {
-                    Ok((dest, dest_dir, manifest_loaded, installed_files)) => {
-                        let catalog = discover_skills_detailed(&self.suite.store, &self.suite.workspace_root, self.suite.user_home.as_deref());
-                        let load_name = catalog.iter().find(|s| s["path"].as_str().is_some_and(|p| Path::new(p) == dest)).and_then(|s| s["name"].as_str());
-                        ok_json(
-                            json!({
-                                "installed": true, "name": safe_name, "load_name": load_name,
-                                "path": dest.display().to_string(), "base_directory": dest_dir.display().to_string(),
-                                "manifest_loaded": manifest_loaded, "supporting_files": installed_files
-                            }),
-                            match load_name {
-                                Some(name) => format!("Installed {safe_name} from {repo}; load with skill_load(name={name:?})"),
-                                None => format!("Installed {safe_name} from {repo}; no visible skill catalog entry"),
-                            },
-                        )
+                let Some(repo) = a.str_trimmed("repo") else { return err_tool("missing_param", "missing 'repo' (owner/name)"); };
+                match install_github_skill(&self.suite, repo, a.str_trimmed("skill_path"), a.str_trimmed("branch"), a.str_trimmed("name")) {
+                    Ok(installed) => {
+                        let summary = format!("Installed {} from {repo}; load it with skill_load", installed["name"]);
+                        ok_json(installed, summary)
                     }
                     Err((code, msg)) => err_tool(code, msg),
                 }
@@ -702,6 +756,29 @@ impl ToolHandler for SkillLoadTool {
             CapabilityDomain::System,
             true,
         )
+    }
+
+    /// Without the names a model uses a Skill only if the person asks for the list.
+    fn briefing(&self, ctx: &ToolContext) -> Option<FrozenSystemBlock> {
+        let limits = nola_store::conversation_access::bot_capabilities(&self.suite.store, &ctx.session_id).ok()?;
+        let skills: Vec<Value> = try_discover_skills(&self.suite.store, &ctx.workspace_root, self.suite.user_home.as_deref(), false).ok()?.into_iter()
+            .filter(|s| s["enabled"] != false && s["id"].as_str().is_some_and(|id| limits.allows_skill(id))).collect();
+        if skills.is_empty() { return None; }
+        let mut text = "Skills are instructions for a kind of work. When one of these fits the request, call skill_load with its name before you begin, \
+            and follow what it says. Never claim to follow a Skill that you have not loaded.".to_owned();
+        let same = |a: &Value, b: &Value| a.as_str().zip(b.as_str()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+        for (at, skill) in skills.iter().enumerate() {
+            let twice = skills.iter().filter(|other| same(&other["name"], &skill["name"])).count() > 1;
+            let name = skill[if twice { "id" } else { "name" }].as_str().unwrap_or_default();
+            let about = crate::command_lists::single_line(skill["description"].as_str().unwrap_or_default(), 200);
+            if text.len() > MAX_SKILL_LIST_BYTES {
+                text.push_str(&format!("\n{} more: call skill_load without a name.", skills.len() - at));
+                break;
+            }
+            text.push_str(&format!("\n- {name}"));
+            if !about.is_empty() { text.push_str(&format!(": {about}")); }
+        }
+        Some(FrozenSystemBlock { id: "available_skills".into(), text })
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {

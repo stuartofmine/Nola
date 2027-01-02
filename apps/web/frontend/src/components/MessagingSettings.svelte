@@ -50,7 +50,7 @@
     let channelSecret = $state('');
     let blockUnknownDm = $state(true);
     let accessLoading = $state(false), accessFailed = $state(false), savedAllowedUsers = $state('');
-    let accessVersion = 0, accessTag = '';
+    let accessVersion = 0, accessTag = '', accessConfig = '';
     let accessSaving = $state(false);
     let accessAllowedUsersText = $state('');
     let pendingPairings = $state<PairingCodeRecord[]>([]);
@@ -215,11 +215,10 @@
         if (!disposed && version === editorVersion && value === qrCodeUrl) qrCopyNotice = ok ? 'shell.login.copied' : 'messaging.copyFailed';
     }
 
-    async function loadChannelAccess(channelId: string, version: number) {
+    async function loadChannelAccess(channelId: string, version: number, quiet = false) {
         const request = ++accessVersion;
         const current = () => !disposed && version === editorVersion && request === accessVersion;
-        accessLoading = true;
-        accessFailed = false;
+        if (!quiet) { accessLoading = true; accessFailed = false; }
         try {
             const response = await apiResponse(`/api/messaging-channels/${encodeURIComponent(channelId)}/access`, {
                 cache: 'no-store', signal: pageScope?.signal,
@@ -227,7 +226,12 @@
             if (!response.ok) throw new Error('access_unavailable');
             const { config, pending } = channelAccessSnapshot(await response.json(), channelId);
             if (!current() || !editing) return;
-            accessTag = response.headers.get('ETag') ?? '';
+            // While somebody edits the form, only the codes move. If the channel itself changed, saving says so.
+            const seen = JSON.stringify(config), edited = quiet && editorDirty;
+            if (edited) pendingPairings = pending;
+            if (edited && seen !== accessConfig) return;
+            accessTag = response.headers.get('ETag') ?? ''; accessConfig = seen;
+            if (edited) return;
             blockUnknownDm = !config.open_dm;
             accessAllowedUsersText = mergeAllowedUsers(savedAllowedUsers, accessAllowedUsersText, config.allowed_users);
             savedAllowedUsers = config.allowed_users.join(', ');
@@ -241,8 +245,9 @@
                 original.provider_config[field] = value;
             }
             savedDraft = JSON.stringify(original);
+            accessFailed = false;
         } catch {
-            if (current()) accessFailed = true;
+            if (current() && !quiet) accessFailed = true;
         } finally {
             if (current()) accessLoading = false;
         }
@@ -365,15 +370,17 @@
         } catch (cause) { if (!disposed && version === workerVersion) { workerReadFailed = true; showWorkerError(cause); } }
         finally { if (!disposed && version === workerVersion) workerLoading = false; }
     }
+    let channelsReadFailed = false;
     async function loadChannels() {
         if (connectionNotice === 'messaging.setupRequired') connectionNotice = '';
         const version = ++channelsVersion; channelsLoading = true;
         try {
             const value = await channelsRead.run(async signal => channelsSnapshot(await api('/api/messaging-channels', { signal })));
             if (value && !disposed) {
-                channels = value; channelsLoaded = true; connectionError = '';
+                channels = value; channelsLoaded = true;
+                if (channelsReadFailed) { channelsReadFailed = false; connectionError = ''; }
             }
-        } catch (cause) { if (!disposed && version === channelsVersion) connectionError = messagingErrorKey(cause) === 'messaging.authError' ? 'messaging.authError' : 'messaging.loadError'; }
+        } catch (cause) { if (!disposed && version === channelsVersion) { channelsReadFailed = true; connectionError = messagingErrorKey(cause) === 'messaging.authError' ? 'messaging.authError' : 'messaging.loadError'; } }
         finally { if (!disposed && version === channelsVersion) channelsLoading = false; }
     }
     async function confirmDiscard() {
@@ -382,6 +389,10 @@
         confirming = false; return approved && !disposed;
     }
     onCoreChange(['channels'], () => Promise.all([loadWorker(true, true), loadChannels()]), () => busy || !!editing || workerLoading || channelsLoading);
+    // A pairing code arrives while the channel is open. The form stays usable, and keeps what is being typed.
+    onCoreChange(['channels'], () => {
+        if (baseline?.connection_id && editing && isNativeImKind(editing.kind)) return loadChannelAccess(baseline.connection_id, editorVersion, true);
+    }, () => busy || accessLoading);
     async function reloadWorker() {
         if (busy || editing) return; if (workerDirty && !await confirmDiscard()) return;
         await loadWorker();
@@ -464,7 +475,7 @@
         wizardChecklist = {}; wizardCreatedChannel = undefined;
         channelSecret = ''; blockUnknownDm = true; accessLoading = false; accessSaving = false;
         ++accessVersion;
-        accessTag = ''; accessFailed = false; savedAllowedUsers = ''; accessAllowedUsersText = ''; pendingPairings = [];
+        accessTag = accessConfig = ''; accessFailed = false; savedAllowedUsers = ''; accessAllowedUsersText = ''; pendingPairings = [];
         qrLoading = false; qrCodeUrl = ''; qrStatusKey = ''; qrCopyNotice = '';
         editorError = ''; copyNotice = '';
     }
@@ -723,7 +734,7 @@
 {/snippet}
 
 {#snippet actions()}
-    <RefreshButton loading={channelsLoading} disabled={busy} refresh={loadChannels} />
+    <RefreshButton loading={channelsLoading} disabled={busy} refresh={() => { connectionError = connectionNotice = ''; void loadChannels(); }} />
     <PageAction primary disabled={busy} onclick={() => open()} label={t($locale, 'messaging.add')} />
 {/snippet}
 

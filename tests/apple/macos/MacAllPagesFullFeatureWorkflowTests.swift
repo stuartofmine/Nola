@@ -73,6 +73,16 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     // MARK: - Isolated Test Helpers
 
+    /// Changes the isolated Core database from outside, as another program would.
+    private func alterDatabase(_ url: URL, _ sql: String) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+              sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+            throw NSError(domain: "SQLite", code: Int(sqlite3_errcode(db)), userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))])
+        }
+    }
+
     private func makeTempDirectory(_ prefix: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("nola-mac-allpages-\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -86,9 +96,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         port: MacApplicationPort,
         activityStore: MacActivityStore? = nil
     ) throws -> MacWorkspaceModel {
-        let configStore = MacAppleChatConfigurationStore(applicationPort: port)
         let repository = MacCanonicalConversationRepository(store: port)
-        let agentRuntime = MacAgentHostRuntime(credentialStore: configStore)
+        let agentRuntime = MacAgentHostRuntime()
         let resolvedActivity = activityStore ?? MacActivityStore(baseDirectory: root.appendingPathComponent("Activity"))
         let suiteName = "com.gaojc.Nola.allpages-bookmarks.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -787,8 +796,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let root = try makeTempDirectory("memory-datasources-knowledge")
         let dbURL = root.appendingPathComponent("knowledge.db")
         let port = try MacApplicationPort(databaseURL: dbURL)
-        let configStore = MacAppleChatConfigurationStore(applicationPort: port)
-        let runtime = MacAgentHostRuntime(credentialStore: configStore)
+        let runtime = MacAgentHostRuntime()
 
         let owner = UUID().uuidString
         _ = try MacConversationPermissions.execute(port, owner: owner, action: .toggle("web", false))
@@ -1290,11 +1298,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             createdAtMs: now, updatedAtMs: now, workspaceRoot: root.path)).created)
         XCTAssertFalse(try port.listConversations().contains { $0.id == id })
         // Use the same on-disk event journal as the long history workflow.
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return XCTFail("Cannot open isolated automation history")
-        }
         let sql = """
             BEGIN IMMEDIATE;
             WITH RECURSIVE positions(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM positions WHERE n<100)
@@ -1306,10 +1309,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             INSERT INTO event_watermarks VALUES ('\(id)',1,100);
             COMMIT;
             """
-        let result = sqlite3_exec(db, sql, nil, nil, nil)
-        let error = String(cString: sqlite3_errmsg(db))
-        sqlite3_close(db)
-        guard result == SQLITE_OK else { return XCTFail(error) }
+        try alterDatabase(database, sql)
 
         for scheme in [ColorScheme.light, .dark] {
             let history = MacConversationWindowModel(store: port)
@@ -1363,11 +1363,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let port = try MacApplicationPort(databaseURL: database)
         _ = try port.listConversations()
         // Seed the isolated Core database in one transaction, outside the timed selection.
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return XCTFail("Cannot open isolated history fixture")
-        }
         let sql = """
             BEGIN IMMEDIATE;
             INSERT INTO sessions(id,title,workspace_root,created_at_ms,updated_at_ms)
@@ -1386,10 +1381,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             INSERT INTO event_watermarks VALUES ('history',1,5000),('other',1,1);
             COMMIT;
             """
-        let result = sqlite3_exec(db, sql, nil, nil, nil)
-        let error = String(cString: sqlite3_errmsg(db))
-        sqlite3_close(db)
-        guard result == SQLITE_OK else { return XCTFail(error) }
+        try alterDatabase(database, sql)
         let wm = try makeIsolatedWorkspaceModel(root: root, port: port)
         struct Canvas: View {
             let workspace: MacWorkspaceModel
@@ -2272,7 +2264,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             platformData: MacPlatformDataService(registry: registry, startsPeriodicRefresh: false),
             webSources: MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry),
             chromeMessaging: MacChromeMessagingService.shared)
-        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
+        let runtime = MacAgentHostRuntime()
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
             remoteHost: MacRemoteHostService.shared, modelApplication: port,
             activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
@@ -2332,7 +2324,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     func testNewConversationSingleClick() async throws {
         let root = try makeTempDirectory("new-chat-click")
-        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("click.db"))
+        let database = root.appendingPathComponent("click.db")
+        let port = try MacApplicationPort(databaseURL: database)
         // First terminal takeover stops a session that doesn't exist yet. That
         // operation must return an idle snapshot and release the daemon write lock.
         let idle = try port.externalTerminalStop(conversationID: UUID().uuidString)
@@ -2347,7 +2340,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let suite = "Nola.SingleClick." + UUID().uuidString
         let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
+        let runtime = MacAgentHostRuntime()
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
             remoteHost: MacRemoteHostService.shared, modelApplication: port,
             workspaceFolders: MacWorkspaceFolders(defaults: settings),
@@ -2506,15 +2499,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
         // Failure must preserve the previous draft even for plugin actions.
         model.setDraft("保留原草稿", conversationID: sibling.id)
-        let defaultKey = MacProductSettingKeys.defaultPromptTemplate
-        _ = try port.putProductSetting(key: defaultKey, valueJSON: "{}", updatedAtMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+        try alterDatabase(database, "CREATE TRIGGER refuse_chats BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'refused'); END")
         model.requestNewConversation(onCreated: { id, _ in model.setDraft("plugin", conversationID: id) })
         try await waitForCreate()
         XCTAssertNotNil(model.conversationOperationError)
         XCTAssertEqual(model.selectedConversationID, sibling.id)
         XCTAssertEqual(model.draft, "保留原草稿")
         XCTAssertEqual(try port.listConversations().count, count + 1)
-        try port.deleteProductSetting(key: defaultKey)
+        try alterDatabase(database, "DROP TRIGGER refuse_chats")
         model.conversationOperationError = nil
         model.searchText = "无结果"
         navigation.newConversation()
@@ -2862,10 +2854,11 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         _ = try await desktopHandoffLabel(String(localized: "Test text response…", table: "ModelCenter"), in: view)
     }
 
-    private func applyCatalogSelection(in view: NSView) async throws {
-        // The status banner repeats the same button title above the catalog.
-        _ = try await desktopHandoffLabel(String(localized: "Apply enabled models", table: "ModelCenter"),
-            in: view, afterX: view.bounds.width / 2, afterY: view.bounds.height - 80, press: true)
+    /// A switch counts at once, so the saved state follows without another press.
+    private func waitForModels(_ service: MacModelConnectionService, _ id: String, _ expected: Set<String>) async throws {
+        let end = ContinuousClock.now + .seconds(20)
+        while try service.enabledModels(connectionID: id) != expected, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(try service.enabledModels(connectionID: id), expected)
     }
 
     private func verifyWideCatalogSelection(_ service: MacModelConnectionService, endpoint: String) async throws {
@@ -2882,15 +2875,11 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             ) { hosting in
                 let row = try await self.catalogRow(first, in: hosting, press: true)
                 XCTAssertGreaterThan(row.minX, hosting.bounds.width / 5, "The catalog should share the window with the connection list")
-                if mode == .dark && concurrent != original {
-                    // Another open page enables a third model while this page has an unsaved removal.
-                    try service.enable(connection, modelIDs: concurrent)
-                    // Wait for the merged draft in the footer. The sidebar can
-                    // already show the committed count before the draft rebases.
-                    let footer = String(format: String(localized: "Unsaved model changes (%d selected)", table: "ModelCenter"), expected.count)
-                    let count = try XCTUnwrap(footer.range(of: String(expected.count)))
-                    _ = try await self.desktopHandoffLabel(String(footer[count.lowerBound...]), in: hosting,
-                        afterY: hosting.bounds.height - 48)
+                try await self.waitForModels(service, connection.id, mode == .dark ? original.subtracting([first.id]) : expected)
+                if mode == .dark, let third = concurrent.subtracting(original).first {
+                    // Another open page turns on a third model. Both changes stay.
+                    _ = try service.switchModels(.init(connection_id: connection.id, model_ids: [third], enabled: true))
+                    try await self.waitForModels(service, connection.id, expected)
                     try self.captureDesktopHandoff(hosting, "CatalogConcurrentEdit", mode)
                 }
                 var gap: CGFloat?
@@ -2900,26 +2889,17 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 }
                 try await self.expandCatalogOptions(first, in: hosting)
                 try self.captureDesktopHandoff(hosting, "CatalogWideSelected", mode)
-                try await self.applyCatalogSelection(in: hosting)
-                _ = try await self.desktopHandoffLabel(
-                    String(localized: "Enabled models are available in the chat model picker.", table: "ModelCenter"), in: hosting)
-                XCTAssertEqual(try service.enabledModels(connectionID: connection.id), expected)
                 XCTAssertNil(hosting.window?.attachedSheet)
                 if let active = models.first(where: { expected.contains($0.id) }) {
                     _ = try await self.catalogRow(active, in: hosting)
                 }
                 try self.captureDesktopHandoff(hosting, "CatalogWideSaved", mode)
-                // The saved overview only contains enabled models. Reopen the full
-                // list through the visible filter before checking the removed row.
-                // Vision often omits the three-letter "All". Use the selected
-                // segment to locate the two equal halves of the 148 pt picker.
-                let filter = try await self.desktopHandoffLabel(String(localized: "Enabled", table: "ModelCenter"),
-                    in: hosting, afterX: hosting.bounds.width - 185)
-                try await self.click(x: hosting.bounds.width - 20 - 148 * 0.75, y: filter.midY, in: hosting)
-                let savedRow = try await self.catalogRow(first, in: hosting)
                 if let gap {
+                    // Close the options again. The rows go back to where they were.
+                    try await self.click(x: hosting.bounds.width - 40, y: row.midY, in: hosting)
+                    let savedRow = try await self.catalogRow(first, in: hosting)
                     let nextRow = try await self.catalogRow(models[1], in: hosting)
-                    XCTAssertEqual(nextRow.midY - savedRow.midY, gap, accuracy: 6, "Options should collapse after saving")
+                    XCTAssertEqual(nextRow.midY - savedRow.midY, gap, accuracy: 6)
                 }
                 // One click on the row action must expose the options again.
                 try await self.expandCatalogOptions(first, in: hosting)
@@ -3022,7 +3002,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                     let chosen = Set(models.prefix(2).map(\.id))
                     let first = try XCTUnwrap(models.first)
                     for model in models.prefix(2) { _ = try await self.catalogRow(model, in: hosting, press: true) }
-                    XCTAssertTrue(try service.enabledModels(connectionID: created.id).isEmpty)
+                    try await self.waitForModels(service, created.id, chosen)
                     try await self.expandCatalogOptions(first, in: hosting)
                     try self.captureDesktopHandoff(hosting, "CatalogSelected", appearance)
 
@@ -3034,13 +3014,9 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                     }
                     let current = try XCTUnwrap(service.connections().first { $0.id == created.id })
                     XCTAssertGreaterThan(current.revision, created.revision)
-                    // The store revision changes before the view finishes reloading.
-                    // Wait for the ready banner, not the disabled button in the footer.
-                    _ = try await self.desktopHandoffLabel(String(localized: "Apply enabled models", table: "ModelCenter"),
-                                                           in: hosting, beforeY: hosting.bounds.height / 3)
                     _ = try await self.desktopHandoffLabel(String(localized: "Test text response…", table: "ModelCenter"), in: hosting)
                     try self.captureDesktopHandoff(hosting, "CatalogRefreshed", appearance)
-                    try await self.applyCatalogSelection(in: hosting)
+                    _ = try await self.desktopHandoffLabel(String(localized: "API Models", table: "ModelCenter"), in: hosting, press: true)
                     _ = try await self.desktopHandoffLabel(String(localized: "Search connections", table: "ModelCenter"), in: hosting)
                     XCTAssertEqual(try service.enabledModels(connectionID: created.id), chosen)
                     XCTAssertNil(parent.attachedSheet)
@@ -3174,7 +3150,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         _ = try sourcePort.executeRawCommand(Data(
             #"{"type":"security_policy_patch","auto_recall_memory_default":false,"default_permission_profile":"cautious"}"#.utf8))
         MacAssistantPreferences.setRetrievalEnabled(false, in: sourcePort)
-        MacAssistantPreferences.setUserPreferences("Prefer terse Rust diffs and explicit SQLite assertions.", in: sourcePort)
+        _ = try sourcePort.saveAnswering(instructions: "Prefer terse Rust diffs and explicit SQLite assertions.")
         MacAssistantPreferences.setContextLimit(131_072, in: sourcePort)
 
         let customSettings: [(String, String)] = [
@@ -3397,7 +3373,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(MacAssistantPreferences.memoryEnabled(in: verifyPort), false)
         XCTAssertEqual(MacAssistantPreferences.defaultPermissionMode(in: verifyPort), .cautious)
         XCTAssertEqual(MacAssistantPreferences.retrievalEnabled(in: verifyPort), false)
-        XCTAssertEqual(MacAssistantPreferences.userPreferences(in: verifyPort), "Prefer terse Rust diffs and explicit SQLite assertions.")
+        XCTAssertEqual(try verifyPort.loadAnswering().instructions, "Prefer terse Rust diffs and explicit SQLite assertions.")
         XCTAssertEqual(MacAssistantPreferences.contextLimit(in: verifyPort), 131_072)
 
         let verifyRegistry = MacDataSourceRegistry(
@@ -4149,7 +4125,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                                                     usesEphemeralCredentials: true, syncsWithApplicationPort: false)
         let service = MacRemoteHostService(configurationStore: store)
         let repo = MacCanonicalConversationRepository(store: clientPort)
-        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: clientPort))
+        let runtime = MacAgentHostRuntime()
         let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"), applicationPort: clientPort)
         let inspector = MacInspectorDependencies(dataRegistry: registry,
             platformData: MacPlatformDataService(registry: registry, startsPeriodicRefresh: false),
@@ -4359,7 +4335,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             platformData: MacPlatformDataService(registry: registry, startsPeriodicRefresh: false),
             webSources: MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry),
             chromeMessaging: MacChromeMessagingService.shared)
-        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
+        let runtime = MacAgentHostRuntime()
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
             remoteHost: MacRemoteHostService.shared, modelApplication: port,
             activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))

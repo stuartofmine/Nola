@@ -21,30 +21,40 @@ pub struct ChangeSet {
     /// The position cannot be continued (first read, or a restored database):
     /// every cached projection must be read again.
     pub reset: bool,
+    /// On a first read what changed moments ago: the page that asks began to load a little earlier.
     pub topics: Vec<ChangeTopic>,
 }
 
+/// A page shows its first content within this time after it began to read.
+const RECENT_MS: i64 = 10_000;
+const NOW_MS: &str = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+
 /// Bump when a trigger body changes. Older generations are dropped on open.
-const GENERATION: &str = "change_feed_v2_";
+const GENERATION: &str = "change_feed_v4_";
 
 /// (table, source expression over the row alias, unchanged-row guard)
 const WATCHED: &[(&str, &str, &str)] = &[
     ("sessions", "'sessions'", "NEW.title IS NOT OLD.title OR NEW.workspace_root IS NOT OLD.workspace_root OR NEW.model_connection IS NOT OLD.model_connection OR NEW.model_id IS NOT OLD.model_id OR NEW.updated_at_ms IS NOT OLD.updated_at_ms"),
     ("memory_items", "'memory_items'", "NEW.namespace IS NOT OLD.namespace OR NEW.title IS NOT OLD.title OR NEW.content IS NOT OLD.content OR NEW.tags_json IS NOT OLD.tags_json"),
     ("mcp_servers", "'mcp_servers'", "NEW.json IS NOT OLD.json"),
-    ("module_records", "'record:' || ROW.kind", "NEW.json IS NOT OLD.json"),
+    // A worker reports every few seconds. That is news only after its last report had expired.
+    ("module_records", "'record:' || ROW.kind", "NEW.json IS NOT OLD.json AND (NEW.kind <> 'verify_node'
+        OR json_extract(NEW.json, '$.last_heartbeat_ms') - json_extract(OLD.json, '$.last_heartbeat_ms') > json_extract(OLD.json, '$.ttl_ms')
+        OR json_remove(NEW.json, '$.last_heartbeat_ms', '$.directory.heartbeat_id') IS NOT json_remove(OLD.json, '$.last_heartbeat_ms', '$.directory.heartbeat_id'))"),
     // Keep the public name of the chat default so a change also invalidates
     // inherited models. Never publish arbitrary suffixes (account/session IDs).
+    // Counters that grow while a phone reads have a family of their own: announced as devices they made the phone read again.
     ("kv", "'kv:' || CASE WHEN ROW.key = 'product_setting:chat.default_model' THEN 'chat.default_model'
+        WHEN ROW.key IN ('relay:traffic_daily:v1', 'relay:last_seen:v1') THEN 'relay_meter'
         WHEN instr(ROW.key, ':') = 0 THEN ROW.key ELSE substr(ROW.key, 1, instr(ROW.key, ':') - 1) END",
         "NEW.value_json IS NOT OLD.value_json"),
 ];
 
 fn bump(source: &str) -> String {
     format!(
-        "INSERT INTO change_feed (source, revision)
-         VALUES ({source}, (SELECT COALESCE(MAX(revision), 0) + 1 FROM change_feed))
-         ON CONFLICT(source) DO UPDATE SET revision = excluded.revision;"
+        "INSERT INTO change_feed (source, revision, changed_at_ms)
+         VALUES ({source}, (SELECT COALESCE(MAX(revision), 0) + 1 FROM change_feed), {NOW_MS})
+         ON CONFLICT(source) DO UPDATE SET revision = excluded.revision, changed_at_ms = excluded.changed_at_ms;"
     )
 }
 
@@ -63,27 +73,30 @@ pub(super) fn install(conn: &Connection) -> Result<(), StoreError> {
         .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'change_feed_v*'")?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
-    let mut sql = String::from(
-        "BEGIN IMMEDIATE;
-         CREATE TABLE IF NOT EXISTS change_feed (source TEXT PRIMARY KEY, revision INTEGER NOT NULL) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS idx_change_feed_revision ON change_feed (revision);
-         CREATE TABLE IF NOT EXISTS change_feed_epoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL);
-         INSERT OR IGNORE INTO change_feed_epoch (id, epoch) VALUES (1, lower(hex(randomblob(8))));",
-    );
-    for name in stale {
+    let names: String = stale.iter().map(|name| {
         // Names come from the fixed generation prefix above, never from user data.
-        sql.push_str(&format!("DROP TRIGGER IF EXISTS \"{}\";", name.replace('"', "\"\"")));
-    }
-    for (table, source, changed) in WATCHED {
-        for (event, row, guard) in [("INSERT", "NEW", String::new()), ("UPDATE", "NEW", format!("WHEN {changed}")), ("DELETE", "OLD", String::new())] {
+        format!("DROP TRIGGER IF EXISTS \"{}\";", name.replace('"', "\"\""))
+    }).collect();
+    let triggers: String = WATCHED.iter().flat_map(|(table, source, changed)| {
+        [("INSERT", "NEW", String::new()), ("UPDATE", "NEW", format!("WHEN {changed}")), ("DELETE", "OLD", String::new())].map(|(event, row, guard)| {
             let body = bump(&source.replace("ROW", row));
-            sql.push_str(&format!(
-                "CREATE TRIGGER IF NOT EXISTS {GENERATION}{table}_{event} AFTER {event} ON {table} {guard} BEGIN {body} END;",
-            ));
-        }
-    }
-    sql.push_str("COMMIT;");
-    if let Err(error) = conn.execute_batch(&sql) {
+            format!("CREATE TRIGGER IF NOT EXISTS {GENERATION}{table}_{event} AFTER {event} ON {table} {guard} BEGIN {body} END;")
+        })
+    }).collect();
+    let build = || {
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS change_feed (source TEXT PRIMARY KEY, revision INTEGER NOT NULL) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS idx_change_feed_revision ON change_feed (revision);
+             CREATE TABLE IF NOT EXISTS change_feed_epoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL);
+             INSERT OR IGNORE INTO change_feed_epoch (id, epoch) VALUES (1, lower(hex(randomblob(8))));",
+        )?;
+        // Looked up inside the transaction: another Nola may open the same database right now.
+        let dated: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('change_feed') WHERE name = 'changed_at_ms'", [], |row| row.get(0))?;
+        if !dated { conn.execute_batch("ALTER TABLE change_feed ADD COLUMN changed_at_ms INTEGER NOT NULL DEFAULT 0;")?; }
+        conn.execute_batch(&format!("{names}{triggers}COMMIT;"))
+    };
+    if let Err(error) = build() {
         let _ = conn.execute_batch("ROLLBACK;");
         return Err(error.into());
     }
@@ -107,9 +120,10 @@ impl Store {
                 .and_then(|(_, seq)| seq.parse::<i64>().ok())
                 .filter(|seq| (0..=head).contains(seq));
             let mut topics = std::collections::BTreeSet::new();
-            if let Some(after) = after.filter(|after| *after < head) {
-                let mut stmt = tx.prepare_cached("SELECT source FROM change_feed WHERE revision > ?1")?;
-                let mut rows = stmt.query(params![after])?;
+            if after.is_none_or(|after| after < head) {
+                let (which, than) = after.map_or((format!("ABS({NOW_MS} - changed_at_ms) < ?1"), RECENT_MS), |after| ("revision > ?1".into(), after));
+                let mut stmt = tx.prepare_cached(&format!("SELECT source FROM change_feed WHERE {which}"))?;
+                let mut rows = stmt.query(params![than])?;
                 while let Some(row) = rows.next()? {
                     topics.extend(ChangeTopic::for_source(&row.get::<_, String>(0)?));
                 }

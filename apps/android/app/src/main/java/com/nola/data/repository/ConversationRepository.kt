@@ -24,6 +24,14 @@ import kotlinx.serialization.json.*
 
 internal fun hostSessionKey(localId: String) = "web_host_chat_session/$localId"
 
+/** The two texts that a person keeps with a chat. */
+data class ConversationNotes(val knowledgePoints: String = "", val wiki: String = "") {
+    fun toJson() = buildJsonObject { put("keyPointsMarkdown", knowledgePoints); put("wikiMarkdown", wiki) }
+}
+
+/** What Core holds after a save. [refused]: an edited text had also changed elsewhere, and the edit was not saved. */
+class SavedConversationNotes(val notes: ConversationNotes, val refused: Boolean = false, val configurationRevision: Long = 0)
+
 interface ConversationRepository {
     suspend fun attachHostBot(
         hostId: String, binding: ExecutionHostBinding, receipt: BotConversationReceipt, parameters: ModelParameters,
@@ -50,12 +58,10 @@ interface ConversationRepository {
     suspend fun abandonPreparedRemoteSubmission(identity: RemoteSubmissionIdentity): RemoteSubmissionIntent
     suspend fun adoptObservedRemoteRun(receipt: RemoteSubmissionReceipt)
     suspend fun getMessages(convId: String): List<ConversationMessage>
-    suspend fun getActiveMessages(convId: String): List<ConversationMessage>
-    suspend fun getArchivedMessages(convId: String): List<ConversationMessage>
     suspend fun deleteConversation(id: String)
     suspend fun updateTitle(id: String, title: String)
-    suspend fun updateSessionMemory(id: String, memory: String)
-    suspend fun updateKnowledge(id: String, knowledgePoints: String, wiki: String): Long
+    /** Save the notes of a chat that were edited from [base]. Core refuses an edit of a text that changed elsewhere since. */
+    suspend fun updateNotes(id: String, notes: ConversationNotes, base: ConversationNotes): SavedConversationNotes
     suspend fun selectModel(id: String, model: ModelInfo, parameters: ModelParameters, expectedRevision: Long): Conversation
     suspend fun selectHost(id: String, binding: ExecutionHostBinding, parameters: ModelParameters, expectedRevision: Long): Conversation
     /** The model settings of a chat; [inherited] fills what the chat does not say. */
@@ -122,7 +128,6 @@ class ConversationRepositoryImpl @Inject constructor(
         permissionMode: String?, parameters: ModelParameters?, hostBinding: ExecutionHostBinding?, id: String,
         hostBot: BotSummaryDto? = null,
     ): Conversation {
-        requireValidPromptResponseStyle(promptResponseStyle)
         permissionMode?.let(::requireValidConversationPermissionMode)
         val now = System.currentTimeMillis()
         val isHost = modelInfo?.source == ModelInfo.ModelSource.WebHost
@@ -209,12 +214,18 @@ class ConversationRepositoryImpl @Inject constructor(
     override suspend fun abandonPreparedRemoteSubmission(identity: RemoteSubmissionIdentity) = io { applicationRuntime.abandonPreparedRemoteSubmission(identity) }
     override suspend fun adoptObservedRemoteRun(receipt: RemoteSubmissionReceipt) = io { applicationRuntime.adoptObservedRemoteRun(receipt) }
     override suspend fun getMessages(convId: String): List<ConversationMessage> = io { canonicalMessages(convId) }
-    override suspend fun getActiveMessages(convId: String): List<ConversationMessage> = io { val a = archivedMessageIDs(convId); canonicalMessages(convId).filterNot { it.id in a } }
-    override suspend fun getArchivedMessages(convId: String): List<ConversationMessage> = io { val a = archivedMessageIDs(convId); canonicalMessages(convId).filter { it.id in a } }
     override suspend fun deleteConversation(id: String) = io { applicationRuntime.deleteConversation(id) }
     override suspend fun updateTitle(id: String, title: String) = io { applicationRuntime.renameConversation(id, title, System.currentTimeMillis()) }
-    override suspend fun updateSessionMemory(id: String, memory: String) = io { applicationRuntime.replaceContextSummary(applicationRuntime.prepareContextCompaction(id), memory) }
-    override suspend fun updateKnowledge(id: String, knowledgePoints: String, wiki: String): Long = io { updateSettings(id) { copy(knowledgePoints = knowledgePoints, wiki = wiki) } }
+    override suspend fun updateNotes(id: String, notes: ConversationNotes, base: ConversationNotes) = io {
+        val patch = buildJsonObject { put("knowledge", JsonObject(notes.toJson() + ("base" to base.toJson()))) }
+        val refused = when (applicationRuntime.patchConversationConfiguration(id, null, patch.toString())) {
+            is ConfigurationCommitResult.Committed -> false
+            is ConfigurationCommitResult.Conflict -> true
+            is ConfigurationCommitResult.NotFound -> error("Conversation is missing: $id")
+        }
+        val now = requireNotNull(getConversation(id)) { "Conversation is missing: $id" }
+        SavedConversationNotes(ConversationNotes(now.knowledgePoints, now.wiki), refused, now.configurationRevision)
+    }
 
     override suspend fun selectModel(id: String, model: ModelInfo, parameters: ModelParameters, expectedRevision: Long): Conversation = io {
         requireNotNull(resolveModel(conversationModelIdentity(model))) { "Selected model is unavailable" }
@@ -260,7 +271,7 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override suspend fun updateResponseStyle(id: String, style: String?): Long = io {
-        requireValidPromptResponseStyle(style); updateSettings(id) { copy(promptResponseStyle = style) }
+        updateSettings(id) { copy(promptResponseStyle = style) }
     }
 
     override suspend fun updatePermissionMode(id: String, mode: String, expectedRevision: Long, owner: PermissionConfigurationOwner) = io {
@@ -303,22 +314,18 @@ class ConversationRepositoryImpl @Inject constructor(
         check(!window.hasMore)
         return CanonicalConversationProjector.project(assistantJournal.overlay(window.projection, window.assistantJournalHeads))
     }
-
-    private fun archivedMessageIDs(id: String): Set<String> =
-        applicationRuntime.loadConversationHeader(id)?.settings()?.compactedMemoryEntries.orEmpty().flatMap(CompactedMemoryEntry::archivedMessageIds).toSet()
 }
 
 @Serializable
 internal data class AndroidConversationSettings(
-    val version: Int = 1, val language: String? = null, val sessionMemory: String = "",
+    val version: Int = 1, val language: String? = null,
     val knowledgePoints: String = "", val wiki: String = "",
-    @Serializable(with = CanonicalTimestampSerializer::class) val lastCompactedAt: Long? = null,
     @SerialName("selectedPromptTemplateID") val selectedPromptTemplateId: String? = null,
     val dataSourceIds: List<String> = emptyList(), val modelSelectionID: String? = null,
     val agentRoomOwner: AgentRoomContextOwner? = null, val executionHostBinding: ExecutionHostBinding? = null,
     val promptResponseStyle: String? = null, val permissionModeRawValue: String? = null,
     val executionBackend: String = "nola", val externalExecutionSessions: Map<String, String> = emptyMap(),
-    val persistenceEnabled: Boolean = true, val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(),
+    val persistenceEnabled: Boolean = true,
     val botId: String? = null, val botName: String? = null, val botAvatarColor: String? = null, val botAvatarImage: String? = null,
     val botModelOverride: String? = null, val botReasoningEffort: String? = null, val botEnabled: Boolean? = null,
 )
@@ -331,7 +338,6 @@ internal fun transformConversationSettings(stored: String?, transform: AndroidCo
     val current = json.decodeFromString<AndroidConversationSettings>(original.toString())
     val before = json.parseToJsonElement(json.encodeToString(current)).jsonObject
     val updated = current.transform()
-    if (updated.promptResponseStyle != current.promptResponseStyle) requireValidPromptResponseStyle(updated.promptResponseStyle)
     if (updated.permissionModeRawValue != current.permissionModeRawValue) updated.permissionModeRawValue?.let(::requireValidConversationPermissionMode)
     val after = json.parseToJsonElement(json.encodeToString(updated)).jsonObject
     val merged = original.toMutableMap()
@@ -380,14 +386,14 @@ private fun CanonicalConversation.settings(): AndroidConversationSettings = deco
 
 private fun CanonicalConversation.toDomain(model: ModelInfo?, s: AndroidConversationSettings): Conversation = Conversation(
     id = id, title = title.ifEmpty { null }, shelf = shelf, createdAt = createdAtMs, lastActiveAt = updatedAtMs,
-    language = s.language, sessionMemory = s.sessionMemory, knowledgePoints = s.knowledgePoints, wiki = s.wiki,
-    lastCompactedAt = s.lastCompactedAt, selectedPromptTemplateId = s.selectedPromptTemplateId, dataSourceIds = s.dataSourceIds,
+    language = s.language, knowledgePoints = s.knowledgePoints, wiki = s.wiki,
+    selectedPromptTemplateId = s.selectedPromptTemplateId, dataSourceIds = s.dataSourceIds,
     modelSelectionID = s.modelSelectionID, agentRoomOwner = s.agentRoomOwner,
     configurationRevision = requireNotNull(configurationRevision) { "Canonical conversation configuration revision is missing" },
     executionHostBinding = s.executionHostBinding, selectedModelInfo = model, generationOverrides = readConversationGenerationOverrides(settingsJson),
     promptResponseStyle = s.promptResponseStyle, permissionMode = s.permissionModeRawValue, executionBackend = s.executionBackend,
     workspaceRoot = workspaceRoot, lastUserMessageAt = lastUserMessageAtMs, externalExecutionSessions = s.externalExecutionSessions,
-    persistenceEnabled = s.persistenceEnabled, compactedMemoryEntries = s.compactedMemoryEntries,
+    persistenceEnabled = s.persistenceEnabled,
     botId = s.botId, botName = s.botName, botAvatarColor = s.botAvatarColor, botAvatarImage = s.botAvatarImage,
     botModelOverride = s.botModelOverride, botReasoningEffort = s.botReasoningEffort, botEnabled = s.botEnabled,
 )

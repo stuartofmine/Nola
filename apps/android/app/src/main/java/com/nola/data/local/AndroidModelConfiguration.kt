@@ -4,7 +4,6 @@ import com.nola.core.NolaJson
 import com.nola.core.bool
 import com.nola.core.int
 import com.nola.core.obj
-import com.nola.core.str
 import com.nola.data.local.datastore.ModelParametersStore
 import com.nola.domain.model.RemoteModelEndpointURL
 import com.nola.domain.model.ModelExecutionCapabilities
@@ -34,17 +33,11 @@ data class ModelProfileTarget(val id: String, val revision: Long)
 class ModelEditConflict : IllegalStateException()
 class DuplicateModelRoute : IllegalArgumentException()
 
-/** Public route facts from the account catalog. Core owns the bearer token. */
-class ChatGptPlanRoute internal constructor(
-    val account: String, val model: String, val protocol: String, val capabilities: ModelExecutionCapabilities,
-)
-
 internal val CanonicalModelProfile.isChatGptPlan: Boolean
     get() = provider == "ChatGPT" && id.startsWith("chatgpt-plan:") && modelName == id
 
 /** API configuration is a projection of Application-owned model profiles. */
 class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) {
-    data class Snapshot(val endpoint: String, val model: String, val wireProtocol: String)
 
     private val json = NolaJson.Wire
 
@@ -52,8 +45,11 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         it.provider == "openai-compatible" && it.runtime == "remote" && it.enabled
     }
 
-    fun configuredProfiles(): List<CanonicalModelProfile> = runtime.listModelProfiles().filter {
-        (it.provider == "openai-compatible" || it.isChatGptPlan) && it.runtime == "remote" && it.enabled && it.deletedAtMs == null
+    fun configuredProfiles(): List<CanonicalModelProfile> = savedProfiles(includeOff = false).filter { it.enabled }
+
+    /** Also the models that are turned off. */
+    fun savedProfiles(includeOff: Boolean = true): List<CanonicalModelProfile> = runtime.listModelProfiles(includeOff).filter {
+        (it.provider == "openai-compatible" || it.isChatGptPlan) && it.runtime == "remote" && it.deletedAtMs == null
     }
 
     /** Called only on explicit selection. Reopening never recreates a removed profile. */
@@ -83,19 +79,6 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
 
     class UnavailableChatGptModel : IllegalStateException()
 
-    internal fun planRoute(profile: CanonicalModelProfile, resolved: JsonObject): ChatGptPlanRoute? {
-        if (!profile.isChatGptPlan) return null
-        val account = source(profile).baseURL
-        val model = resolved.str("model")
-        val protocol = resolved.str("wire_protocol")
-        val capabilities = resolved.obj("runtime")?.obj("model_capabilities")
-        if (model.isNullOrEmpty() || profile.id != "$account/$model" || protocol == null ||
-            (protocol != "siwc_responses" && protocol != "responses") || capabilities == null ||
-            resolved.str("endpoint")?.startsWith("https://") != true) throw UnavailableChatGptModel()
-        return ChatGptPlanRoute(account, model, protocol,
-            NolaJson.Default.decodeFromJsonElement(ModelExecutionCapabilities.serializer(), capabilities))
-    }
-
     fun updateExecutionCapabilities(profileId: String, expectedRevision: Long, capabilities: ModelExecutionCapabilities) {
         val catalog = runtime.listModelProfiles().filter {
             it.provider == "openai-compatible" && it.runtime == "remote" && it.deletedAtMs == null
@@ -112,16 +95,6 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         runtime.replaceModelProfiles("openai-compatible", "remote", catalog.map {
             if (it.id == profileId) updated else it
         }, catalog.associate { it.id to it.revision }, updated.updatedAtMs)
-    }
-
-    fun load(): Snapshot? {
-        val configured = profiles().sortedWith(compareByDescending<CanonicalModelProfile> { it.selected }
-            .thenBy { source(it).endpointOrder }.thenBy { source(it).modelOrder }.thenBy { it.id })
-        val active = configured.firstOrNull() ?: return null
-        val activeSource = source(active)
-        val group = configured.filter { groupKey(source(it)) == groupKey(activeSource) }
-        require(group.all { source(it).baseURL == activeSource.baseURL }) { "API model endpoint has inconsistent URLs" }
-        return Snapshot(activeSource.baseURL, group.joinToString(", ") { it.modelName }, activeSource.wireProtocol)
     }
 
     fun save(
@@ -175,14 +148,6 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         )
     }
 
-    fun clearAll() {
-        val catalog = runtime.listModelProfiles().filter {
-            it.provider == "openai-compatible" && it.runtime == "remote" && it.deletedAtMs == null
-        }
-        runtime.replaceModelProfiles("openai-compatible", "remote", emptyList(),
-            catalog.associate { it.id to it.revision }, System.currentTimeMillis())
-    }
-
     fun validateInput(endpoint: String, models: String) {
         val names = parseModelNames(models)
         validateInput(endpoint.trim(), names)
@@ -194,8 +159,6 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
     }
 
     private fun source(profile: CanonicalModelProfile): Source = parseRemoteModelSource(profile)
-
-    private fun groupKey(source: Source) = (source.endpointID?.takeIf { it.isNotBlank() } ?: source.baseURL) to source.wireProtocol
 
     @Serializable
     internal data class Source(

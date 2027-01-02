@@ -2,7 +2,8 @@
 //! Bounded QuickJS (`rquickjs`) sandboxed JavaScript evaluator (`code_exec`):
 //! - 5s CPU interrupt timeout, 16 MiB RAM cap, 512 KiB stack cap
 //! - Exposes frozen global `ALL_TOOLS` array and `tools.<name>(args)` Proxy backed by
-//!   `ToolContext::code_mode_dispatcher` (bounded to at most 24 host tool calls per script)
+//!   `ToolContext::code_mode_dispatcher` (bounded to at most 24 host tool calls per script).
+//!   Models know these two names from Codex, so they can use them without a longer description.
 //! - Pure JavaScript evaluation works seamlessly when `code_mode_dispatcher` is `None`.
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

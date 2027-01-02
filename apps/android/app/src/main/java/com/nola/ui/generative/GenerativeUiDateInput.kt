@@ -81,7 +81,8 @@ internal fun GenerativeUiDateInput(
         dialog.show()
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (label.isNotEmpty()) Text(label)
+        if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedButton(
             enabled = enabled && (enableDate || enableTime),
             shape = com.nola.ui.components.NolaDialogTokens.optionShape,
@@ -119,6 +120,7 @@ internal fun GenerativeUiDateInput(
             Text(value.ifEmpty { context.getString(R.string.ui_pick_datetime) })
         }
         if (value.isNotEmpty()) TextButton(enabled = enabled, onClick = { write("") }) { Text(stringResource(R.string.ui_clear_value)) }
+        }
     }
 }
 

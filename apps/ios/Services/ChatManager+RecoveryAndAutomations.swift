@@ -114,14 +114,11 @@ extension ChatManager {
         return try await runDeviceAgentTurn(
             sessionId: execution.conversationID,
             input: prompt,
-            history: [],
             conversationId: nil,
             preparedModel: preparedModel,
             turnIdentity: IOSCanonicalAgentTurnIdentity(automation: execution),
-            persistedUserText: prompt,
             userContentJSON: nil,
             inputOrigin: .scheduledAction,
-            contextComponents: [],
             automationLease: lease,
             automationSpec: spec
         )

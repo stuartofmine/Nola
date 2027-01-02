@@ -4,21 +4,18 @@ import android.content.Context
 import android.util.Log
 import com.arm.aichat.InferenceEngine
 import com.arm.aichat.UnsupportedArchitectureException
+import com.arm.aichat.UnsupportedDeviceException
 import com.arm.aichat.internal.InferenceEngineImpl.Companion.getInstance
 import dalvik.annotation.optimization.FastNative
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -58,20 +55,13 @@ internal class InferenceEngineImpl private constructor(
          *
          * @param Context for obtaining native library directory
          * @throws IllegalArgumentException if native library path is invalid
-         * @throws UnsatisfiedLinkError if library failed to load
          */
         internal fun getInstance(context: Context) =
             instance ?: synchronized(this) {
                 val nativeLibDir = context.applicationInfo.nativeLibraryDir
                 require(nativeLibDir.isNotBlank()) { "Expected a valid native library path!" }
 
-                try {
-                    Log.i(TAG, "Instantiating InferenceEngineImpl,,,")
-                    InferenceEngineImpl(nativeLibDir).also { instance = it }
-                } catch (e: UnsatisfiedLinkError) {
-                    Log.e(TAG, "Failed to load native library from $nativeLibDir", e)
-                    throw e
-                }
+                InferenceEngineImpl(nativeLibDir).also { instance = it }
             }
     }
 
@@ -117,31 +107,26 @@ internal class InferenceEngineImpl private constructor(
     @Volatile
     private var _cancelGeneration = false
 
-    /**
-     * Single-threaded coroutine dispatcher & scope for LLama asynchronous operations
-     */
+    /** One thread for everything that touches the library. */
     @OptIn(ExperimentalCoroutinesApi::class)
     private val llamaDispatcher = Dispatchers.IO.limitedParallelism(1)
-    private val llamaScope = CoroutineScope(llamaDispatcher + SupervisorJob())
 
-    init {
-        llamaScope.launch {
-            try {
-                check(_state.value is InferenceEngine.State.Uninitialized) {
-                    "Cannot load native library in ${_state.value.javaClass.simpleName}!"
-                }
-                _state.value = InferenceEngine.State.Initializing
-                Log.i(TAG, "Loading native library...")
-                System.loadLibrary("ai-chat")
-                init(nativeLibDir)
-                _state.value = InferenceEngine.State.Initialized
-                Log.i(TAG, "Native library loaded! System info: \n${systemInfo()}")
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to load native library", e)
-                _state.value = InferenceEngine.State.Error(e)
-                throw e
-            }
+    /**
+     * Loads the library when the first model starts. Most people never run one on the phone, and a
+     * device without the library must still open the app.
+     */
+    private fun openLibrary() {
+        if (_state.value !is InferenceEngine.State.Uninitialized) return
+        _state.value = InferenceEngine.State.Initializing
+        try {
+            System.loadLibrary("ai-chat")
+            init(nativeLibDir)
+            _state.value = InferenceEngine.State.Initialized
+            Log.i(TAG, "Native library loaded! System info: \n${systemInfo()}")
+        } catch (e: LinkageError) {
+            Log.e(TAG, "Failed to load native library from $nativeLibDir", e)
+            _state.value = InferenceEngine.State.Uninitialized
+            throw UnsupportedDeviceException(e)
         }
     }
 
@@ -156,6 +141,7 @@ internal class InferenceEngineImpl private constructor(
         topP: Float,
     ) =
         withContext(llamaDispatcher) {
+            openLibrary()
             check(_state.value is InferenceEngine.State.Initialized) {
                 "Cannot load model in ${_state.value.javaClass.simpleName}!"
             }
@@ -328,9 +314,7 @@ internal class InferenceEngineImpl private constructor(
         }
     }
 
-    /**
-     * Cancel all ongoing coroutines and free GGML backends
-     */
+    /** Frees the model and the library's own memory. */
     override fun destroy() {
         _cancelGeneration = true
         runBlocking(llamaDispatcher) {
@@ -341,6 +325,5 @@ internal class InferenceEngineImpl private constructor(
                 else -> { unload(); shutdown() }
             }
         }
-        llamaScope.cancel()
     }
 }

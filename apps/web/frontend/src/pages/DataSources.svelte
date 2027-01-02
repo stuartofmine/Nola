@@ -586,7 +586,7 @@
             {/key}
         {/if}
     </div>
-    <div class="card data-panel sources-panel" id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
+    <div class="data-panel sources-panel" class:card={!noSources} id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
         {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError && message(formError) !== t($locale, notice)}{message(formError)}{/if}</p>{/if}
         {#if !noSources}<div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>{/if}
         {#if sources.length}<p class="muted">{t($locale, 'data_sources.refresh_hint')}</p>{/if}
@@ -629,7 +629,7 @@
                 readFailed={memoriesFailed} load={loadMemories} ondeleted={id => { memories = memories.filter(m => m.id !== id); }} />
         {/if}
     </div>
-    <div class="card data-panel" id="data-panel-usage" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-usage" hidden={tab !== 'usage'} aria-busy={usageLoading}>
+    <div class="data-panel" class:card={!noUsage} id="data-panel-usage" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-usage" hidden={tab !== 'usage'} aria-busy={usageLoading}>
         {#if !noUsage}
             <div class="row between"><h2>{t($locale, 'data_sources.section.usage')}</h2><RefreshButton disabled={busy} loading={usageLoading} refresh={loadUsage} /></div>
             {#if !hasPageHeader}<p class="muted">{t($locale, 'data_sources.section.usage_hint')}</p>{/if}
@@ -674,7 +674,7 @@
         </div>
         <div class="dialog-foot">
             {#if formError}
-                <div class="error" id="source-form-error" role="alert">{#if notice}{t($locale, notice)} {/if}{message(formError)}</div>
+                <div class="error" id="source-form-error" role="alert">{#if notice}{t($locale, notice)}{' '}{/if}{message(formError)}</div>
             {:else if operation}
                 <p role="status">{t($locale, operation === 'refresh' ? 'activity.refreshing' : operation === 'delete' ? 'data_sources.busy.delete' : 'data_sources.status.testing')}</p>
             {/if}

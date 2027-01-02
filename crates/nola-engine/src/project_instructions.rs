@@ -9,7 +9,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const BLOCK_ID: &str = "project_instructions";
-/// The first file with text counts in each folder.
+/// The first file with text counts in each folder. The names are those that projects already have for
+/// other agents, so that a project needs no extra file for Nola.
 const FILE_NAMES: [&str; 3] = ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"];
 /// For all files of a project together, and once more for the file of the user.
 const MAX_BYTES: usize = 32 * 1024;

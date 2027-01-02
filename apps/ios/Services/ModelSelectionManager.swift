@@ -55,6 +55,14 @@ nonisolated public struct ModelInfo: Codable, Identifiable, Hashable, Sendable {
         return (url, token, hostID)
     }
 
+    /// The paired computer behind this entry, ready to be asked.
+    var pairedHost: WebAgentProvider? {
+        pairedHostConnection.map {
+            WebAgentProvider(config: .init(baseURL: $0.baseURL, token: $0.token, model: effectiveUpstreamModelId,
+                                           pinnedCertificateSHA256: tlsCertificateSHA256, expectedHostId: $0.hostID))
+        }
+    }
+
     public var redactedForPersistence: ModelInfo {
         guard !isLocal, apiKey != nil else { return self }
         return withCloudCredential(cloudCredential, apiKey: nil)
@@ -79,65 +87,9 @@ nonisolated struct IOSChatGPTPlanModel: Decodable, Identifiable, Equatable, Send
     }
 }
 
-/// Public execution facts only. The account token stays in the Core vault.
-nonisolated struct IOSChatGPTPlanRoute: Sendable {
-    let application: IOSApplicationRuntime
-    let account: String
-    let endpoint: String
-    let wireProtocol: String
-    let model: String
-    let capabilities: ModelExecutionCapabilities
-
-    init(selection: ModelInfo, resolved: AgentCoreJSONValue?, using application: IOSApplicationRuntime) throws {
-        let fields = resolved?.objectFields
-        guard let account = selection.baseURL, account.hasPrefix("chatgpt-plan:"),
-              selection.wireProtocol == .responses, selection.cloudCredential == nil,
-              selection.apiKey == nil, selection.effectiveUpstreamModelId == selection.id,
-              let model = fields?["model"]?.stringScalar, selection.id == "\(account)/\(model)",
-              let endpoint = fields?["endpoint"]?.stringScalar, URL(string: endpoint)?.scheme == "https",
-              let wire = fields?["wire_protocol"]?.stringScalar, ["siwc_responses", "responses"].contains(wire),
-              let capabilities = fields?["runtime"]?.objectFields?["model_capabilities"],
-              let decoded = try? AppleJSONCodec.decoder.decode(ModelExecutionCapabilities.self,
-                  from: AppleJSONCodec.encoder.encode(capabilities)) else { throw IOSChatGPTPlanError.unavailable }
-        self.application = application
-        self.account = account
-        self.endpoint = endpoint
-        self.wireProtocol = wire
-        self.model = model
-        self.capabilities = decoded
-    }
-}
-
-nonisolated enum IOSChatGPTPlanError: LocalizedError, Equatable {
-    case unavailable, expired, failed
-
-    init(coreCode: String) {
-        switch coreCode.split(separator: " ").last {
-        case "chatgpt_plan_reauthorization_required", "invalid_token_response": self = .expired
-        case "chatgpt_model_unavailable": self = .unavailable
-        default: self = .failed
-        }
-    }
-
-    var errorDescription: String? {
-        switch self {
-        case .unavailable: NSLocalizedString("model.chatgpt.unavailable", comment: "Saved ChatGPT model unavailable")
-        case .expired: NSLocalizedString("model.chatgpt.expired", comment: "ChatGPT sign-in required")
-        case .failed: NSLocalizedString("model.chatgpt.failed", comment: "ChatGPT account request failed")
-        }
-    }
-}
-
-nonisolated struct IOSResolvedCloudRunProfile {
-    let application: IOSApplicationRuntime
-    let model: ModelInfo
-    let profileID: String
-    let revision: Int64
-    let parametersJSON: String
-    var reasoningSummarySupported: Bool? = nil
-    var reasoningSelection: AgentCoreJSONValue? = nil
-    var reasoningTier: String = "balanced"
-    var chatGPTPlan: IOSChatGPTPlanRoute? = nil
+/// The signed-in ChatGPT account does not offer the saved model any more.
+nonisolated struct IOSChatGPTModelUnavailable: LocalizedError, Equatable {
+    var errorDescription: String? { NSLocalizedString("model.chatgpt.unavailable", comment: "Saved ChatGPT model unavailable") }
 }
 
 enum WebHostPairingFailure: Error {
@@ -217,12 +169,6 @@ public final class ModelSelectionManager {
     }
 
     #if DEBUG
-    nonisolated static func installKeychainBackingForTesting(_ backing: WebHostKeychainBacking) {
-        sessionCredentialLock.withLock { keychainBacking = backing }
-    }
-    nonisolated static func resetKeychainBackingForTesting() {
-        sessionCredentialLock.withLock { keychainBacking = .live }
-    }
     #endif
 
     public static func webBackendModel(baseURL: String? = nil, token: String? = nil, pinnedCertificateSHA256: String? = nil) -> ModelInfo {
@@ -263,94 +209,38 @@ public final class ModelSelectionManager {
         return try? defaultChatModel(using: store, candidates: catalog)
     }
 
-    nonisolated public static func preferredOnDeviceModel(from catalog: [ModelInfo]? = nil) -> ModelInfo? {
-        guard let store = IOSApplicationRuntime.shared else { return nil }
-        return try? initialBotModel(nil, from: catalog ?? availableModels(using: store), using: store)
-    }
-
-    public static func resolvedCloudModelForRun(_ selected: ModelInfo) throws -> ModelInfo {
-        try resolvedCloudProfileForRun(selected).model
-    }
-
-    static func resolvedCloudProfileForRun(_ selected: ModelInfo) throws -> IOSResolvedCloudRunProfile {
-        try resolvedCloudProfileForRun(selected, parameters: nil)
-    }
-
-    static func resolvedCloudProfileForRun(_ selected: ModelInfo, parameters: ModelParameters?) throws -> IOSResolvedCloudRunProfile {
-        guard let store = IOSApplicationRuntime.shared else { throw IOSCloudCredentialError.unavailable }
-        return try resolvedCloudProfileForRun(selected, using: store, parameters: parameters)
-    }
-
-    static func resolvedCloudModelForRun(_ selected: ModelInfo, using store: IOSApplicationRuntime) throws -> ModelInfo {
-        try resolvedCloudProfileForRun(selected, using: store).model
-    }
-
-    static func resolvedCloudProfileForRun(
-        _ selected: ModelInfo, using store: IOSApplicationRuntime,
-        credentials: IOSCloudCredentialOwner = .shared, parameters: ModelParameters? = nil
-    ) throws -> IOSResolvedCloudRunProfile {
+    /// Names a saved cloud model for Core: which profile, the version this phone shows, and the key, which only
+    /// this phone keeps. Core knows everything else about it.
+    static func cloudRoute(
+        for selected: ModelInfo, using store: IOSApplicationRuntime, credentials: IOSCloudCredentialOwner = .shared
+    ) throws -> [String: Any] {
         guard let profile = try store.modelProfile(id: selected.id),
               profile.enabled, profile.deletedAtMs == nil, profile.runtime == "remote",
-              let current = modelInfo(from: profile), !current.isLocal, !current.isWebBackend,
-              current.id == profile.id, current.source == profile.provider,
-              current.effectiveUpstreamModelId == profile.modelName else {
-            if selected.isChatGPTPlan { throw IOSChatGPTPlanError.unavailable }
-            throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 3, userInfo: [NSLocalizedDescriptionKey: String(localized: "chat.model.unavailable_notice")])
+              let current = modelInfo(from: profile), !current.isLocal, !current.isWebBackend else {
+            if selected.isChatGPTPlan { throw IOSChatGPTModelUnavailable() }
+            throw IOSApplicationRuntimeError.rejected(String(localized: "chat.model.unavailable_notice"))
         }
-        var request: [String: AgentCoreJSONValue] = [:]
-        if let parameters {
-            request["max_output_tokens"] = .signedInteger(Int64(parameters.maxOutputTokens))
-            let reasoningControl = ((try? JSONSerialization.jsonObject(with: Data(profile.sourceJSON.utf8)) as? [String: Any])?["reasoning"] as? [String: Any])?["control"] as? String
-            if let preference = parameters.reasoningPreference {
-                if preference == "automatic" {
-                    request["reasoning_selection"] = .null
-                } else if reasoningControl == "budget", let tokens = Int64(preference) {
-                    request["reasoning_selection"] = .object(["kind": .string("budget"), "tokens": .signedInteger(tokens)])
-                } else {
-                    request["reasoning_selection"] = .object(["kind": .string("effort"), "value": .string(preference)])
-                }
-            } else if let tier = parameters.reasoningTier {
-                request["reasoning_tier"] = .string(tier)
-            }
+        var route: [String: Any] = ["profile_id": profile.id, "profile_revision": profile.revision]
+        if current.isChatGPTPlan {
+            guard let account = try? store.chatgptPlanStatus(), account.state == "connected",
+                  account.models?.contains(where: { $0.id == profile.id }) == true else { throw IOSChatGPTModelUnavailable() }
+            return route
         }
-        let resolved: AgentCoreJSONValue?
         do {
-            resolved = try store.executeAgentCommand(.object([
-                "type": .string("resolve_remote_model_profile"), "profile_id": .string(profile.id),
-                "expected_revision": .signedInteger(profile.revision), "request": .object(request)
-            ])).objectFields?["resolved"]
-        } catch IOSApplicationRuntimeError.rejected(let reason) where current.isChatGPTPlan && reason.contains("chatgpt_model_unavailable") {
-            throw IOSChatGPTPlanError.unavailable
-        }
-        let runtime = resolved?.objectFields?["runtime"]?.objectFields
-        let selection = runtime?["reasoning_selection"] ?? .null
-        let plan = current.isChatGPTPlan ? try IOSChatGPTPlanRoute(selection: current, resolved: resolved, using: store) : nil
-        let key: String?
-        var binding = current.cloudCredential
-        do {
-            if plan != nil {
-                key = nil
-            } else if let source = try JSONSerialization.jsonObject(with: Data(profile.sourceJSON.utf8)) as? [String: Any],
+            let key: String?
+            if let source = try JSONSerialization.jsonObject(with: Data(profile.sourceJSON.utf8)) as? [String: Any],
                let connectionID = source["connectionID"] as? String {
                 guard let endpoint = current.baseURL, let wire = current.wireProtocol else { throw IOSCloudCredentialError.unavailable }
-                let credential = try IOSModelConnectionService(application: store, credentials: credentials).credential(
-                    connectionID: connectionID, endpoint: endpoint, wireProtocol: wire.rawValue)
-                key = credential.secret
-                if credential.reference.isEmpty { binding = .anonymous }
+                key = try IOSModelConnectionService(application: store, credentials: credentials).credential(
+                    connectionID: connectionID, endpoint: endpoint, wireProtocol: wire.rawValue).secret
             } else {
                 key = try credentials.resolve(model: current)
             }
+            if let key, !key.isEmpty { route["api_key"] = key }
         } catch {
-            throw IOSCloudRunCredentialResolutionError(underlyingError: error)
+            throw (error as? IOSCloudCredentialError) ?? IOSCloudCredentialError.unavailable
         }
-        let summary = runtime?["model_capabilities"]?.objectFields?["reasoning_summary_supported"] ?? .null
-        let summarySupported = try AppleJSONCodec.decoder.decode(Bool?.self, from: AppleJSONCodec.encoder.encode(summary))
-        return IOSResolvedCloudRunProfile(
-            application: store, model: current.withCloudCredential(binding, apiKey: key),
-            profileID: profile.id, revision: profile.revision, parametersJSON: profile.parametersJSON,
-            reasoningSummarySupported: summarySupported, reasoningSelection: selection == .null ? nil : selection,
-            reasoningTier: runtime?["reasoning_tier"]?.stringScalar ?? "balanced", chatGPTPlan: plan
-        )
+        return route
     }
 
     nonisolated static func availableModels(using store: IOSApplicationRuntime) throws -> [ModelInfo] {
@@ -429,15 +319,15 @@ public final class ModelSelectionManager {
                 let status = try store.chatgptPlanStatus()
                 guard status.state == "connected",
                       let current = status.models?.first(where: { $0.id == model.id })?.modelInfo else {
-                    throw IOSChatGPTPlanError.unavailable
+                    throw IOSChatGPTModelUnavailable()
                 }
                 _ = try store.upsertModelProfileCAS(canonicalProfile(for: current, selected: false, existing: nil), expectedRevision: 0)
             }
             // Re-selecting must not replace a saved account profile, reset its
             // parameters, or make an obsolete account the default.
-            _ = try resolvedCloudProfileForRun(model, using: store)
+            _ = try cloudRoute(for: model, using: store)
         } else if managedConnection != nil {
-            _ = try resolvedCloudProfileForRun(model, using: store)
+            _ = try cloudRoute(for: model, using: store)
         } else if !model.isLocal, !model.isWebBackend {
             _ = try publishCloudModel(model, existing: existing, selected: existing?.selected ?? false, using: store)
         } else {
@@ -468,20 +358,7 @@ public final class ModelSelectionManager {
         }
     }
 
-    public static func loadAddedModels() -> [ModelInfo]? {
-        let models = getAvailableModels()
-        return models.isEmpty ? nil : models
-    }
-
     public static func addModel(_ model: ModelInfo) { saveAddedModels([model]) }
-
-    public static func addConfiguredCloudModel(_ model: ModelInfo) throws {
-        guard !model.isLocal, !model.isWebBackend, let store = IOSApplicationRuntime.shared else {
-            throw NSError(domain: "Nola.ModelConfiguration", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "runtime.error.application_unavailable")])
-        }
-        let existing = try store.modelProfile(id: model.id)
-        _ = try publishCloudModel(model, existing: existing, selected: existing?.selected ?? false, using: store)
-    }
 
     @discardableResult
     static func publishCloudModel(
@@ -588,17 +465,10 @@ public final class ModelSelectionManager {
         }
     }
 
-    public static func hasAvailableModels() -> Bool { !getAvailableModels().isEmpty }
-    public static func firstWebBackendModel() -> ModelInfo? { getAvailableModels().first { $0.isWebBackend } }
 
     nonisolated public static func pairedWebHostIdentity(for baseURL: URL) -> String? {
         let account = webHostIdentityKey(baseURL)
         return cachedCredential(for: account, identity: true)
-    }
-
-    public static func hasPairedWebHost(for model: ModelInfo) -> Bool {
-        guard model.isWebBackend, let baseURL = model.baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), let url = URL(string: baseURL) else { return false }
-        return pairedWebHostIdentity(for: url) != nil
     }
 
     nonisolated private static func isValidHostIdentity(_ value: String) -> Bool {
@@ -761,7 +631,12 @@ public final class ModelSelectionManager {
     }
 
     nonisolated static func modelInfo(from profile: IOSCanonicalModelProfile) -> ModelInfo? {
-        guard profile.enabled, profile.deletedAtMs == nil,
+        profile.enabled ? storedModelInfo(from: profile) : nil
+    }
+
+    /// Also a model that is turned off. Only the page with the switches shows those.
+    nonisolated static func storedModelInfo(from profile: IOSCanonicalModelProfile) -> ModelInfo? {
+        guard profile.deletedAtMs == nil,
               ["remote", "mlx", "agent-host"].contains(profile.runtime),
               let data = profile.sourceJSON.data(using: .utf8),
               let source = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -817,14 +692,6 @@ public final class ModelSelectionManager {
 
 nonisolated public extension ModelInfo {
     var isWebBackend: Bool { id.hasPrefix(ModelSelectionManager.webBackendIdPrefix) }
-}
-
-nonisolated struct IOSCloudRunCredentialResolutionError: LocalizedError {
-    let underlyingError: Error
-
-    var errorDescription: String? {
-        ((underlyingError as? IOSCloudCredentialError) ?? .unavailable).errorDescription
-    }
 }
 
 nonisolated public struct IOSPairedHostProfile: Codable, Identifiable, Equatable, Sendable {

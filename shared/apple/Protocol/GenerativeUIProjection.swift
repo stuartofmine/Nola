@@ -77,6 +77,9 @@ nonisolated enum AppleUISurfacePhase: String, Codable, Sendable {
 nonisolated struct AppleUIActionReference: Codable, Equatable, Sendable {
     let instance_id: String
     let action_id: String
+    /// It changes only what the interface shows. The model is not asked.
+    var local: Bool?
+    var isLocal: Bool { local == true }
 }
 
 nonisolated struct AppleUINode<JSON: JournalJSONValue>: Codable, Equatable, Sendable {
@@ -348,8 +351,7 @@ struct AppleUIIntentJournal<JSON: JournalJSONValue> {
     }
 }
 
-/// Only the display summary is extracted here. BeginQueuedUserTurn consumes the
-/// original Core command, including its typed action envelope, without rewriting it.
+/// Only the display summary is extracted here. Core takes the command out of its queue with the turn that sends it.
 nonisolated struct AppleUIQueuedSubmission: Decodable, Sendable {
     struct Submission: Decodable, Sendable {
         struct Item: Decodable, Sendable {

@@ -326,6 +326,20 @@ struct ChatNavigationView: View {
         horizontalSizeClass == .regular && verticalSizeClass == .regular
     }
 
+    /// An open screen shows a chat beside the list without a push. Folding it keeps the chat
+    /// in which the person writes or waits for a reply.
+    private var chatIsInUse: Bool {
+        guard let manager = container.chatManager else { return false }
+        if manager.processingState.blocksInput { return true }
+        let drafts = FileConversationDraftRepository.application()
+        let owner: ConversationComposerDraftStore.Owner
+        if let id = manager.currentConversationId { owner = .conversation(id) }
+        else if let pending = try? drafts.pendingOwner() { owner = .unsent(pending) }
+        else { return false }
+        guard let draft = try? drafts.load(owner) else { return false }
+        return !draft.text.isEmpty || !draft.attachments.isEmpty
+    }
+
     private func prepareConversationSelection(_ id: UUID?) {
         guard let manager = container.chatManager else { return }
         let started = ContinuousClock.now
@@ -401,7 +415,8 @@ struct ChatNavigationView: View {
             if isRegularSplit {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     conversationsSidebar
-                        .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
+                        // Wide enough for half of an open iPhone Duo: the system moves the line to the fold.
+                        .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 460)
                 } detail: {
                     let splitBack: (() -> Void)? = if case .handoff = splitSelection {
                         {
@@ -438,7 +453,7 @@ struct ChatNavigationView: View {
                 } else {
                     splitSelection = .compose
                 }
-            } else if path.isEmpty && splitSelection != .compose {
+            } else if path.isEmpty && (splitSelection != .compose || chatIsInUse) {
                 path = [splitSelection]
             }
         }

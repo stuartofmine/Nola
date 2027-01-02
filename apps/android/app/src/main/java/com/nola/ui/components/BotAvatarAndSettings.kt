@@ -207,6 +207,11 @@ private fun BotIdentityFields(fields: BotFields, enabled: Boolean, edit: (BotFie
     )
     NolaGroup {
         NolaToggleRow(botCopy("enabled"), fields.enabled, { edit(fields.copy(enabled = it)) }, enabled = enabled)
+        NolaGroupDivider()
+        NolaToggleRow(
+            botCopy("inComposerToggle"), fields.showInComposer, { edit(fields.copy(showInComposer = it)) },
+            modifier = Modifier.testTag("bot.inComposer"), detail = botCopy("inComposerHint"), enabled = enabled,
+        )
     }
 }
 

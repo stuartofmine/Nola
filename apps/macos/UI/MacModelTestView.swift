@@ -41,9 +41,7 @@ enum MacModelTestLayoutPolicy {
     }
 }
 
-/// A model test uses the same stored route contract as a normal chat turn.
-/// Keeping this construction in one place makes a test of a Responses or
-/// Anthropic profile meaningful, rather than silently testing a default route.
+/// A model test takes the same way as a normal chat turn.
 enum MacModelTestRunRequestFactory {
     static func remote(
         prompt: String,
@@ -51,25 +49,12 @@ enum MacModelTestRunRequestFactory {
         environment: MacAppEnvironment = .shared,
         applicationPort: MacApplicationPort = .shared
     ) -> MacLocalAgentRunRequest {
-        var reasoning = configuration.reasoning ?? .init()
-        reasoning.responses = configuration.wireProtocol.usesResponsesTransport
-        reasoning.outputLimit = configuration.parameters.maxOutputTokens
-        return MacLocalAgentRunRequest(
+        MacLocalAgentRunRequest(
             conversationID: "model-test-\(UUID().uuidString.lowercased())",
             prompt: prompt,
             projectURL: environment.scratchWorkspaceURL,
-            modelID: configuration.model,
-            modelProfileID: configuration.profileID,
-            siwcProfile: configuration.siwcProfile,
-            endpoint: configuration.baseURL.absoluteString,
-            apiKey: configuration.apiKey,
-            contextWindowTokens: configuration.contextWindowTokens,
+            model: configuration.named,
             modelTestMode: true,
-            reasoningConfiguration: reasoning,
-            reasoningPreference: configuration.parameters.reasoningPreference ?? "automatic",
-            modelParameters: configuration.parameters,
-            modelExecutionCapabilities: configuration.executionCapabilities,
-            wireProtocol: configuration.wireProtocol,
             memoryEnabled: false,
             permissionMode: .cautious,
             appEnvironment: environment,
@@ -88,10 +73,9 @@ enum MacModelTestRunRequestFactory {
             prompt: prompt,
             projectURL: environment.scratchWorkspaceURL,
             modelID: profile.id,
+            modelParameters: parameters,
             contextWindowTokens: parameters.maxContextLength,
             modelTestMode: true,
-            modelParameters: parameters,
-            wireProtocol: .chatCompletions,
             memoryEnabled: false,
             permissionMode: .cautious,
             appEnvironment: environment
@@ -197,6 +181,10 @@ struct MacModelTestView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacLocalModelRuntimeDidChange)) { _ in
             runtimeStatus = MacMLXOpenAIService.shared.status
+        }
+        .onCoreChange([.models]) {
+            scheduleProviderSummaryRefresh()
+            Task { await refreshLocalProfiles() }
         }
         .onDisappear {
             providerRefreshTask?.cancel()

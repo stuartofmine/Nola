@@ -15,10 +15,6 @@ enum DisplayFormatters {
         return formatter
     }()
 
-    static func byteSize(_ bytes: Int64) -> String {
-        fileSizeFormatter.string(fromByteCount: bytes)
-    }
-
     static func gigabyteSize(_ bytes: Int64) -> String {
         let gigabytes = max(0, Double(bytes)) / 1_000_000_000.0
         if gigabytes >= 10 {

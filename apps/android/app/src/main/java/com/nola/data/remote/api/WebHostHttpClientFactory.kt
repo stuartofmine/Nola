@@ -116,16 +116,6 @@ class WebHostHttpClientFactory @Inject constructor(
         return client
     }
 
-    fun closeCachedClients() {
-        val toClose = synchronized(clientCacheLock) {
-            val all = pinnedClients.values.toList() + controlClients.values.toList()
-            pinnedClients.clear()
-            controlClients.clear()
-            all
-        }
-        toClose.forEach { runCatching { it.close() } }
-    }
-
     private companion object {
         const val MAX_CACHED_CLIENTS = 4
     }

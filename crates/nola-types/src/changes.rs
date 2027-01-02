@@ -85,7 +85,7 @@ impl ChangeTopic {
             "conv_meta" | "conv_settings" | "remote_context_usage" => &[Conversations, ConversationState],
             "conv_perm" | "active_perm_policy" | "conv_grants" => &[ConversationState, Permissions],
             "conv_goal" | "goal_for_conv" => &[ConversationState, Goals],
-            "conv_knowledge" | "conv_data_sources" | "ds_override" | "aux_conv_sources" | "conversation_access"
+            "conv_knowledge" | "conv_data_sources" | "ds_override" | "conversation_access"
             | "conv_resources" | "conv_room" | "plan" | "plan_mode" | "todos" | "tool_sources"
             | "session_queue" | "ui_queue" => &[ConversationState],
             "model_conn_selections" => &[Models, ConversationState],
@@ -96,7 +96,7 @@ impl ChangeTopic {
             | "model_disabled_models" | "model_gateway_access" | "model_catalog_refreshed" | "endpoint_cred_rev"
             | "local_model_download" | "local_model_downloads_v2" | "local_model_download_meta" | "model_runtime" => &[Models],
             "agent_directory_revision" | "room_revision" | "room_participants" => &[Agents],
-            "skill_settings_revision" | "skill_disabled" | "mcp_deleted" | "mcp_oauth"
+            "skill_settings_revision" | "skill_disabled" | "mcp_deleted" | "mcp_status" | "mcp_oauth"
             | "plugin_sidebar_prefs" => &[Capabilities],
             "im_channel_config" | "im_pairing_codes" | "im_thread_binding" | "messaging_channel_worker" => &[Channels],
             "permission_rules" | "security_policy_v1" => &[Permissions],

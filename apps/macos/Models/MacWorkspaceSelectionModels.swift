@@ -82,35 +82,6 @@ enum MacExecutionLocation: String, CaseIterable, Identifiable {
     }
 }
 
-enum MacResponseStyle: String, CaseIterable, Identifiable {
-    case concise
-    case balanced
-    case detailed
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .concise: return String(localized: "Concise")
-        case .balanced: return String(localized: "Balanced")
-        case .detailed: return String(localized: "Detailed")
-        }
-    }
-
-    /// User-facing response depth is separate from provider-specific reasoning.
-    /// Provider effort is selected independently from the model declaration.
-    var responseInstruction: String {
-        switch self {
-        case .concise:
-            return "Answer directly and concisely. Include only detail needed to satisfy the request."
-        case .balanced:
-            return "Give a clear answer with enough explanation to be useful, without unnecessary detail."
-        case .detailed:
-            return "Give a thorough answer with relevant reasoning, evidence, and important caveats, while staying focused on the request."
-        }
-    }
-}
-
 enum MacWorkspaceSection: String, Identifiable {
     case chat
     case bots

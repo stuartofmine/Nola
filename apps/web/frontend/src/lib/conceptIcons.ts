@@ -13,7 +13,6 @@ export const conceptIcons = {
     capabilities: 'puzzle',
     mcp: 'link',
     automations: 'automation',
-    schedule: 'calendar',
     memory: 'brain',
     sources: 'data',
     knowledge: 'file',

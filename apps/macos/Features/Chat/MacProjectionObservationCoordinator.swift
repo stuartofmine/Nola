@@ -58,17 +58,6 @@ final class MacProjectionObservationCoordinator {
         for (id, entry) in entries where id != conversationID { entry.task.cancel() }
     }
 
-    /// Drain only the captured leases: a reattached observer may already own
-    /// the same conversation by the time one of these awaits completes.
-    func cancelAllAndDrain() async {
-        let detached = Array(entries.values)
-        for entry in detached { entry.task.cancel() }
-        for entry in detached {
-            await entry.task.value
-            release(entry.lease)
-        }
-    }
-
     /// Called by the owner handing off presentation, never from the observer
     /// being drained. Observers return normally instead of awaiting themselves.
     func cancelAndDrain(conversationID: String) async {

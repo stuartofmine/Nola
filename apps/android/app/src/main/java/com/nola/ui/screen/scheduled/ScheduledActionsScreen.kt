@@ -391,7 +391,7 @@ private fun formatScheduledFullTimestamp(epochMillis: Long): String = Instant.of
 @Composable
 internal fun ExecutionResultDetailSheet(result: ExecutionResultEntity, onOpenConversation: ((String) -> Unit)? = null, onDismiss: () -> Unit) {
     val uriHandler = LocalUriHandler.current
-    var showsTechnicalDetails by rememberSaveable(result.id) { mutableStateOf(false) }
+    var showsTechnicalDetails by com.nola.ui.components.rememberSaveableFor(result.id) { mutableStateOf(false) }
     val hasTechnicalDetails = result.backendResultId?.isNotBlank() == true || result.eventsJson.trim() !in setOf("", "[]", "{}")
 
     NolaModalBottomSheet(onDismissRequest = onDismiss) {

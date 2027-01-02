@@ -42,7 +42,7 @@ fun CustomToolsAndToolsetsPanel(
     onShowMessage: (String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    OnCoreChange("capabilities") { if (!state.isBusy) viewModel.refresh() }
+    OnCoreChange("capabilities") { viewModel.follow() }
     val clipboard = LocalClipboardManager.current
     var subTab by rememberSaveable { mutableStateOf(CustomToolsSubTab.TOOLSETS) }
     var original by remember { mutableStateOf<ToolsetDef?>(null) }
@@ -475,7 +475,7 @@ private fun CreateCustomToolDialog(original: CustomToolDef?, isBusy: Boolean, er
 
 @Composable
 private fun TestCustomToolDialog(tool: CustomToolDef, isTesting: Boolean, result: CustomToolTestResult?, onDismiss: () -> Unit, onRunTest: (String) -> Unit) {
-    var argsJson by rememberSaveable(tool.id) { mutableStateOf("{}") }
+    var argsJson by com.nola.ui.components.rememberSaveableFor(tool.id) { mutableStateOf("{}") }
     NolaAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.custom_tools_test_dialog_title, tool.displayName.ifBlank { tool.name })) },

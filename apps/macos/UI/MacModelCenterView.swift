@@ -164,11 +164,7 @@ final class MacModelCenterNavigationState: ObservableObject {
     func showSelectedModel(remoteProfileID: String?) {
         if let remoteProfileID { showRemoteModel(profileID: remoteProfileID) } else { showLocalModels() }
     }
-    func showModelCenter() { selectedTab = .local }
     func showExternalAgents() { focusedRemoteProfileID = nil; pendingRemoteAction = nil; selectedTab = .externalAgents }
-    func shouldRefreshProviderCatalog(baseURL: String, catalogIsEmpty: Bool) -> Bool {
-        selectedTab == .api && !baseURL.isEmpty && catalogIsEmpty
-    }
 }
 
 struct MacModelCenterView: View {

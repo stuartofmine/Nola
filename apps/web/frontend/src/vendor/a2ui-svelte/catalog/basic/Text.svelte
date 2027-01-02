@@ -95,7 +95,7 @@
 		overflow-wrap: anywhere;
 	}
 	.a2ui-heading {
-		margin: 0 0 0.25em;
+		margin: 0;
 		line-height: 1.35;
 		font-weight: 600;
 	}
@@ -123,7 +123,7 @@
 	}
 	.a2ui-text.title {
 		display: block;
-		margin: 0 0 0.25em;
+		margin: 0;
 		font-size: 1.125rem;
 		font-weight: 650;
 		line-height: 1.35;

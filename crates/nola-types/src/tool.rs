@@ -314,6 +314,15 @@ pub fn tool_presentation_meta(raw_name: &str) -> ToolPresentationMeta {
         "sop" | "sop_invoke" | "sop_run_update" => ("sop", false),
         "goal_complete" => ("goal_complete", false),
         "request_user_input" | "ask_user_question" => ("ask_user", false),
+        // Families that grow on the host, and the tools of connected servers.
+        "browser" => ("browser", false),
+        "computer" => ("computer", false),
+        n if n.starts_with("browser_") || n.starts_with("chrome_") => ("browser", false),
+        n if n.starts_with("computer_") => ("computer", false),
+        n if n.starts_with("skill_") => ("skill", false),
+        n if n.starts_with("sop_") => ("sop", false),
+        n if n.starts_with("mcp_") => ("mcp", false),
+        n if n.starts_with("background_") => ("background", false),
         _ => ("generic", false),
     };
     ToolPresentationMeta {

@@ -16,6 +16,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,13 +63,30 @@ class CustomToolsViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(CustomToolsSwrCache.snapshot ?: CustomToolsUiState())
     val uiState = _uiState.asStateFlow()
 
+    private var readFailed = false
+    private var changedWhileBusy = false
+
     init {
         refresh()
+        viewModelScope.launch {
+            uiState.map { it.isBusy }.distinctUntilChanged().collect { busy -> if (!busy && changedWhileBusy) follow() }
+        }
     }
 
     fun refresh() {
+        _uiState.update { it.copy(errorMessage = null) }
+        load()
+    }
+
+    /** Show what Core holds now. What became of the person's last action stays on the page. */
+    fun follow() {
+        changedWhileBusy = _uiState.value.isBusy
+        if (!changedWhileBusy) load()
+    }
+
+    private fun load() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = !it.hasLoaded, errorMessage = null) }
+            _uiState.update { it.copy(isLoading = !it.hasLoaded) }
             try {
                 val (directory, tools) = withContext(Dispatchers.IO) {
                     repository.directory() to repository.listCustomTools()
@@ -78,12 +97,15 @@ class CustomToolsViewModel @Inject constructor(
                         customTools = tools,
                         isLoading = false,
                         hasLoaded = true,
+                        errorMessage = it.errorMessage.takeUnless { readFailed },
                     )
                 }
+                readFailed = false
                 CustomToolsSwrCache.store(_uiState.value)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
+                readFailed = true
                 _uiState.update {
                     it.copy(
                         isLoading = false,

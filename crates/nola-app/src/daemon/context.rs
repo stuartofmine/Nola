@@ -1,203 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Conversation context, permission state, projection building, and remote model profile resolution.
 
-use crate::json_args::{pick_str, pick_u64, JsonValueExt, StorageErrExt};
-use nola_engine::load_session_usage;
+use crate::json_args::{JsonValueExt, StorageErrExt};
 use nola_store::Store;
-use nola_types::{new_id, now_ms, sha256_hex, Session};
+use nola_types::Session;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::extract_sub_command;
 use super::projection::{latest_projection_sequence, projection_event_scope_key};
 
-use crate::context_preparation::{ephemeral, prepare, Limits};
 use crate::reply_order::{reply_pieces, ReplyPiece};
-
-type ContextResult<T> = Result<T, (&'static str, String)>;
-
-fn context_settings(store: &Store, id: &str) -> ContextResult<(Option<Value>, Value)> {
-    let raw = store.get_kv(&format!("conv_settings:{id}")).storage_err()?;
-    let settings = match &raw {
-        Some(Value::String(text)) if !text.trim().is_empty() => {
-            serde_json::from_str(text).storage_err()?
-        }
-        Some(Value::Object(_)) => raw.clone().unwrap(),
-        None | Some(Value::Null | Value::String(_)) => json!({}),
-        _ => return Err(("storage_error", "invalid conversation settings".into())),
-    };
-    if !settings.is_object() {
-        return Err(("storage_error", "invalid conversation settings".into()));
-    }
-    Ok((raw, settings))
-}
-
-fn message_id(m: &Value) -> String {
-    m.str_or(&["id"], "").to_ascii_lowercase()
-}
-
-fn archived_ids(settings: &Value) -> HashSet<String> {
-    settings
-        .arr_any(&["compactedMemoryEntries"])
-        .into_iter()
-        .flatten()
-        .flat_map(|entry| entry.arr_any(&["archivedMessageIDs"]).into_iter().flatten())
-        .filter_map(Value::as_str)
-        .map(str::to_ascii_lowercase)
-        .collect()
-}
-
-fn memory_blocked(blocked: &BTreeSet<String>) -> bool {
-    blocked.contains("session_memory") || blocked.contains("memory")
-}
-
-fn apply_context_access(
-    input: &mut Value,
-    blocked: &BTreeSet<String>,
-    id: &str,
-    summary: Option<&str>,
-) {
-    let summary = summary.filter(|_| !memory_blocked(blocked));
-    input["existing_summary"] = json!(summary);
-    let mut items = match input["components"].take() {
-        Value::Array(items) => items,
-        _ => Vec::new(),
-    };
-    items.retain(|c| {
-        !blocked.contains(c.str_or(&["kind"], ""))
-            && !(c["kind"] == "session_memory" && (summary.is_some() || memory_blocked(blocked)))
-            && !blocked.contains(c.str_or(&["context_source_id"], ""))
-    });
-    if let Some(content) = summary {
-        items.push(json!({"kind":"session_memory","id":format!("conversation:{id}:session_memory"),"content":content}));
-    }
-    input["components"] = Value::Array(items);
-}
-
-fn context_fingerprint(id: &str, messages: &[Value], raw: Option<Value>) -> String {
-    let settings = raw.and_then(settings_json_string).unwrap_or_default();
-    sha256_hex(
-        json!({"conversation_id":id,"messages":messages,"settings":settings})
-            .to_string()
-            .as_bytes(),
-    )
-}
-
-fn commit_maintenance(store: &Store, id: &str, input: &Value) -> ContextResult<Value> {
-    let conflict = || {
-        (
-            "revision_conflict",
-            "conversation changed during compaction".to_string(),
-        )
-    };
-    let summary = input
-        .str_non_empty(&["summary"])
-        .ok_or(("invalid_argument", "empty summary".into()))?;
-    let original = &input["original_input"];
-    let mut current = input["current_input"].clone();
-    let source = &input["source"];
-    let validated = &input["validated_source"];
-    let seq = store.latest_event_sequence(id).storage_err()?;
-    let (raw, mut settings) = context_settings(store, id)?;
-    let actual = crate::web_api::reconstruct_v2_messages_only(store, id);
-    let fingerprint = context_fingerprint(id, &actual, raw.clone());
-    if source["conversation_id"] != id
-        || validated["conversation_id"] != id
-        || source["context_fingerprint"] != fingerprint
-        || validated["context_fingerprint"] != fingerprint
-    {
-        return Err(conflict());
-    }
-    // Only accept an ordered subsequence of persisted messages, never client-only IDs.
-    let mut known = actual.iter().map(message_id);
-    let mut archived = archived_ids(&settings);
-    let old = original.arr_any(&["messages"]).ok_or_else(conflict)?;
-    let latest = current.arr_any(&["messages"]).ok_or_else(conflict)?;
-    let canonical = |ms: &[Value]| {
-        ms.iter()
-            .filter(|m| !ephemeral(m))
-            .map(message_id)
-            .collect::<Vec<_>>()
-    };
-    let ids = canonical(old);
-    if ids != canonical(latest)
-        || ids.iter().any(|mid| {
-            mid.is_empty() || !known.any(|candidate| candidate == *mid) || archived.contains(mid)
-        })
-    {
-        return Err(conflict());
-    }
-    let plan = prepare(original, old.clone(), false);
-    let arc = &plan["archive_request"];
-    let selected = arc.arr_any(&["message_ids"]).ok_or_else(conflict)?;
-    archived.extend(
-        selected
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_ascii_lowercase),
-    );
-    let retained: Vec<_> = latest
-        .iter()
-        .filter(|m| ephemeral(m) || !archived.contains(&message_id(m)))
-        .cloned()
-        .collect();
-    let blocked = super::conversation_access::blocked(store, id)?;
-    apply_context_access(&mut current, &blocked, id, Some(summary));
-    let mut output = prepare(&current, retained, true);
-    if output["action"] != "ready" {
-        return Ok(output);
-    }
-    let ts = input.i64_any(&["committed_at_ms"]).unwrap_or_else(now_ms);
-    let created = chrono::DateTime::from_timestamp_millis(ts)
-        .ok_or(("invalid_argument", "invalid timestamp".into()))?
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    settings["sessionMemory"] = json!(summary);
-    settings["lastCompactedAt"] = json!(created);
-    let entries = settings
-        .as_object_mut()
-        .unwrap()
-        .entry("compactedMemoryEntries")
-        .or_insert_with(|| json!([]));
-    let excerpt: String = arc
-        .arr_any(&["messages"])
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m["content"].as_str())
-        .flat_map(|s| s.chars().chain(['\n']))
-        .take(512)
-        .collect();
-    entries.as_array_mut().ok_or(("storage_error","invalid archive entries".into()))?.push(json!({
-        "id":new_id(), "createdAt":created, "summary":summary, "rawExcerpt":excerpt,
-        "archivedMessageIDs":selected,"archiveID":arc["archive_id"],"archiveDigest":arc["archive_digest"],
-        "payloadDigest":plan["payload_digest"]
-    }));
-    let saved = store
-        .with_write_tx(|tx| {
-            let key = format!("conv_settings:{id}");
-            if tx.latest_event_sequence(id)? != seq
-                || tx.get_kv(&key)? != raw
-                || nola_store::conversation_access::inherited(&|k| tx.get_kv(k), id)? != blocked
-            {
-                return Ok(false);
-            }
-            tx.set_kv(&key, &Value::String(settings.to_string()))?;
-            tx.set_kv(
-                &format!("ctx_maintenance:{id}"),
-                &json!({"conversation_id":id,"committed_at_ms":ts,
-            "archive_digest":arc["archive_digest"],"payload_digest":output["payload_digest"]}),
-            )?;
-            Ok(true)
-        })
-        .storage_err()?;
-    if !saved {
-        return Err(conflict());
-    }
-    output["ok"] = json!(true);
-    output["conversation_id"] = json!(id);
-    output["committed_at_ms"] = json!(ts);
-    Ok(output)
-}
 
 pub(super) fn dispatch_context_command(
     store: &Store,
@@ -218,102 +32,6 @@ pub(super) fn dispatch_context_command(
     let conv_id = conv_id_owned.as_str();
 
     match op {
-        "prepare_compaction" => {
-            let msgs = crate::web_api::reconstruct_v2_messages_only(store, conv_id);
-            let usage = load_session_usage(store, conv_id);
-            let (raw, settings) = context_settings(store, conv_id)?;
-            let archived = archived_ids(&settings);
-            let limits = Limits::new(input.get("budget").unwrap_or(input));
-            let mut active_count = 0;
-            let mut estimated_tokens = 0;
-            for message in &msgs {
-                if !archived.contains(&message_id(message)) {
-                    active_count += 1;
-                    estimated_tokens += nola_types::estimate_continuation_item_tokens(message);
-                }
-            }
-            if !memory_blocked(&super::conversation_access::blocked(store, conv_id)?) {
-                if let Some(summary) = settings.str_non_empty(&["sessionMemory"]) {
-                    let bounded = summary.chars().take(16_000).collect::<String>();
-                    estimated_tokens += nola_types::estimate_continuation_item_tokens(
-                        &json!({"role":"system","content":bounded}),
-                    );
-                }
-            }
-            let src_fp = sha256_hex(
-                json!({"conversation_id": conv_id, "messages": &msgs})
-                    .to_string()
-                    .as_bytes(),
-            );
-            let ctx_fp = context_fingerprint(conv_id, &msgs, raw);
-            Ok(json!({
-                "conversation_id": conv_id,
-                "needed": estimated_tokens >= limits.trigger,
-                // Only a negative bound on this persisted snapshot. Tool and component
-                // costs can change 'needed', but cannot create archivable messages.
-                "has_archive_candidates": limits.has_archive_candidates(active_count),
-                "message_count": msgs.len(),
-                "estimated_tokens": estimated_tokens,
-                "trigger_tokens": limits.trigger,
-                "target_tokens": limits.target,
-                "source_fingerprint": src_fp,
-                "context_fingerprint": ctx_fp,
-                "usage": usage
-            }))
-        }
-        "prepare_maintenance" => {
-            let source = payload
-                .get("source")
-                .or_else(|| input.get("source"))
-                .cloned()
-                .unwrap_or_else(|| json!({"conversation_id":conv_id}));
-            let settings = context_settings(store, conv_id)?.1;
-            let blocked = super::conversation_access::blocked(store, conv_id)?;
-            if !input.is_object() {
-                return Err(("invalid_argument", "invalid context input".into()));
-            }
-            let mut prep = input.clone();
-            let mut messages = prep
-                .as_object_mut()
-                .and_then(|m| m.remove("messages"))
-                .and_then(|v| match v {
-                    Value::Array(ms) => Some(ms),
-                    _ => None,
-                })
-                .unwrap_or_else(|| crate::web_api::reconstruct_v2_messages_only(store, conv_id));
-            let archived = archived_ids(&settings);
-            messages.retain(|m| !archived.contains(&message_id(m)));
-            apply_context_access(
-                &mut prep,
-                &blocked,
-                conv_id,
-                settings.str_non_empty(&["sessionMemory"]),
-            );
-            let output = prepare(&prep, messages.clone(), false);
-            prep["messages"] = Value::Array(messages);
-            let mut plan = json!({
-                "conversation_id": conv_id, "message_count": output["messages"].as_array().map_or(0, Vec::len),
-                "recommended_actions": [], "source": source,
-                "instructions": super::compaction_aux::CHECKPOINT
-            });
-            plan["input"] = prep;
-            plan["output"] = output;
-            Ok(plan)
-        }
-        "commit_maintenance" => commit_maintenance(store, conv_id, input),
-        "replace_summary" => {
-            let summary = input.str_or(&["summary", "text"], "");
-            let ts = now_ms();
-            store
-                .set_kv(
-                    &format!("ctx_summary:{conv_id}"),
-                    &json!({"summary": summary, "updated_at_ms": ts}),
-                )
-                .storage_err()?;
-            Ok(
-                json!({"ok": true, "conversation_id": conv_id, "summary": summary, "updated_at_ms": ts}),
-            )
-        }
         "count_checkpoints" => Ok(json!(store.count_summaries(conv_id).storage_err()?)),
         other => Err((
             "unsupported_command",
@@ -749,7 +467,7 @@ fn projection_response(
                 _ => "completed",
             };
             let failure = m["error"].as_str().map(ToOwned::to_owned).or_else(|| (m["status"] == "incomplete")
-                .then(|| crate::tui::incomplete_turn_notice(m.str_or(&["stop_reason"], ""), locale).to_owned()));
+                .then(|| crate::tui::i18n::TuiLocale::from_env_or_override(locale, None).reply_ending(m.str_or(&["stop_reason"], "")).to_owned()));
             if let Some(obj) = m.as_object_mut() {
                 if let Some(detail) = &failure { obj.insert("error".into(), json!(detail)); }
                 obj.insert("id".into(), json!(msg_id));
@@ -781,7 +499,8 @@ fn projection_response(
                         // reply keeps its layout when it is committed.
                         let failed_only = failure.as_deref() == Some(content.as_str());
                         let mut tidx = 0;
-                        for piece in reply_pieces(&reasoning, if failed_only { "" } else { &content }, &tool_calls) {
+                        let interfaces = obj.get("uiSurfaces").and_then(Value::as_array).cloned().unwrap_or_default();
+                        for piece in reply_pieces(&reasoning, if failed_only { "" } else { &content }, &tool_calls, &interfaces) {
                             let tc = match piece {
                                 ReplyPiece::Reasoning(n, summary) => {
                                     parts.push(json!({
@@ -794,6 +513,15 @@ fn projection_response(
                                     parts.push(json!({
                                         "kind": "text", "part_id": numbered(&msg_id, "text", n), "revision": 1,
                                         "markdown": markdown, "is_final": true
+                                    }));
+                                    continue;
+                                }
+                                ReplyPiece::Interface(shown) => {
+                                    let Some(id) = shown.ptr_str(&["/identity/surface_id"]) else { continue };
+                                    let own = shown.ptr_str(&["/identity/owner/part_id"]).filter(|part| !part.trim().is_empty());
+                                    parts.push(json!({
+                                        "kind": "ui_surface", "part_id": own.map_or_else(|| format!("part-{id}"), ToOwned::to_owned), "revision": 1,
+                                        "surface": {"identity": shown["identity"], "revision": shown["revision"]}, "summary": shown.str_or(&["summary"], "")
                                     }));
                                     continue;
                                 }
@@ -997,204 +725,4 @@ fn projection_response(
         "assistant_journal_heads": assistant_journal_heads,
         "deferred_text_parts": []
     })
-}
-
-pub(super) fn resolve_remote_model_profile(
-    store: &Store,
-    args: &Value,
-) -> Result<Value, (&'static str, String)> {
-    let input = args.get("input").unwrap_or(args);
-    let profile_id = pick_str(&[input, args], &["profile_id", "id"])
-        .filter(|s| !s.trim().is_empty())
-        .ok_or(("invalid_argument", "missing 'profile_id'".into()))?;
-
-    let rec = crate::model_control::profiles::get(store, profile_id)?;
-    if !rec.is_null() {
-        let source_val: Value = rec.str_any(&["source_json"])
-            .and_then(|s| serde_json::from_str(s).ok())
-            .or_else(|| rec.get("source").cloned())
-            .unwrap_or_else(|| json!({}));
-        let params_val: Value = rec.str_any(&["parameters_json"])
-            .and_then(|s| serde_json::from_str(s).ok())
-            .or_else(|| rec.get("parameters").cloned())
-            .unwrap_or_else(|| json!({}));
-        let credential_ref = source_val.str_any(&["credentialRef", "credential_ref"])
-            .filter(|s| !s.trim().is_empty())
-            .map(ToString::to_string);
-        let provider = rec.str_or(&["provider"], "openai");
-        let model_name = rec.str_any(&["model_name", "model"])
-            .unwrap_or(profile_id);
-        let endpoint = source_val
-            .get("endpoint")
-            .or_else(|| source_val.get("baseURL"))
-            .or_else(|| rec.get("endpoint"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let wire_protocol = source_val
-            .str_any(&["wire_protocol", "wireProtocol", "protocol"])
-            .or_else(|| rec.str_any(&["wire_protocol", "wireProtocol", "protocol"]))
-            .unwrap_or("chat_completions");
-        let revision = rec.u64_any(&["revision"]).unwrap_or(1);
-        if let Some(exp) = pick_u64(&[input, args], &["expected_revision"])
-        {
-            if exp != revision {
-                return Err((
-                    "revision_conflict",
-                    json!({
-                        "scope_id": format!("model_profile:{profile_id}"),
-                        "expected_revision": exp,
-                        "actual_revision": revision
-                    })
-                    .to_string(),
-                ));
-            }
-        }
-        // Resolve runtime reasoning selection and capabilities from source_json + request + parameters.
-        let req_obj = input
-            .get("request")
-            .or_else(|| args.get("request"))
-            .and_then(|v| v.as_object());
-        let src_reasoning = source_val
-            .get("reasoning")
-            .or_else(|| source_val.pointer("/capabilities/reasoning"))
-            .and_then(|v| v.as_object());
-        let control = src_reasoning
-            .and_then(|r| r.get("control"))
-            .and_then(|v| v.as_str());
-        let efforts: Vec<String> = src_reasoning
-            .and_then(|r| r.val_any(&["efforts", "effort_levels"]))
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(ToString::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let explicit_selection = req_obj.and_then(|r| r.get("reasoning_selection"));
-        let requested_tier = req_obj
-            .and_then(|r| r.get("reasoning_tier"))
-            .and_then(|v| v.as_str())
-            .or_else(|| {
-                params_val.str_any(&["reasoningTier", "reasoning_tier", "reasoningPreference", "reasoning_preference"])
-            });
-        let reasoning_selection = if let Some(sel) = explicit_selection {
-            sel.clone()
-        } else if control == Some("effort") && !efforts.is_empty() {
-            let tier = requested_tier.unwrap_or("balanced");
-            let idx = match tier {
-                "concise" | "low" => 0,
-                "detailed" | "high" => efforts.len() - 1,
-                _ => efforts.len() / 2,
-            };
-            json!({"kind": "effort", "value": efforts[idx]})
-        } else if control == Some("budget") {
-            let budgets = src_reasoning.and_then(|r| serde_json::from_value::<[u64; 3]>(r.get("budgets")?.clone()).ok())
-                .unwrap_or([1024, 4096, 8192]);
-            let tokens = match requested_tier.unwrap_or("balanced") {
-                "concise" | "low" => budgets[0],
-                "detailed" | "high" => budgets[2],
-                _ => budgets[1],
-            };
-            json!({"kind": "budget", "tokens": tokens})
-        } else {
-            Value::Null
-        };
-        let reasoning_summary_supported = source_val
-            .pointer("/capabilities/reasoning_summary_supported")
-            .or_else(|| source_val.get("reasoning_summary_supported"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let runtime = json!({
-            "reasoning_selection": reasoning_selection,
-            "reasoning_tier": requested_tier,
-            "model_capabilities": {
-                "reasoning_summary_supported": reasoning_summary_supported
-            }
-        });
-        let mut resolved = json!({
-            "profile_id": profile_id,
-            "id": profile_id,
-            "provider": provider,
-            "model": model_name,
-            "model_name": model_name,
-            "endpoint": endpoint,
-            "wire_protocol": wire_protocol,
-            "parameters": params_val,
-            "revision": revision,
-            "runtime": runtime
-        });
-        if crate::model_control::chatgpt_plan::is_plan_reference(profile_id) {
-            let facts = crate::model_control::chatgpt_plan::profile_facts(store, profile_id, endpoint)
-                .filter(|_| model_name == profile_id && credential_ref.is_none())
-                .ok_or(("model_unavailable", "chatgpt_model_unavailable".into()))?;
-            resolved["model"] = facts["model"].clone();
-            resolved["endpoint"] = facts["endpoint"].clone();
-            resolved["wire_protocol"] = facts["wire_protocol"].clone();
-            resolved["runtime"]["model_capabilities"] = facts["capabilities"].clone();
-        }
-        return Ok(json!({
-            "profile_id": profile_id,
-            "id": profile_id,
-            "provider": provider,
-            "model_name": model_name,
-            "endpoint": endpoint,
-            "wire_protocol": wire_protocol,
-            "revision": revision,
-            "credential_ref": credential_ref,
-            "credential_required": credential_ref.is_some(),
-            "resolved": resolved,
-            "profile": rec
-        }));
-    }
-
-    let cfg = crate::config::load_active_config(store);
-    for conn in &cfg.llm.connections {
-        for m in &conn.models {
-            let full_id = format!("{}:{}", conn.id, m.id);
-            if m.id == profile_id || full_id == profile_id {
-                let wire_protocol = conn
-                    .protocol
-                    .as_deref()
-                    .or(conn.provider.as_deref())
-                    .unwrap_or("chat_completions");
-                let provider = conn.provider.as_deref().unwrap_or(&conn.id);
-                let params = json!({
-                    "context_window": m.context_window,
-                    "max_output_tokens": m.max_output_tokens,
-                    "temperature": m.temperature,
-                    "top_p": m.top_p,
-                    "reasoning_effort": m.reasoning_effort
-                });
-                let resolved = json!({
-                    "profile_id": profile_id,
-                    "id": profile_id,
-                    "connection_id": conn.id,
-                    "provider": provider,
-                    "model_name": m.id,
-                    "endpoint": conn.endpoint,
-                    "wire_protocol": wire_protocol,
-                    "parameters": params,
-                    "revision": 1
-                });
-                return Ok(json!({
-                    "profile_id": profile_id,
-                    "id": profile_id,
-                    "connection_id": conn.id,
-                    "provider": provider,
-                    "model_name": m.id,
-                    "endpoint": conn.endpoint,
-                    "wire_protocol": wire_protocol,
-                    "revision": 1,
-                    "credential_ref": Value::Null,
-                    "credential_required": false,
-                    "resolved": resolved
-                }));
-            }
-        }
-    }
-
-    Err((
-        "not_found",
-        format!("remote model profile '{profile_id}' not found"),
-    ))
 }

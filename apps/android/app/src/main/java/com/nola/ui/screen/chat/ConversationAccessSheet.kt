@@ -57,7 +57,6 @@ private val accessLabels = listOf(
 @Composable
 internal fun ConversationAccessSheet(
     remote: Boolean,
-    agentMode: Boolean,
     supportsTools: Boolean,
     openModels: () -> Unit,
     load: suspend () -> Set<String>,
@@ -133,7 +132,7 @@ internal fun ConversationAccessSheet(
                 }
             }
             if (!remote || shareSources) {
-                if (!agentMode || (!remote && !supportsTools)) {
+                if (!remote && !supportsTools) {
                     Surface(
                         shape = RoundedCornerShape(NolaRadius.card),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -145,26 +144,13 @@ internal fun ConversationAccessSheet(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (!agentMode) {
-                                    FilledTonalButton(
-                                        onClick = openSettings,
-                                        shape = RoundedCornerShape(NolaRadius.pill),
-                                        colors = com.nola.ui.components.nolaOptionButtonColors(),
-                                        border = com.nola.ui.components.nolaOptionButtonBorder(),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    ) { Text(stringResource(R.string.settings_agent_mode), style = MaterialTheme.typography.labelMedium) }
-                                }
-                                if (!remote && !supportsTools) {
-                                    FilledTonalButton(
-                                        onClick = openModels,
-                                        shape = RoundedCornerShape(NolaRadius.pill),
-                                        colors = com.nola.ui.components.nolaOptionButtonColors(),
-                                        border = com.nola.ui.components.nolaOptionButtonBorder(),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    ) { Text(stringResource(R.string.models_title), style = MaterialTheme.typography.labelMedium) }
-                                }
-                            }
+                            FilledTonalButton(
+                                onClick = openModels,
+                                shape = RoundedCornerShape(NolaRadius.pill),
+                                colors = com.nola.ui.components.nolaOptionButtonColors(),
+                                border = com.nola.ui.components.nolaOptionButtonBorder(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) { Text(stringResource(R.string.models_title), style = MaterialTheme.typography.labelMedium) }
                         }
                     }
                 }

@@ -1,0 +1,114 @@
+{
+  "zh-Hans": {
+    "answering.title": "回复方式",
+    "answering.style": "回复风格",
+    "answering.sameAsAll": "与所有会话相同",
+    "answering.instructions": "自定义指令",
+    "answering.instructionsHint": "希望 Nola 在每个会话里都知道或照做的事，例如称呼、单位、格式。",
+    "answering.none": "未填写"
+  },
+  "zh-Hant": {
+    "answering.title": "回覆方式",
+    "answering.style": "回覆風格",
+    "answering.sameAsAll": "與所有對話相同",
+    "answering.instructions": "自訂指示",
+    "answering.instructionsHint": "希望 Nola 在每個對話裡都知道或照做的事，例如稱呼、單位、格式。",
+    "answering.none": "未填寫"
+  },
+  "en": {
+    "answering.title": "How Nola answers",
+    "answering.style": "Reply style",
+    "answering.sameAsAll": "Same as all chats",
+    "answering.instructions": "Custom instructions",
+    "answering.instructionsHint": "What Nola should know or do in every chat, for example your name, units or format.",
+    "answering.none": "Not set"
+  },
+  "ja": {
+    "answering.title": "回答のしかた",
+    "answering.style": "回答スタイル",
+    "answering.sameAsAll": "すべてのチャットと同じ",
+    "answering.instructions": "カスタム指示",
+    "answering.instructionsHint": "すべてのチャットで Nola に知っておいてほしいこと。呼び方、単位、書式など。",
+    "answering.none": "未設定"
+  },
+  "ko": {
+    "answering.title": "답변 방식",
+    "answering.style": "답변 스타일",
+    "answering.sameAsAll": "모든 채팅과 동일",
+    "answering.instructions": "맞춤 지침",
+    "answering.instructionsHint": "모든 채팅에서 Nola가 알거나 따라야 할 내용입니다. 예: 호칭, 단위, 형식.",
+    "answering.none": "설정 안 함"
+  },
+  "de": {
+    "answering.title": "So antwortet Nola",
+    "answering.style": "Antwortstil",
+    "answering.sameAsAll": "Wie in allen Chats",
+    "answering.instructions": "Eigene Anweisungen",
+    "answering.instructionsHint": "Was Nola in jedem Chat wissen oder tun soll, zum Beispiel Anrede, Einheiten oder Format.",
+    "answering.none": "Nicht festgelegt"
+  },
+  "es": {
+    "answering.title": "Cómo responde Nola",
+    "answering.style": "Estilo de respuesta",
+    "answering.sameAsAll": "Igual que en todos los chats",
+    "answering.instructions": "Instrucciones personalizadas",
+    "answering.instructionsHint": "Lo que Nola debe saber o hacer en todos los chats, como tu nombre, las unidades o el formato.",
+    "answering.none": "Sin definir"
+  },
+  "fr": {
+    "answering.title": "Façon de répondre",
+    "answering.style": "Style de réponse",
+    "answering.sameAsAll": "Comme dans tous les chats",
+    "answering.instructions": "Instructions personnalisées",
+    "answering.instructionsHint": "Ce que Nola doit savoir ou faire dans chaque chat, par exemple votre nom, les unités ou le format.",
+    "answering.none": "Non défini"
+  },
+  "ru": {
+    "answering.title": "Как отвечает Nola",
+    "answering.style": "Стиль ответов",
+    "answering.sameAsAll": "Как во всех чатах",
+    "answering.instructions": "Свои указания",
+    "answering.instructionsHint": "Что Nola должна знать или делать в каждом чате: обращение, единицы, формат.",
+    "answering.none": "Не задано"
+  },
+  "pt-BR": {
+    "answering.title": "Como a Nola responde",
+    "answering.style": "Estilo de resposta",
+    "answering.sameAsAll": "Igual a todos os chats",
+    "answering.instructions": "Instruções personalizadas",
+    "answering.instructionsHint": "O que a Nola deve saber ou fazer em todos os chats, como seu nome, unidades ou formato.",
+    "answering.none": "Não definido"
+  },
+  "ar": {
+    "answering.title": "طريقة الرد",
+    "answering.style": "أسلوب الرد",
+    "answering.sameAsAll": "مثل جميع المحادثات",
+    "answering.instructions": "تعليمات مخصصة",
+    "answering.instructionsHint": "ما يجب أن تعرفه Nola أو تفعله في كل محادثة، مثل اسمك أو الوحدات أو التنسيق.",
+    "answering.none": "غير محدد"
+  },
+  "it": {
+    "answering.title": "Come risponde Nola",
+    "answering.style": "Stile delle risposte",
+    "answering.sameAsAll": "Come in tutte le chat",
+    "answering.instructions": "Istruzioni personalizzate",
+    "answering.instructionsHint": "Cosa Nola deve sapere o fare in ogni chat, ad esempio il tuo nome, le unità o il formato.",
+    "answering.none": "Non impostato"
+  },
+  "hi": {
+    "answering.title": "Nola कैसे जवाब दे",
+    "answering.style": "जवाब की शैली",
+    "answering.sameAsAll": "सभी चैट जैसा",
+    "answering.instructions": "कस्टम निर्देश",
+    "answering.instructionsHint": "हर चैट में Nola क्या जाने या करे, जैसे आपका नाम, इकाइयाँ या फ़ॉर्मैट।",
+    "answering.none": "सेट नहीं"
+  },
+  "id": {
+    "answering.title": "Cara Nola menjawab",
+    "answering.style": "Gaya jawaban",
+    "answering.sameAsAll": "Sama seperti semua chat",
+    "answering.instructions": "Instruksi khusus",
+    "answering.instructionsHint": "Hal yang perlu diketahui atau dilakukan Nola di setiap chat, misalnya nama Anda, satuan, atau format.",
+    "answering.none": "Belum diatur"
+  }
+}

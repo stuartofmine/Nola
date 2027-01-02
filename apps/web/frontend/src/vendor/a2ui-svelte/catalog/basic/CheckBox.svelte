@@ -41,11 +41,12 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.5rem;
+		min-height: 2rem;
+		padding: 0;
 		cursor: pointer;
 	}
 	input {
 		width: 1rem;
 		height: 1rem;
-		accent-color: var(--a2ui-color-primary);
 	}
 </style>

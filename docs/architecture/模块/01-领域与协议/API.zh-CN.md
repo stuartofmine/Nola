@@ -27,4 +27,32 @@
 
 原开发版单端点 `/configuration` 写入已并入上述接口。凭据修改先读取 `GET /api/model-endpoints/{id}/credential`，再向同一路径 POST，带回 `baseURL`、`wireProtocol`、`credentialRevision` 和 `expectedRevisions`。替换使用 `action=replace` 和非空 `secret`。清除使用 `action=clear`，不传密钥。旧版无条件 DELETE 入口已删除。
 
+## 模型开关
+
+`POST /api/model-profiles/availability` 打开或关闭模型，立即对所有客户端生效，不需要再保存目录。桌面与移动端用同一条命令 `model` / `set_availability`。
+
+| 字段 | 说明 |
+| --- | --- |
+| `connection_id` | 连接 ID。不带 `model_ids` 时表示整个连接 |
+| `model_ids` | 要切换的模型，可以写成 `model` 或 `protocol:model` |
+| `profile_id` | 代替上面两项。移动端用它切换一个模型，包括只存在于该设备、没有连接的模型 |
+| `enabled` | 目标状态，必填 |
+| `default_model_id`、`default_pinned`、`default_profile` | 仅用于撤销：同时恢复被替换掉的默认模型 |
+
+回答中的 `notice` 是需要告诉用户的事，没有时为 `null`。它的 `text` 是 `shared/localization/model-choice.json` 里的键（`defaultMoved`、`defaultNone`、`turnedOff`），另带 `name` 或 `count`。`undo` 是可以原样提交的撤销命令，只恢复这次真正改变的模型。关闭默认模型后，Core 会先选同一连接的下一个模型作为默认。
+
+`model` / `list_profiles` 只列出可用的模型。带 `include_off: true` 时也列出用户关闭、但连接仍然提供的模型，它们的 `enabled` 为 `false`。只有带开关的页面需要它。
+
+两个列表里的 `only_media: true` 表示这个模型只生成图片或视频。它保留在带开关的页面上，但不出现在对话的模型列表中。这由 Core 判断，Core 也不会把这样的模型设为默认。
+
+`POST /api/model-connections` 另外接受 `save_connection` 与 `delete_connection`，与桌面端使用同一份连接记录。刷新模型列表的回答带 `added`，列出新发现的模型。目录保存接口可以在端点上带 `apiKey` 或 `clearApiKey: true`，模型可以带 `contextWindow`。
+
+## 在输入框旁选择 Bot
+
+`GET /api/bots?in_composer=1`（命令 `bots_list`，`in_composer: true`）列出可以和模型一起选择的 Bot，也就是已启用且 `show_in_composer` 不为 `false` 的 Bot。旧记录没有这个字段，按 `true` 处理。
+
+`submit_ui_interaction` 带 `submission_id` 时保存一次界面点击。如果这次点击会发出消息，消息会和用户已填写的内容一起留在 Core 的队列里。启动这一轮时，`run_id` 用这个 `submission_id`，`user_message_id` 用 `ui:<submission_id>:user`。Core 在同一事务中把消息移出队列，并把两部分都交给模型，对话里只显示消息本身。标记为 `local` 的点击只改变界面，不启动任何回合。
+
+命令 `conversation_choose_bot` 接受 `bot_id`（`null` 表示不使用 Bot）和可选的 `conversation_id`，返回 `{conversation_id, created, bot_id}`。没有消息的会话直接更换对象。已有消息的会话保持不变，Core 为 Bot 新建会话；带 `move_draft: true` 时未发送的草稿一起移过去。
+
 [English](API.md)

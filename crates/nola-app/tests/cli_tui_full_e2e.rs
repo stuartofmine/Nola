@@ -1434,80 +1434,24 @@ impl VirtualTerminal {
             .join("\n")
     }
 
-    /// Enforces that EVERY rounded box on the 2D screen is completely enclosed on all 4 sides
-    /// with exact left/right column alignment and zero legacy half-open `┌`/`└` borders.
-    fn assert_all_boxes_closed_and_aligned(&self) {
-        self.assert_boxes_from_row(0);
+    /// Menus, dialogs, tables and code have no frame that would end up in copied text.
+    fn assert_no_frames(&self) {
+        let dump = self.screen_text();
+        for (r, row) in self.grid.iter().enumerate() {
+            assert!(!row.iter().any(|cell| "╭╮╰╯┌┐".contains(cell.ch)), "a frame is left in row {r}:\n{dump}");
+        }
     }
 
-    fn assert_boxes_from_row(&self, start: usize) {
+    /// A menu or dialog is a rule with its title, rows that start where the prompt does, and the keys right above the prompt.
+    fn assert_sheet(&self, title: &str) {
+        self.assert_no_frames();
         let dump = self.screen_text();
-        let mut active_box: Option<(usize, usize, usize)> = None; // (start_row, left_col, right_col)
-        let mut boxes_found = 0usize;
-
-        for r in start..self.rows {
-            let row = &self.grid[r];
-            for c in 0..self.cols {
-                assert!(
-                    row[c].ch != '┌' && row[c].ch != '└',
-                    "Found legacy half-open border '{}' at ({r},{c})!\nScreen:\n{dump}",
-                    row[c].ch
-                );
-            }
-            let top_left = row.iter().position(|cell| cell.ch == '╭');
-            let top_right = row.iter().rposition(|cell| cell.ch == '╮');
-            let bot_left = row.iter().position(|cell| cell.ch == '╰');
-            let bot_right = row.iter().rposition(|cell| cell.ch == '╯');
-
-            if let Some(lc) = top_left {
-                let rc = top_right.unwrap_or_else(|| {
-                    panic!("Unclosed top border `╭` without `╮` at row {r}!\nScreen:\n{dump}")
-                });
-                assert!(
-                    rc > lc + 4,
-                    "Degenerate box width at row {r}: lc={lc}, rc={rc}\nScreen:\n{dump}"
-                );
-                assert!(
-                    active_box.is_none(),
-                    "Nested or unclosed previous box before row {r}\nScreen:\n{dump}"
-                );
-                active_box = Some((r, lc, rc));
-                boxes_found += 1;
-            } else if let Some(lc) = bot_left {
-                let rc = bot_right.unwrap_or_else(|| {
-                    panic!("Unclosed bottom border `╰` without `╯` at row {r}!\nScreen:\n{dump}")
-                });
-                let (sr, exp_lc, exp_rc) = active_box.take().unwrap_or_else(|| {
-                    panic!("Orphan bottom border `╰...╯` at row {r}\nScreen:\n{dump}")
-                });
-                assert_eq!(
-                    (lc, rc),
-                    (exp_lc, exp_rc),
-                    "Box bottom corners ({lc},{rc}) at row {r} misaligned with top ({exp_lc},{exp_rc}) from row {sr}!\nScreen:\n{dump}"
-                );
-            } else if let Some((sr, exp_lc, exp_rc)) = active_box {
-                // A table has rules between its rows.
-                let side = |ch: char, rule: char| if ch == rule { '│' } else { ch };
-                assert_eq!(
-                    side(row[exp_lc].ch, '├'), '│',
-                    "Box left border missing/misaligned at row {r} col {exp_lc} (box started at row {sr})\nScreen:\n{dump}"
-                );
-                assert_eq!(
-                    side(row[exp_rc].ch, '┤'), '│',
-                    "Box right border missing/misaligned at row {r} col {exp_rc} (box started at row {sr}, got '{}')\nScreen:\n{dump}",
-                    row[exp_rc].ch
-                );
-            }
-        }
-        assert!(
-            active_box.is_none(),
-            "Box opened at {:?} was never closed with `╰...╯`!\nScreen:\n{dump}",
-            active_box
-        );
-        assert!(
-            boxes_found > 0,
-            "Expected at least one full-enclosed rounded box on screen!\nScreen:\n{dump}"
-        );
+        let top = (0..self.rows).find(|&r| self.row_text(r).starts_with(&format!("─ {title}"))).unwrap_or_else(|| panic!("no sheet named `{title}`:\n{dump}"));
+        assert!(self.grid[top][self.cols - 1].ch == '─' && self.row_text(top).contains("──"), "the rule of `{title}` ends early:\n{dump}");
+        let prompt = (top + 1..self.rows).find(|&r| (0..self.cols).all(|c| self.grid[r][c].ch == '─')).unwrap_or_else(|| panic!("no rule below `{title}`:\n{dump}"));
+        assert!(prompt > top + 2, "`{title}` is empty:\n{dump}");
+        assert!(self.grid[top + 1..prompt].iter().all(|row| row[0].ch == ' ' && row[1].ch == ' '), "a row of `{title}` starts outside of the page:\n{dump}");
+        assert!((top + 1..prompt).any(|r| self.row_text(r).contains("Esc")), "`{title}` does not say which keys work:\n{dump}");
     }
 
     /// Verifies minimalist top chrome (no harsh DarkBlue banner) and clean bottom status bar.
@@ -1875,14 +1819,12 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
     pty.wait_for("nola", 0, t);
     pty.wait_for("›", 0, t);
 
-    // 1b. Typing `/co` opens live floating full-enclosed slash command menu;
+    // 1b. Typing `/co` opens the menu of commands;
     // first Esc dismisses menu, second Esc clears composer back to placeholder.
     let m = pty.send_raw(b"/co");
-    pty.wait_for("╭─", m, t);
-    pty.wait_for("╮", m, t);
+    pty.wait_for("─ /co", m, t);
     pty.wait_for("/compact", m, t);
-    pty.wait_for("╰─", m, t);
-    pty.wait_for("╯", m, t);
+    pty.wait_for("Esc Dismiss", m, t);
     let _ = pty.send_raw(b"\x1b");
     thread::sleep(Duration::from_millis(300));
     let m = pty.send_raw(b"\x03");
@@ -1890,16 +1832,16 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // 2. `/help`
     let m = pty.send_command("/help");
-    pty.wait_for("Commands (1/", m, t);
+    pty.wait_for("─ Commands", m, t);
     pty.wait_for("Type to filter", m, t);
     let m = pty.send_raw(b"worktree");
-    pty.wait_for("Commands (1/", m, t);
+    pty.wait_for("─ Commands", m, t);
     let _ = pty.send_raw(b"\x1b");
     thread::sleep(Duration::from_millis(300));
 
     // 3. `/status`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission mode: Workspace Auto", m, t);
+    pty.wait_for("Permission mode  Workspace Auto", m, t);
 
     let m = pty.send_command("/diff");
     pty.wait_for("not a Git repository", m, t);
@@ -1919,7 +1861,7 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // Confirm permission stayed `allow_all` after rejected `/allow accept_edits`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission mode: Allow all", m, t);
+    pty.wait_for("Permission mode  Allow all", m, t);
 
     // 5. `/thinking high` & `/thinking none`
     let m = pty.send_command("/thinking high");
@@ -1932,11 +1874,10 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
     let m = pty.send_command("/thinking xhigh");
     pty.wait_for("Switched reasoning effort to 'extra high'", m, t);
 
-    // 5b. Interactive `/model` picker modal: full-enclosed box -> Enter confirms active model
+    // 5b. Interactive `/model` picker: Enter confirms active model
     let m = pty.send_command("/model");
-    pty.wait_for("╭─", m, t);
+    pty.wait_for("─ ", m, t);
     pty.wait_for("Select Model", m, t);
-    pty.wait_for("╮", m, t);
     pty.wait_for("filter›", m, t);
     let m = pty.send_raw(b"\r");
     pty.wait_for("Switched active model to", m, t);
@@ -1964,6 +1905,24 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
     // 8. `/skills`
     let m = pty.send_command("/skills");
     pty.wait_for("pty-demo-skill", m, t);
+    for (typed, said) in [
+        ("off PTY-demo-skill", "Turned off pty-demo-skill."), ("", "pty-demo-skill — Off"),
+        ("on pty-demo-skill", "Turned on pty-demo-skill."), ("remove pty-demo-skill", "/skills off pty-demo-skill"),
+        ("remove code-review", "/skills off code-review"), ("off nowhere", "no Skill named nowhere"), ("find", "install <repository>"),
+    ] {
+        let m = pty.send_command(&format!("/skills {typed}"));
+        pty.wait_for(said, m, t);
+    }
+    if std::env::var("NOLA_LIVE_TOOL_E2E").as_deref() == Ok("1") {
+        let slow = Duration::from_secs(60);
+        for (typed, said) in [
+            ("find org:anthropics", "• anthropics/skills — ★"), ("install anthropics/skills skills/internal-comms", "Added internal-comms."),
+            ("remove internal-comms", "Removed internal-comms."),
+        ] {
+            let m = pty.send_command(&format!("/skills {typed}"));
+            pty.wait_for(said, m, slow);
+        }
+    }
 
     // 9. `/tools` lists tools, and `/tools <words>` those that match
     let m = pty.send_command("/tools");
@@ -1985,7 +1944,7 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
     let m = pty.send_raw(b"\x03");
     pty.wait_for("Ask anything…", m, t);
     let m = pty.send_command("/config");
-    pty.wait_for("Database: ", m, t);
+    pty.wait_for("Database         ", m, t);
 
     for args in [&["init", "-q"][..], &["add", "tracked.txt"]] {
         let status = Command::new("git")
@@ -2077,11 +2036,12 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
     pty.wait_screen_contains("仓库根", t);
     pty.vt.assert_minimalist_chrome();
 
-    // 2. Typing `/co` opens floating live slash menu -> verify ALL 4 box borders & CJK column alignment!
+    // 2. Typing `/co` opens the menu of commands between the page and the prompt.
     let _ = pty.send_raw(b"/co");
+    pty.wait_screen_contains("─ /co", t);
     pty.wait_screen_contains("/compact", t);
     pty.wait_screen_contains("压缩模型上下文", t);
-    pty.vt.assert_all_boxes_closed_and_aligned();
+    pty.vt.assert_sheet("/co");
 
     // Esc dismisses slash menu cleanly, Ctrl+C clears `/co` back to placeholder
     let _ = pty.send_raw(b"\x1b");
@@ -2089,16 +2049,16 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
     let _ = pty.send_raw(b"\x03");
     pty.wait_screen_contains("输入消息…", t);
 
-    // 3. `/model` opens interactive picker -> verify 4-sided full box -> filter `coder` -> Enter switches!
+    // 3. `/model` opens interactive picker -> filter `coder` -> Enter switches!
     let _ = pty.send_command("/model");
     pty.wait_screen_contains("选择模型", t);
     pty.wait_screen_contains("筛选›", t);
-    pty.vt.assert_all_boxes_closed_and_aligned();
+    pty.vt.assert_sheet("选择模型");
 
     let _ = pty.send_raw(b"coder");
-    pty.wait_screen_contains("(1/1)", t);
+    pty.wait_screen_contains(" 1/1 ─", t);
     pty.wait_screen_contains("mock-coder-14b", t);
-    pty.vt.assert_all_boxes_closed_and_aligned();
+    pty.vt.assert_sheet("选择模型");
 
     let _ = pty.send_raw(b"\r");
     pty.wait_screen_contains("已切换当前模型为 primary:mock-coder-14b", t);
@@ -2107,13 +2067,13 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
     pty.send_raw(b"\x1b");
     pty.wait_screen_missing("选择思考强度", t);
 
-    // 4. `/allow` opens interactive permission picker -> verify full box -> move to 全部允许
+    // 4. `/allow` opens interactive permission picker -> move to 全部允许
     let _ = pty.send_command("/allow");
-    pty.wait_screen_contains("权限模式 (2/3)", t);
-    pty.vt.assert_all_boxes_closed_and_aligned();
+    pty.wait_screen_contains(" 2/3 ─", t);
+    pty.vt.assert_sheet("权限模式");
     let _ = pty.send_raw(b"\x1b[B");
     pty.wait_screen_contains("不再询问，直接执行，包括删除和敏感文件", t);
-    pty.vt.assert_all_boxes_closed_and_aligned();
+    pty.vt.assert_sheet("权限模式");
     thread::sleep(Duration::from_millis(80));
     let _ = pty.send_raw(b"\r");
     pty.wait_screen_contains("已切换权限模式为「全部允许」", t);
@@ -2137,6 +2097,34 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
         assert!(again.wait_exit(t).0.success());
     }
 
+    // Bots stand in the same list. One answers in a chat and a folder of its own, and leaving it leads back here.
+    for (id, name, shown) in [("helper", "研究助理", true), ("hidden", "不出现的助理", false)] {
+        let bot = serde_json::from_value(json!({"id": id, "name": name, "description": "查资料", "workspace_path": "", "show_in_composer": shown})).unwrap();
+        nola_modules::bots::upsert_bot_from_snapshot(&nola_store::Store::open(&env.db_path).unwrap(), &env.home.join(".nola/bots"), bot, None).unwrap();
+    }
+    let mut bots = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 104, 30);
+    bots.wait_screen_contains("输入消息…", t);
+    bots.send_command("/model");
+    bots.wait_screen_contains("Bot · 新会话 · 查资料", t);
+    bots.wait_screen_missing("不出现的助理", t);
+    bots.send_raw("研究".as_bytes());
+    bots.wait_screen_contains(" 1/1 ─", t);
+    bots.vt.assert_sheet("选择模型");
+    bots.send_raw(b"\r");
+    bots.wait_screen_contains("Bot · 研究助理 · 新会话", t);
+    bots.wait_screen_missing("scripts · main", t);
+    mock.push_turn(MockSseTurn::Text { reasoning: None, text: "我是研究助理。".into() });
+    bots.send_command("你是谁");
+    bots.wait_screen_contains("我是研究助理。", t);
+    bots.send_command("/model");
+    bots.wait_screen_contains("● 研究助理", t);
+    bots.send_raw("不使用".as_bytes());
+    bots.wait_screen_contains(" 1/1 ─", t);
+    bots.send_raw(b"\r");
+    bots.wait_screen_contains("scripts · main", t);
+    bots.send_command("/quit");
+    assert!(bots.wait_exit(t).0.success());
+
     // A split terminal must still accept input underneath the model picker.
     let mut split = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 32, 12);
     split.wait_screen_contains("输入消息…", t);
@@ -2144,7 +2132,7 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
     split.wait_screen_contains("筛选›", t);
     split.send_raw(b"coder");
     split.wait_screen_contains("筛选› coder", t);
-    split.vt.assert_all_boxes_closed_and_aligned();
+    split.vt.assert_sheet("选择模型");
     split.send_raw(b"\x1b");
     split.wait_screen_contains("输入消息…", t);
     split.send_command("/quit");
@@ -2152,7 +2140,7 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
 }
 
 // ============================================================================
-// 7. Real Multi-Turn Chat in PTY: User Tint (No You), Full-Box Code, Tools,
+// 7. Real Multi-Turn Chat in PTY: User Tint (No You), Code, Tools,
 //    Cautious Read-Only Bypass, Prefix Approval Grant, Pause Feedback, HTTP 500
 // ============================================================================
 
@@ -2179,7 +2167,7 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     });
     mock.push_turn(MockSseTurn::Text {
         reasoning: Some("先确认当前目录，再给用户一个带中文注释的代码示例。".into()),
-        text: "已完成目录检查，示例代码如下：\n\n```rust\nfn greet() {\n    println!(\"你好 Nola\");\n}\n```\n\n- 四边完整闭合".into(),
+        text: "已完成目录检查，示例代码如下：\n\n```rust\nfn greet() {\n    println!(\"你好 Nola\");\n}\n```\n\n- 复制时没有边框".into(),
     });
 
     // Queue Turn 2: failing write bash (exit 128 + Operation not permitted -> prompts -> press `2` -> prefix grant!)
@@ -2218,12 +2206,14 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
 
     // --- Turn 1 ---
     let _ = pty.send_command("帮我检查目录并展示代码");
-    pty.wait_screen_contains("四边完整闭合", t);
+    pty.wait_screen_contains("复制时没有边框", t);
     pty.vt.assert_minimalist_chrome();
     pty.vt
         .assert_user_message_tinted_without_you("帮我检查目录并展示代码");
-    // Markdown fenced code block on 2D screen must be 4-side enclosed & aligned!
-    pty.vt.assert_all_boxes_closed_and_aligned();
+    // Code stands on its own background and can be copied without a frame.
+    pty.vt.assert_no_frames();
+    let code = (0..pty.vt.rows).find(|&r| pty.vt.row_text(r).contains("fn greet() {")).expect("the code is on the screen");
+    for r in code - 1..code + 3 { assert!(pty.vt.grid[r][4..90].iter().all(|cell| cell.bg != TermColor::Default), "code row {r} has gaps in its background"); }
     // Collapsed thinking summary & informative read-only tool card (without approval modal!)
     let s1 = pty.vt.screen_text();
     assert!(
@@ -2244,10 +2234,7 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     pty.wait_screen_contains("谨慎", t);
     let _ = pty.send_command("测试失败命令和前缀授权");
     pty.wait_screen_contains("允许「运行命令」吗？", t);
-    let modal_top = (0..pty.vt.rows)
-        .find(|&r| pty.vt.row_text(r).contains("╭─ 允许「运行命令」吗？"))
-        .unwrap();
-    pty.vt.assert_boxes_from_row(modal_top);
+    pty.vt.assert_sheet("允许「运行命令」吗？");
     assert!(
         !pty.vt.screen_text().contains("[sha256:"),
         "approval modal must not show ugly [sha256:...] noise:\n{}",
@@ -2280,10 +2267,7 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     pty.wait_screen_contains("✓ 已完成 ·", t);
     let _ = pty.send_command("执行待拦截命令");
     pty.wait_screen_contains("允许「运行命令」吗？", t);
-    let modal_top = (0..pty.vt.rows)
-        .find(|&r| pty.vt.row_text(r).contains("╭─ 允许「运行命令」吗？"))
-        .unwrap();
-    pty.vt.assert_boxes_from_row(modal_top);
+    pty.vt.assert_sheet("允许「运行命令」吗？");
     // Every other process that lists the chats sees that this one waits for the person.
     let live = || env.run_json(&["sessions", "--json"])["sessions"][0]["live"].clone();
     let until = Instant::now() + t;
@@ -2756,10 +2740,10 @@ fn tui_live_reply_is_steady_while_it_streams_and_stops_e2e() {
         if settled > shown.len() { shown = rows[..settled].to_vec(); }
     }
     let last = pty.vt.screen_text();
-    for expected in ["检查结果", "这是“重点”内容", "使用文档 (https://example.com/docs)", "子项 beta", "│ core │ 完成 │", "let answer = 42;", "E=mc²", "全部结束"] {
+    for expected in ["检查结果", "这是“重点”内容", "使用文档 (https://example.com/docs)", "子项 beta", "core   完成", "let answer = 42;", "E=mc²", "全部结束"] {
         assert!(last.contains(expected), "missing `{expected}`:\n{last}");
     }
-    pty.vt.assert_all_boxes_closed_and_aligned();
+    pty.vt.assert_no_frames();
 
     // Reading further up while more text arrives, then stopping, keeps the place.
     let _ = pty.send_command("长回复");
@@ -2871,7 +2855,7 @@ echo '{"type":"result","result":"The form is split."}'
     let _ = pty.send_command("/tasks diff 1");
     pty.wait_screen_contains("+split it", t);
     let _ = pty.send_command("/tasks");
-    pty.wait_screen_contains("任务 (1/1)", t);
+    pty.wait_screen_contains("─ 任务", t);
     let _ = pty.send_raw(b"\r");
     pty.wait_screen_contains("查看改动", t);
     let _ = pty.send_raw(b"\r");
@@ -3145,7 +3129,7 @@ fn tui_runs_commands_searches_history_and_copies_the_chat_e2e() {
     let _ = pty.send_raw(b"\x12");
     pty.wait_screen_contains("Earlier messages", t);
     let _ = pty.send_raw(b"alpha");
-    pty.wait_screen_contains("(1/1)", t);
+    pty.wait_screen_contains(" 1/1 ─", t);
     let _ = pty.send_raw(b"\r");
     pty.wait_screen_missing("Earlier messages", t);
     pty.wait_screen_contains("remember the alpha plan", t);

@@ -294,16 +294,7 @@ struct HostToolEventCard: View {
     }
 
     private var iconName: String {
-        if commandTool { return "terminal" }
-        let normalized = event.name
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "-", with: "_")
-        if normalized == "pty_screenshot" { return "camera.viewfinder" }
-        if normalized == "pty_exec" || normalized == "pty_write" || normalized == "pty_close" { return "terminal" }
-        if event.isBrowserTool { return "globe.badge.chevron.backward" }
-        if event.isComputerTool { return "display.and.arrow.down" }
-        return "wrench.and.screwdriver"
+        CorePresentationPolicy.stageSymbol(canonicalTool?.executionStage ?? CorePresentationPolicy.toolStage(event.name))
     }
 
     private var waitingForInput: Bool {
@@ -815,10 +806,6 @@ enum ChatToolTextPresentation {
 nonisolated func localizedHostToolDisplayName(_ rawName: String) -> String {
     if rawName == "tool_search" { return NSLocalizedString("chat.execution.stage.toolLookup.group", comment: "Find tools") }
     if let label = AppleToolDisplayName.localized(rawName) { return label }
-    let normalized = rawName
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .lowercased()
-        .replacingOccurrences(of: "-", with: "_")
     let key: String
     let fallback: String
     switch coreToolPresentationMeta(rawName)?.displayCategory {
@@ -826,25 +813,20 @@ nonisolated func localizedHostToolDisplayName(_ rawName: String) -> String {
         (key, fallback) = ("chat.host_tool.name.read_output", "Read tool output")
     case "search_tools":
         (key, fallback) = ("chat.host_tool.name.search_tools", "Search tools")
+    case "browser":
+        (key, fallback) = ("chat.host_tool.name.browser", "Control browser")
+    case "computer":
+        (key, fallback) = ("chat.host_tool.name.computer", "Control computer")
+    case "skill":
+        (key, fallback) = ("chat.host_tool.name.skill", "Use skill")
+    case "mcp":
+        (key, fallback) = ("chat.host_tool.name.mcp", "Call MCP")
+    case "background":
+        (key, fallback) = ("chat.host_tool.name.background", "Background task")
     default:
-        if normalized.hasPrefix("chrome_") || normalized.hasPrefix("browser_") {
-            (key, fallback) = ("chat.host_tool.name.browser", "Control browser")
-        } else if normalized.hasPrefix("computer_") {
-            (key, fallback) = ("chat.host_tool.name.computer", "Control computer")
-        } else if normalized.hasPrefix("skill_") {
-            (key, fallback) = ("chat.host_tool.name.skill", "Use skill")
-        } else if normalized.hasPrefix("mcp_") {
-            (key, fallback) = ("chat.host_tool.name.mcp", "Call MCP")
-        } else if normalized.hasPrefix("background_") {
-            (key, fallback) = ("chat.host_tool.name.background", "Background task")
-        } else if normalized.isEmpty {
-            return NSLocalizedString("chat.host_tool.name.generic", value: "Tool", comment: "Generic tool display name")
-        } else {
-            return String(
-                format: NSLocalizedString("chat.host_tool.name.unknown_format", value: "Tool · %@", comment: "Unknown tool display name"),
-                rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-        }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return NSLocalizedString("chat.host_tool.name.generic", value: "Tool", comment: "Generic tool display name") }
+        return String(format: NSLocalizedString("chat.host_tool.name.unknown_format", value: "Tool · %@", comment: "Unknown tool display name"), name)
     }
     return NSLocalizedString(key, value: fallback, comment: "Localized tool display name")
 }

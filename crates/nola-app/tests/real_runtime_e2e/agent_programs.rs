@@ -381,6 +381,12 @@ fn real_agents_go_back_with_an_edited_or_branched_chat() {
         recall(&whole, "KEEP BLUE", "in a branch of everything");
         for _ in 0..2 { take_back(&id); }
         assert_eq!(say(&id, "recall"), "nothing", "{agent} (old: {old}) after everything was taken back");
+
+        // What the person wants to be known in every chat reaches it too.
+        let assistant = |text: &str| chat.send(reqwest::Method::PATCH, "settings/assistant", json!({"custom_instructions": text}));
+        assistant("My boat is GREEN.");
+        assert_eq!(say(&chat.new_chat("workspace_auto"), "recall"), "GREEN", "{agent}");
+        assistant("");
     }
 }
 

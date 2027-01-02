@@ -36,6 +36,8 @@ struct AppleCustomToolsAndToolsetsView: View {
     @State var customTools: [AppleCustomToolDef]; @State var hasLoadedOnce: Bool
     @State var isLoading = false; @State var isMutating = false
     @State var errorMessage: String?; @State var noticeMessage: String?
+    @State private var readFailure: String?
+    @State private var changedMeanwhile = false
     @State var activeSheet: ActiveSheet?; @State var pendingDeleteToolset: AppleToolsetDef?; @State var pendingDeleteTool: AppleCustomToolDef?
 
     init() {
@@ -46,7 +48,10 @@ struct AppleCustomToolsAndToolsetsView: View {
 
     var body: some View {
         platformContent.disabled(isMutating).task { await reloadAll() }
-            .onCoreChange([.capabilities]) { if !isMutating { Task { await reloadAll() } } }
+            .onCoreChange([.capabilities]) { if isMutating { changedMeanwhile = true } else { Task { await follow() } } }
+            .onChange(of: isMutating) { _, busy in
+                if !busy, changedMeanwhile { Task { await follow() } }
+            }
             #if os(macOS)
             .onReceive(NotificationCenter.default.publisher(for: Notification.Name("macDesktopPluginsChanged"))) { _ in
                 Task { @MainActor in await reloadAll() }
@@ -75,14 +80,22 @@ struct AppleCustomToolsAndToolsetsView: View {
 
     func reloadAll() async {
         isLoading = true; defer { isLoading = false }
+        errorMessage = nil
+        await follow()
+    }
+
+    /// Shows what Core holds now. What became of the person's last action stays on the page.
+    private func follow() async {
+        changedMeanwhile = false
         do {
             let result = try await Task.detached(priority: .userInitiated) {
                 let r = try AppleToolRuntime.toolRuntime(); return try (r.toolsetDirectory(), r.listCustomTools())
             }.value
             directory = result.0; customTools = result.1; hasLoadedOnce = true
             AppleCustomToolsCache.directory = result.0; AppleCustomToolsCache.customTools = result.1; AppleCustomToolsCache.hasLoadedOnce = true
-            errorMessage = nil
-        } catch { errorMessage = error.localizedDescription }
+            if errorMessage == readFailure { errorMessage = nil }
+            readFailure = nil
+        } catch { readFailure = error.localizedDescription; errorMessage = readFailure }
     }
 
     private func save(_ notice: String?, operation: @escaping @Sendable (AppleToolRuntime) throws -> Void) async throws {

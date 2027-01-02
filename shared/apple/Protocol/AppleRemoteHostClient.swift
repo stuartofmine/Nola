@@ -854,7 +854,8 @@ nonisolated enum AppleRemoteHostAPI {
         switch status {
         case "committed":
             guard let receipt, receipt.snapshot.identity == input.interaction.identity, receipt.snapshot.revision > input.interaction.expected_surface_revision,
-                  receipt.snapshot.revision - input.interaction.expected_surface_revision == 1, receipt.queued_submission_id == nil || receipt.queued_submission_id == input.submission_id else { return .unknown(mismatchMessage) }
+                  // A local click counts from the state as it is now.
+                  input.interaction.action?.isLocal == true || receipt.snapshot.revision - input.interaction.expected_surface_revision == 1, receipt.queued_submission_id == nil || receipt.queued_submission_id == input.submission_id else { return .unknown(mismatchMessage) }
             return .committed(receipt)
         case "rejected", "conflict": return .rejected(message ?? rejectedDefault)
         default: return .unknown(message ?? unknownDefault)
@@ -931,16 +932,6 @@ nonisolated enum AppleSSEFrameParser {
             return text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return text
-    }
-    static func dataLineValue(_ line: String) -> String? {
-        let norm = line.hasSuffix("\r") ? String(line.dropLast()) : line
-        guard norm.hasPrefix("data:") else { return nil }
-        var v = String(norm.dropFirst(5)); if v.first == " " { v.removeFirst() }; return v
-    }
-    static func framePayload(from dataLines: [String]) -> String? {
-        guard !dataLines.isEmpty else { return nil }
-        let raw = dataLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? nil : raw
     }
     static func decodeJSONFrame(_ raw: String, token: String) throws -> [String: Any]? {
         let trimmed = trimPayload(raw)

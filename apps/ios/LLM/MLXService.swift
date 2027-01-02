@@ -304,62 +304,7 @@ class MLXService {
         }
     }
 
-    /// Generates a complete response as a single string.
-    /// - Parameters:
-    ///   - prompt: The input prompt text
-    ///   - systemPrompt: Optional system prompt to set context
-    ///   - model: The language model to use for generation
-    ///   - temperature: Sampling temperature (default: 0.7)
-    ///   - maxTokens: Maximum tokens to generate (default: 512)
-    /// - Returns: The complete generated text
-    /// - Throws: Errors that might occur during generation
-    func generateComplete(
-        prompt: String,
-        systemPrompt: String? = nil,
-        model: LMModel,
-        temperature: Float = 0.7,
-        maxTokens: Int = 512,
-        topP: Float = 0.9,
-        topK: Int? = nil,
-        enableThinking: Bool = true,
-        repetitionPenalty: Float = 1.1,
-        maxContextTokens: Int? = nil,
-        seed: Int? = nil,
-        presencePenalty: Float = 0,
-        frequencyPenalty: Float = 0
-    ) async throws -> String {
-        var result = ""
-        let stream = try await generate(
-            prompt: prompt,
-            systemPrompt: systemPrompt,
-            model: model,
-            temperature: temperature,
-            maxTokens: maxTokens,
-            topP: topP,
-            topK: topK,
-            enableThinking: enableThinking,
-            repetitionPenalty: repetitionPenalty,
-            maxContextTokens: maxContextTokens,
-            seed: seed,
-            presencePenalty: presencePenalty,
-            frequencyPenalty: frequencyPenalty
-        )
-        
-        for try await chunk in stream {
-            result += chunk
-        }
-        
-        return result
-    }
     
-    /// Clears the model cache to free memory
-    func clearCache() {
-        runtimeEpoch &+= 1
-        modelCache.removeAllObjects()
-        activeModelName = nil
-        loadingModelName = nil
-        Logger.shared.log("Model cache cleared", level: .info)
-    }
 }
 
 // MARK: - HubApi Extension

@@ -60,10 +60,11 @@ struct IOSDataSourceTools {
         let output: AgentCoreJSONValue?
     }
 
-    private func project(owner: String, runtime: IOSApplicationRuntime, call: AgentCoreJSONValue? = nil) throws -> Projection {
+    private func project(owner: String, runtime: IOSApplicationRuntime, call: AgentCoreJSONValue? = nil,
+                         capabilities: [String] = [], sources: Bool = true) throws -> Projection {
         let input = AppleDynamicRPCCommand([
-            "conversation_id": owner, "platform": "ios", "available": available,
-            "model": model, "host_id": hostID, "call": call
+            "conversation_id": owner, "platform": "ios", "available": sources ? available : [],
+            "model": model, "host_id": hostID, "call": call, "capabilities": capabilities
         ])
         return try runtime.executeQuery(AppleDomainEnvelope.dataSource(AppleInputCommand(type: "device_tools", input: input)))
     }
@@ -86,6 +87,16 @@ struct IOSDataSourceTools {
                   let name = object["name"] as? String, Tool(rawValue: name) != nil,
                   object["platform"] as? String == "ios", object["capability"] as? String == "data_sources",
                   object["read_only"] as? Bool == true else { throw IOSApplicationRuntimeError.invalidResponse }
+            return object
+        }
+    }
+
+    /// All that this phone offers to a chat on the computer, with its data `sources` or without.
+    func offers(owner: String, runtime: IOSApplicationRuntime, capabilities: Set<String>, sources: Bool) throws -> [[String: Any]] {
+        try project(owner: owner, runtime: runtime, capabilities: capabilities.sorted(), sources: sources).tools.map { item in
+            guard let object = try item.foundationValue() as? [String: Any], object["name"] is String, object["capability"] is String else {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
             return object
         }
     }

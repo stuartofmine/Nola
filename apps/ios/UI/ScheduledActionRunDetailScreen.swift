@@ -116,7 +116,7 @@ struct ScheduledActionRunDetailScreen: View {
     private var overviewMetadata: some View {
         Label(triggerText, systemImage: "bolt")
         Label(executionPathText, systemImage: "point.3.connected.trianglepath.dotted")
-        Label(Self.durationText(run.startedAt, run.finishedAt), systemImage: "timer")
+        Label(run.durationText, systemImage: "timer")
     }
 
     private var runTitle: String {
@@ -199,7 +199,7 @@ struct ScheduledActionRunDetailScreen: View {
         Section(L10n.scheduledActionRunDetailSectionTime) {
             LabeledContent(L10n.scheduledActionRunDetailLabelStart, value: Self.formatDate(run.startedAt))
             LabeledContent(L10n.scheduledActionRunDetailLabelEnd, value: Self.formatDate(run.finishedAt))
-            LabeledContent(L10n.scheduledActionRunDetailLabelDuration, value: Self.durationText(run.startedAt, run.finishedAt))
+            LabeledContent(L10n.scheduledActionRunDetailLabelDuration, value: run.durationText)
             if let nextEligible = run.nextEligibleAt {
                 LabeledContent(L10n.scheduledActionRunDetailLabelNextEligible, value: Self.formatDate(nextEligible))
             }
@@ -494,13 +494,6 @@ struct ScheduledActionRunDetailScreen: View {
         formatter.dateStyle = .medium
         formatter.timeStyle = .medium
         return formatter.string(from: date)
-    }
-
-    private static func durationText(_ start: Date, _ end: Date) -> String {
-        let seconds = max(0, end.timeIntervalSince(start))
-        if seconds < 1 { return "<1s" }
-        if seconds < 60 { return "\(Int(seconds))s" }
-        return String(format: "%.1fm", seconds / 60.0)
     }
 
     private static func formatBytes(_ bytes: Int) -> String {

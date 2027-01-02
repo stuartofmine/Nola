@@ -259,11 +259,19 @@ pub fn register_account_url_scheme() {
 }
 
 pub fn dispatch_account_callback_url(app: &AppHandle, raw_url: &str) {
-    if !raw_url.starts_with("nola-account://") || raw_url.len() > 512 {
+    if !raw_url.starts_with("nola-account://") || raw_url.len() > 2048 {
         return;
     }
-    show(app);
-    if let Some(window) = app.get_webview_window("main") {
+    let state = app.state::<super::Desktop>();
+    let window = app.get_webview_window("main");
+    let on_host = window.as_ref().and_then(|window| window.url().ok())
+        .is_some_and(|url| super::lock_unpoisoned(&state.origin).as_ref() == Some(&url.origin()));
+    if !on_host {
+        // The start page cannot take it. It goes to the first page of the host.
+        *super::lock_unpoisoned(&state.account_callback) = Some(raw_url.to_owned());
+        return;
+    }
+    if let Some(window) = window {
         let payload = serde_json::to_string(raw_url)
             .unwrap_or_else(|_| "\"\"".into())
             .replace('\u{2028}', "\\u2028")

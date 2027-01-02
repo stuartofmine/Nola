@@ -1,17 +1,18 @@
 <script lang="ts">
 	import Slot from '../../render/Slot.svelte';
 	import type { SlotContent } from '../types.js';
-	import { ALIGN } from './layout.js';
+	import { ALIGN, gapOf } from './layout.js';
 
 	interface Props {
 		slots: Record<string, SlotContent>;
 		direction?: 'vertical' | 'horizontal';
 		align?: keyof typeof ALIGN;
+		gap?: number | string;
 		weight?: number;
 		ariaLabel?: string;
 	}
 
-	let { slots, direction = 'vertical', align = 'stretch', weight, ariaLabel }: Props = $props();
+	let { slots, direction = 'vertical', align = 'stretch', gap, weight, ariaLabel }: Props = $props();
 </script>
 
 <div
@@ -19,6 +20,7 @@
 	role="list"
 	style:flex-direction={direction === 'horizontal' ? 'row' : 'column'}
 	style:align-items={ALIGN[align] ?? 'stretch'}
+	style:gap={gapOf(gap)}
 	style:flex-grow={weight}
 	aria-label={ariaLabel}
 >

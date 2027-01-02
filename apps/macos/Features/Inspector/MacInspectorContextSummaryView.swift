@@ -38,8 +38,8 @@ struct MacInspectorContextSummaryView: View {
                 localized: "inspector.context.cache_hit_input",
                 defaultValue: "Hit %@ / Input %@"
             ),
-            ApplePromptUsage.tokens(Int(clamping: read)),
-            ApplePromptUsage.tokens(Int(clamping: input))
+            ApplePromptUsage.tokens(Int(clamping: read), of: model.contextPromptLimit),
+            ApplePromptUsage.tokens(Int(clamping: input), of: model.contextPromptLimit)
         )
     }
 

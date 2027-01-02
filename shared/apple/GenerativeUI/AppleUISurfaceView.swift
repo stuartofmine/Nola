@@ -139,20 +139,131 @@ nonisolated enum AppleUISubmissionOutcome<JSON: JournalJSONValue>: Sendable {
 }
 
 @MainActor final class AppleUIEditingState<JSON: JournalJSONValue>: ObservableObject {
-    @Published var drafts: [String: JSON] = [:]; @Published var draftRevision: UInt64?; @Published var draftGeneration: UInt64 = 0
-    @Published var preview: AppleUIPreviewResult<JSON>?; @Published var pending = false
+    struct Field: Hashable { let node, binding: String }
+    struct Question { let input: AppleUIPreviewInput<JSON>; let saved: AppleUISnapshot<JSON>; let ask: (AppleUIPreviewInput<JSON>) async throws -> AppleUIPreviewResult<JSON> }
+    @Published var drafts: [Field: JSON] = [:]; @Published var draftRevision: UInt64?; @Published var draftGeneration: UInt64 = 0
+    @Published var preview: AppleUIPreviewResult<JSON>?; @Published var previewFailed = false; @Published var pending = false
     @Published var unresolved: AppleUISubmission<JSON>?; @Published var failure: String?; @Published var receipt: AppleUIInteractionReceipt<JSON>?
+    /// A click that waits for Core to answer what the last edit means.
+    @Published var waiting: AppleUIActionReference?
+    /// What each edited field held when it was first changed. A field that only an edit made visible held nothing.
+    private var before: [Field: JSON] = [:]
+    private var question: Question?, asking = false, clicks: Task<Void, Never>?
+    /// The state the chat handed over last. Clicks that waited for their turn count from it.
+    var arrived: AppleUISnapshot<JSON>?
 
-    static func key(_ node: String, _ binding: String) -> String { "\(node.utf8.count):\(node)\(binding)" }
+    var edits: [AppleUIEdit<JSON>] { drafts.map { .set(instanceID: $0.node, binding: $0.binding, value: $1) } }
+
+    /// The answer to a click is shown at once, also when the chat has not read it yet.
+    func newest(_ arrived: AppleUISnapshot<JSON>) -> AppleUISnapshot<JSON> {
+        guard let answered = receipt?.snapshot, answered.identity == arrived.identity, answered.revision > arrived.revision else { return arrived }
+        return answered
+    }
+
+    /// The last answer stays until the next one arrives. Going back to the saved state on every key
+    /// would hide fields that exist only because of an edit, and the cursor in them.
+    func shown(_ saved: AppleUISnapshot<JSON>) -> AppleUISnapshot<JSON> {
+        guard !drafts.isEmpty, !previewFailed, saved.phase == .ready, let preview, preview.snapshot.identity == saved.identity else { return saved }
+        return preview.snapshot
+    }
+
+    func edit(_ field: Field, _ value: JSON, saved: AppleUISnapshot<JSON>) {
+        draftRevision = draftRevision ?? saved.revision
+        if drafts[field] == nil { before[field] = saved.nodes[field.node]?.props[field.binding] }
+        drafts[field] = value; draftGeneration &+= 1; previewFailed = false
+    }
+
+    func clear() {
+        drafts = [:]; before = [:]; draftRevision = nil; draftGeneration &+= 1
+        preview = nil; previewFailed = false; waiting = nil
+    }
+
+    private func missing(in snapshot: AppleUISnapshot<JSON>) -> Bool {
+        drafts.keys.contains { snapshot.nodes[$0.node]?.bindings[$0.binding] == nil && before[$0] != nil }
+    }
+
+    private func move(to snapshot: AppleUISnapshot<JSON>) {
+        for field in drafts.keys { before[field] = snapshot.nodes[field.node]?.props[field.binding] }
+        draftRevision = snapshot.revision; draftGeneration &+= 1; previewFailed = false
+    }
+
+    /// The reply went on and left the edited fields alone, so the edits simply belong to the new version.
+    func follow(_ snapshot: AppleUISnapshot<JSON>, busy: Bool) {
+        guard !drafts.isEmpty, !pending, unresolved == nil, snapshot.phase == .ready, draftRevision != snapshot.revision, !missing(in: snapshot),
+              busy || drafts.keys.allSatisfy({ snapshot.nodes[$0.node]?.props[$0.binding] == before[$0] }) else { return }
+        move(to: snapshot)
+    }
 
     func revalidate(against snapshot: AppleUISnapshot<JSON>) {
         guard !pending, unresolved == nil, snapshot.phase == .ready else { return }
-        preview = nil
-        let available = Set(snapshot.nodes.values.flatMap { n in n.bindings.keys.map { Self.key(n.instance_id, $0) } })
-        guard Set(drafts.keys).isSubset(of: available) else {
+        guard !missing(in: snapshot) else {
             failure = String(localized: "a2ui.fieldsRemoved", defaultValue: "Some fields are no longer available. Your edits are preserved."); return
         }
-        draftRevision = snapshot.revision; failure = nil; draftGeneration &+= 1
+        failure = nil; move(to: snapshot)
+    }
+
+    /// One question at a time, then the newest. Typing fast neither floods Core nor leaves the view behind.
+    func ask(_ next: Question?, composing: @escaping @MainActor () -> Bool) {
+        question = next
+        guard next != nil, !asking else { return }
+        asking = true
+        Task {
+            defer { asking = false }
+            while question != nil {
+                while composing() { try? await Task.sleep(for: .milliseconds(80)) }
+                guard let asked = question else { break }
+                question = nil
+                do {
+                    let result = try await asked.ask(asked.input)
+                    guard result.matches(identity: asked.saved.identity, revision: asked.saved.revision, generation: asked.input.draft_generation),
+                          result.snapshot.catalog_id == asked.saved.catalog_id, result.snapshot.catalog_digest == asked.saved.catalog_digest else {
+                        throw CocoaError(.coderInvalidValue, userInfo: [NSLocalizedDescriptionKey: String(localized: "a2ui.previewMismatch", defaultValue: "Review your edits and retry validation.")])
+                    }
+                    if !drafts.isEmpty, !pending { preview = result; previewFailed = false; failure = nil }
+                } catch {
+                    // While a reply arrives, Core is often one version ahead. That version is on its way.
+                    for _ in 0..<8 where question == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                    if question == nil, !drafts.isEmpty, draftGeneration == asked.input.draft_generation {
+                        waiting = nil; previewFailed = true; failure = error.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+
+    /// Nothing leaves the chat, so nothing has to be locked or kept for later. Clicks go one after another, and each one counts.
+    func clickLocal(_ action: AppleUIActionReference, submit: @escaping (AppleUISubmission<JSON>) async -> AppleUISubmissionOutcome<JSON>,
+                    accepted: @escaping (AppleUIInteractionReceipt<JSON>) -> Void) {
+        let earlier = clicks
+        clicks = Task {
+            await earlier?.value
+            guard let saved = arrived.map(newest), saved.phase == .ready, shown(saved).offers(action) else { return }
+            let sent = drafts
+            switch await submit(.new(.init(identity: saved.identity, expected_surface_revision: saved.revision, edits: edits, action: action))) {
+            case let .committed(answer):
+                guard answer.snapshot.identity == saved.identity else { return }
+                failure = nil
+                // What was typed during the click stays.
+                for (field, value) in sent where drafts[field] == value { drafts[field] = nil; before[field] = nil }
+                draftGeneration &+= 1
+                if drafts.isEmpty { draftRevision = nil; preview = nil; previewFailed = false } else { draftRevision = answer.snapshot.revision }
+                receipt = answer; accepted(answer)
+            case let .rejected(message), let .unknown(message): failure = message
+            }
+        }
+    }
+}
+
+private extension AppleUISnapshot {
+    /// The click before this one, or the last edit, may have taken the button away.
+    func offers(_ action: AppleUIActionReference) -> Bool {
+        nodes[action.instance_id].map { $0.validation_errors.isEmpty && $0.props["disabled"]?.journalBool != true } ?? false
+    }
+}
+
+private extension AppleUISubmission {
+    static func new(_ interaction: AppleUIInteraction<JSON>) -> Self {
+        .init(interaction: interaction, submission_id: UUID().uuidString, submitted_at_ms: Int64(Date().timeIntervalSince1970 * 1000))
     }
 }
 
@@ -163,8 +274,19 @@ nonisolated enum AppleUISubmissionOutcome<JSON: JournalJSONValue>: Sendable {
 }
 
 /// Mount with `.id(snapshot.identity)`; never use revision as the view identity.
+/// Tells the chat that its reader has begun to use an interface. The reference never changes, so no row is drawn again for it.
+@MainActor final class AppleInterfaceUse { var begins: () -> Void = {} }
+
+private struct AppleInterfaceUseKey: EnvironmentKey { static let defaultValue: AppleInterfaceUse? = nil }
+extension EnvironmentValues {
+    var appleInterfaceUse: AppleInterfaceUse? {
+        get { self[AppleInterfaceUseKey.self] }
+        set { self[AppleInterfaceUseKey.self] = newValue }
+    }
+}
+
 struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
-    let snapshot: AppleUISnapshot<JSON>; let isStreaming: Bool
+    private let arrived: AppleUISnapshot<JSON>; let isStreaming: Bool
     let preview: ((AppleUIPreviewInput<JSON>) async throws -> AppleUIPreviewResult<JSON>)?
     let submit: (AppleUISubmission<JSON>) async -> AppleUISubmissionOutcome<JSON>
     let accepted: (AppleUIInteractionReceipt<JSON>) -> Void
@@ -175,13 +297,14 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
     @State private var focusedTextFieldIDs: Set<String> = []; @State private var wasSurfaceComposing = false
     @State private var surfaceCompositionGeneration: UInt64 = 0; @State private var modal: ModalIdentity?
     @Environment(\.appleStreamingRevealMode) private var streamingRevealMode
+    @Environment(\.appleInterfaceUse) private var use
 
     init(snapshot: AppleUISnapshot<JSON>, isStreaming: Bool = false,
          preview: ((AppleUIPreviewInput<JSON>) async throws -> AppleUIPreviewResult<JSON>)? = nil,
          submit: @escaping (AppleUISubmission<JSON>) async -> AppleUISubmissionOutcome<JSON>,
          pendingSubmission: @escaping () throws -> AppleUISubmission<JSON>? = { nil },
          accepted: @escaping (AppleUIInteractionReceipt<JSON>) -> Void) {
-        self.snapshot = snapshot; self.isStreaming = isStreaming; self.preview = preview
+        arrived = snapshot; self.isStreaming = isStreaming; self.preview = preview
         self.submit = submit; self.accepted = accepted; self.pendingSubmission = pendingSubmission
         _editing = StateObject(wrappedValue: snapshot.phase == .readOnly || snapshot.phase == .deleted
             ? AppleUIEditingState<JSON>() : AppleUIEditingRegistry.shared.state(for: snapshot.identity))
@@ -192,19 +315,17 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
         let identity: AppleUISurfaceIdentity; let revision, generation, compositionGeneration: UInt64
         let phase: String; let pending: Bool; let unresolvedID: String?
     }
+    private var snapshot: AppleUISnapshot<JSON> { editing.newest(arrived) }
     private var isStreamingActive: Bool { isStreaming || streamingRevealMode == .appendOnly || streamingRevealMode == .newBlock }
     private var disabled: Bool { editing.pending || editing.unresolved != nil || snapshot.phase != .ready }
     private var isSurfaceTextFocused: Bool { !focusedTextFieldIDs.isEmpty }
     private var surfaceIsComposing: Bool { isSurfaceTextFocused && composition.isComposing }
     private var previewKey: PreviewKey { .init(identity: snapshot.identity, revision: snapshot.revision, generation: editing.draftGeneration, compositionGeneration: surfaceCompositionGeneration, phase: snapshot.phase.rawValue, pending: editing.pending, unresolvedID: editing.unresolved?.submission_id) }
-    private var previewReady: Bool {
-        guard snapshot.phase == .ready, let value = editing.preview else { return false }
-        return value.matches(identity: snapshot.identity, revision: snapshot.revision, generation: editing.draftGeneration) && value.snapshot.catalog_id == snapshot.catalog_id && value.snapshot.catalog_digest == snapshot.catalog_digest
-    }
-    private var displaySnapshot: AppleUISnapshot<JSON> { previewReady ? editing.preview!.snapshot : snapshot }
-    private var actionsDisabled: Bool { surfaceIsComposing || (preview != nil && !editing.drafts.isEmpty && !previewReady) }
-    private var draftEdits: [AppleUIEdit<JSON>] {
-        snapshot.nodes.values.flatMap { n in n.bindings.keys.compactMap { b in editing.drafts[key(n.instance_id, b)].map { .set(instanceID: n.instance_id, binding: b, value: $0) } } }
+    private var displaySnapshot: AppleUISnapshot<JSON> { editing.shown(snapshot) }
+    /// If the question failed, the click goes to Core all the same and gets its answer there.
+    private var actionsReady: Bool {
+        preview == nil || editing.drafts.isEmpty || editing.previewFailed
+            || editing.preview?.matches(identity: snapshot.identity, revision: snapshot.revision, generation: editing.draftGeneration) == true
     }
 
     var body: some View {
@@ -219,7 +340,7 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
             if snapshot.phase == .ready && !editing.pending && editing.unresolved == nil && !editing.drafts.isEmpty && (editing.failure != nil || editing.draftRevision != snapshot.revision) {
                 Button(String(localized: "a2ui.revalidate", defaultValue: "Validate again")) { editing.revalidate(against: snapshot) }.buttonStyle(AppleSurfaceSecondaryButtonStyle()).disabled(surfaceIsComposing)
                 Button(String(localized: "a2ui.discardEdits", defaultValue: "Discard edits and use current values")) {
-                    editing.drafts = [:]; editing.draftRevision = nil; editing.draftGeneration &+= 1; editing.preview = nil; editing.failure = nil
+                    editing.clear(); editing.failure = nil
                 }.buttonStyle(AppleSurfaceSecondaryButtonStyle())
             }
             if snapshot.phase == .ready || snapshot.phase == .pending, let unresolved = editing.unresolved {
@@ -227,33 +348,27 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
             }
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier(snapshot.identity.accessibilityIdentifier)
-        .onReceive(editing.$receipt) { if let r = $0, r.snapshot.identity == snapshot.identity, r.snapshot.revision > snapshot.revision { accepted(r) } }
-        .onAppear { composition.acquire() }
+        .onReceive(editing.$receipt) { if let r = $0, r.snapshot.identity == arrived.identity, r.snapshot.revision > arrived.revision { accepted(r) } }
+        .onAppear { composition.acquire(); editing.arrived = arrived }
+        .onChange(of: arrived.revision) { _, _ in editing.arrived = arrived }
+        .onChange(of: snapshot.revision, initial: true) { _, _ in editing.follow(snapshot, busy: isSurfaceTextFocused) }
         .onChange(of: composition.generation) { _, _ in
             guard isSurfaceTextFocused || wasSurfaceComposing else { return }
             wasSurfaceComposing = isSurfaceTextFocused && composition.isComposing; surfaceCompositionGeneration &+= 1
             guard !editing.drafts.isEmpty, !editing.pending else { return }
-            editing.preview = nil; editing.draftGeneration &+= 1
+            editing.draftGeneration &+= 1
         }
-        .task(id: previewKey) {
-            let captured = previewKey
-            guard snapshot.phase == .ready, !editing.drafts.isEmpty, editing.unresolved == nil, !editing.pending else { return }
-            do {
-                try await Task.sleep(for: .milliseconds(60))
-                while isSurfaceTextFocused && appleUIHasMarkedText() { try await Task.sleep(for: .milliseconds(80)) }
-                try Task.checkCancellation()
-                guard let preview else { editing.failure = nil; return }
-                guard editing.draftRevision == snapshot.revision else { editing.failure = String(localized: "a2ui.previewUnavailable", defaultValue: "Reload this form before editing."); return }
-                let result = try await preview(.init(identity: captured.identity, expected_surface_revision: captured.revision, edits: draftEdits, draft_generation: captured.generation))
-                try Task.checkCancellation(); guard captured == previewKey else { return }
-                guard !(isSurfaceTextFocused && appleUIHasMarkedText()) else { editing.preview = nil; editing.draftGeneration &+= 1; return }
-                guard result.matches(identity: captured.identity, revision: captured.revision, generation: captured.generation),
-                      result.snapshot.catalog_id == snapshot.catalog_id, result.snapshot.catalog_digest == snapshot.catalog_digest else {
-                    editing.preview = nil; editing.failure = String(localized: "a2ui.previewMismatch", defaultValue: "Review your edits and retry validation."); return
-                }
-                editing.preview = result; editing.failure = nil
-            } catch is CancellationError { }
-            catch { guard captured == previewKey else { return }; editing.preview = nil; editing.failure = error.localizedDescription }
+        .onChange(of: previewKey, initial: true) { _, _ in
+            guard let preview, snapshot.phase == .ready, !editing.drafts.isEmpty, editing.unresolved == nil, !editing.pending, editing.draftRevision == snapshot.revision else {
+                editing.ask(nil) { false }; return
+            }
+            let input = AppleUIPreviewInput(identity: snapshot.identity, expected_surface_revision: snapshot.revision, edits: editing.edits, draft_generation: editing.draftGeneration)
+            editing.ask(.init(input: input, saved: snapshot, ask: preview)) { isSurfaceTextFocused && appleUIHasMarkedText() }
+        }
+        .onChange(of: editing.waiting != nil && actionsReady) { _, ready in
+            guard ready, let action = editing.waiting else { return }
+            editing.waiting = nil
+            if displaySnapshot.offers(action) { send(action) }
         }
         .onDisappear {
             modal = nil; focusedTextFieldIDs.removeAll(); wasSurfaceComposing = false
@@ -295,27 +410,29 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
 
     private func node(_ id: String) -> some View {
         AppleUINodeView(id: id, snapshot: displaySnapshot,
-            value: { n, b, committed in snapshot.phase == .ready ? editing.drafts[key(n, b)] ?? committed : committed },
+            value: { n, b, committed in snapshot.phase == .ready ? editing.drafts[.init(node: n, binding: b)] ?? committed : committed },
             edit: { n, b, value in
-                guard !disabled, snapshot.nodes[n]?.bindings[b] != nil else { return }
-                editing.draftRevision = editing.draftRevision ?? snapshot.revision
-                editing.drafts[key(n, b)] = value; editing.draftGeneration &+= 1; editing.preview = nil
+                guard !disabled, displaySnapshot.nodes[n]?.bindings[b] != nil else { return }
+                use?.begins()
+                editing.edit(.init(node: n, binding: b), value, saved: snapshot)
             }, dispatch: { action in
-                guard !disabled, !actionsDisabled else { return }
-                guard !(isSurfaceTextFocused && appleUIHasMarkedText()) else { editing.failure = String(localized: "a2ui.finishComposition", defaultValue: "Finish composing your text before submitting."); return }
-                let available = Set(snapshot.nodes.values.flatMap { n in n.bindings.keys.map { key(n.instance_id, $0) } })
-                guard Set(editing.drafts.keys).isSubset(of: available) else { editing.failure = String(localized: "a2ui.fieldsRemoved", defaultValue: "Review the changed fields before submitting."); return }
-                let sub = AppleUISubmission(interaction: AppleUIInteraction(identity: snapshot.identity, expected_surface_revision: editing.draftRevision ?? snapshot.revision, edits: draftEdits, action: action),
-                                            submission_id: UUID().uuidString, submitted_at_ms: Int64(Date().timeIntervalSince1970 * 1000))
-                Task { await deliver(sub) }
+                guard !disabled else { return }
+                use?.begins()
+                if action.isLocal { editing.clickLocal(action, submit: submit, accepted: accepted) } else { send(action) }
             }, present: { id in if modal == nil, AppleUIModalCoordinator.shared.claim(presentationID) { modal = ModalIdentity(id: id) } },
-            actionsDisabled: actionsDisabled, isStreaming: isStreamingActive, onTextFocusChanged: { nodeID, focused in
-                if focused { focusedTextFieldIDs.insert(nodeID); if composition.isComposing { wasSurfaceComposing = true } }
+            isStreaming: isStreamingActive, onTextFocusChanged: { nodeID, focused in
+                if focused { use?.begins(); focusedTextFieldIDs.insert(nodeID); if composition.isComposing { wasSurfaceComposing = true } }
                 else { focusedTextFieldIDs.remove(nodeID); if focusedTextFieldIDs.isEmpty { wasSurfaceComposing = false } }
             })
     }
 
-    private func key(_ node: String, _ binding: String) -> String { AppleUIEditingState<JSON>.key(node, binding) }
+    private func send(_ action: AppleUIActionReference) {
+        guard !(isSurfaceTextFocused && appleUIHasMarkedText()) else { editing.failure = String(localized: "a2ui.finishComposition", defaultValue: "Finish composing your text before submitting."); return }
+        guard editing.drafts.isEmpty || editing.draftRevision == snapshot.revision else { editing.failure = String(localized: "a2ui.previewUnavailable", defaultValue: "Reload this form before editing."); return }
+        guard actionsReady else { editing.waiting = action; return }
+        let submission = AppleUISubmission.new(.init(identity: snapshot.identity, expected_surface_revision: snapshot.revision, edits: editing.edits, action: action))
+        Task { await deliver(submission) }
+    }
 
     @MainActor private func deliver(_ submission: AppleUISubmission<JSON>) async {
         guard !editing.pending, submission.interaction.identity == snapshot.identity else { return }
@@ -327,8 +444,8 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
             guard receipt.snapshot.identity == snapshot.identity else {
                 editing.unresolved = submission; editing.failure = String(localized: "a2ui.receiptMismatch", defaultValue: "The result belongs to another form. Check again."); return
             }
-            editing.drafts = [:]; editing.draftRevision = nil; editing.draftGeneration &+= 1; editing.preview = nil; editing.unresolved = nil; editing.receipt = receipt; accepted(receipt)
-        case let .rejected(msg): editing.unresolved = nil; editing.preview = nil; editing.failure = msg
+            editing.clear(); editing.unresolved = nil; editing.receipt = receipt; accepted(receipt)
+        case let .rejected(msg): editing.unresolved = nil; editing.failure = msg
         case let .unknown(msg): editing.unresolved = (try? pendingSubmission()) ?? submission; editing.failure = msg
         }
     }
@@ -393,7 +510,7 @@ struct AppleUIReferencedSurfaceView<JSON: JournalJSONValue>: View {
                         case .committed(let receipt):
                             if receipt.snapshot.identity == reference.identity {
                                 snapshot = receipt.snapshot; self.pending = nil; state.unresolved = nil
-                                state.drafts = [:]; state.draftRevision = nil; state.preview = nil; state.failure = nil; failure = nil
+                                state.clear(); state.failure = nil; failure = nil
                             } else { failure = String(localized: "a2ui.receiptMismatch", defaultValue: "The result belongs to another form. Check again.") }
                         case .rejected(let msg): self.pending = nil; state.unresolved = nil; state.failure = msg; failure = msg
                         case .unknown(let msg): failure = msg
@@ -414,7 +531,7 @@ struct AppleUIReferencedSurfaceView<JSON: JournalJSONValue>: View {
                 pending = try pendingSubmission(reference.identity)
                 if let pending {
                     state.unresolved = pending; state.draftRevision = pending.interaction.expected_surface_revision
-                    for case let .set(id, b, v) in pending.interaction.edits { state.drafts[AppleUIEditingState<JSON>.key(id, b)] = v }
+                    for case let .set(id, b, v) in pending.interaction.edits { state.drafts[.init(node: id, binding: b)] = v }
                     state.failure = String(localized: "a2ui.submission.pending", defaultValue: "The previous submission is unconfirmed. Check the original result.")
                 } else if state.unresolved != nil { state.unresolved = nil; state.failure = nil }
                 intentReady = true; let base = snapshot

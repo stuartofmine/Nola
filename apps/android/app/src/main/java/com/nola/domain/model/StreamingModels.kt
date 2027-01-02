@@ -9,20 +9,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-data class StreamState(
-    val messages: List<ConversationMessage> = emptyList(),
-    val processingState: ProcessingState = ProcessingState.Idle,
-    val response: String = "",
-    val thinking: String = "",
-    val thinkingFinished: Boolean = false,
-    val thinkingShowing: Boolean = true,
-    val toolEvents: List<HostAgentToolEvent> = emptyList(),
-    val permissionRequest: HostAgentPermissionRequest? = null,
-    val tokenCount: Int = 0,
-    val conversationId: String? = null,
-    val agentMode: Boolean = false
-)
-
 enum class ProcessingState {
     Idle,
     BuildingContext,
@@ -39,19 +25,9 @@ enum class ProcessingState {
 data class ModelInput(
     val messages: List<Map<String, String>> = emptyList(),
     val systemPrompt: String? = null,
-    val userPrefs: Map<String, String> = emptyMap(),
     val canonicalMessages: List<JsonObject> = emptyList(),
     val tools: List<JsonElement> = emptyList(),
-    val contextPayloadDigest: String? = null,
-    /**
-     * Core-owned identity of the stable prompt prefix for a main Agent turn.
-     *
-     * This is deliberately absent from auxiliary requests such as title generation,
-     * classification, and compaction so they cannot inherit the main-turn cache identity.
-     */
-    val stablePromptDigest: String? = null,
     val attachments: List<ModelAttachment> = emptyList(),
-    val providerContinuation: JsonObject? = null,
 )
 
 data class ModelAttachment(
@@ -123,12 +99,3 @@ fun ModelInput.providerMessages(): List<JsonObject> {
         }
     }
 }
-
-data class ModelOutput(
-    val text: String,
-    val tokensUsed: Int? = null,
-    val finishReason: String = "stop",
-    val reasoning: String = "",
-    val toolCalls: List<JsonObject> = emptyList(),
-    val providerContinuation: JsonObject? = null,
-)

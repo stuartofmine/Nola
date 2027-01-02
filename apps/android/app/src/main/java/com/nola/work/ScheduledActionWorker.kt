@@ -35,24 +35,14 @@ class ScheduledActionWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result = try {
         val actionId = inputData.getString(KEY_ACTION_ID)
-        if (inputData.getBoolean(KEY_RECONCILE_ONLY, false)) {
-            val action = actionId?.let { scheduledActionRepo.getById(it) } ?: return Result.success()
-            val key = inputData.getString(KEY_OCCURRENCE_ID) ?: return Result.failure()
-            val run = applicationRuntime.findAutomationOccurrence(action.id, key) ?: return Result.failure()
-            val receipt = applicationRuntime.reconcileAutomationExecution(run.id)
-                ?: return if (runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure() else Result.retry()
-            publishReceipt(action, key, run.id, receipt, applicationRuntime.observeAutomationExecution(run.id).bool("notification_delivered") == true)
-            Result.success()
-        } else {
-            val actions = if (actionId != null) listOfNotNull(scheduledActionRepo.getById(actionId)) else scheduledActionRepo.getAll().filter { it.enabled }
-            val scheduledAt = inputData.getLong(KEY_SCHEDULED_AT, 0L).takeIf { it > 0L }
-                ?: return Result.failure(workDataOf("error" to "missing_stable_occurrence_time"))
-            val providedId = inputData.getString(KEY_OCCURRENCE_ID)
-            val outcomes = actions.filter { it.enabled }.map { a ->
-                executeCanonicalRun(a, providedId?.takeIf { actionId == a.id } ?: "${a.id}:$scheduledAt", scheduledAt)
-            }
-            workResultForScheduledOutcomes(outcomes, runAttemptCount)
+        val actions = if (actionId != null) listOfNotNull(scheduledActionRepo.getById(actionId)) else scheduledActionRepo.getAll().filter { it.enabled }
+        val scheduledAt = inputData.getLong(KEY_SCHEDULED_AT, 0L).takeIf { it > 0L }
+            ?: return Result.failure(workDataOf("error" to "missing_stable_occurrence_time"))
+        val providedId = inputData.getString(KEY_OCCURRENCE_ID)
+        val outcomes = actions.filter { it.enabled }.map { a ->
+            executeCanonicalRun(a, providedId?.takeIf { actionId == a.id } ?: "${a.id}:$scheduledAt", scheduledAt)
         }
+        workResultForScheduledOutcomes(outcomes, runAttemptCount)
     } catch (c: CancellationException) { throw c }
     catch (e: Exception) {
         if (isPermanentScheduledError(e) || runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure(workDataOf("error" to (e.message ?: e.javaClass.simpleName)))
@@ -152,9 +142,7 @@ class ScheduledActionWorker @AssistedInject constructor(
         scheduledActionRepo.recordResult(runningResult)
         val traceEvents = mutableListOf<AgentTraceEvent>()
         val model = agentTurnService.captureActiveModel()
-        val source = actionSources.load(action, spec, sessionId, resultId)
-        val permission = AndroidAgentPermissionMode.fromWireValue(spec.permissionProfile)
-        val toolPlan = agentTurnService.toolPlan(sessionId, resultEgressAuthorized = true, permissionMode = permission)
+        val source = actionSources.load(action, spec, sessionId)
         val admission = applicationRuntime.loadConversation(sessionId, lastOnly = true)
         val descriptor = AndroidCanonicalTurnDescriptor(
             sessionId, action.name, identity.getValue("submission_id").jsonPrimitive.content,
@@ -163,21 +151,11 @@ class ScheduledActionWorker @AssistedInject constructor(
             automationLease = lease, automationSpec = spec,
             expectedConfigurationRevision = admission?.configurationRevision, expectedParentMessageId = admission?.messages?.lastOrNull()?.id,
         )
-        val references = source?.let {
-            val prepared = AndroidContextCoordinator().prepare(AndroidContextRequest(
-                route = if (model.model.source == ModelInfo.ModelSource.Local) AndroidContextRoute.Local else AndroidContextRoute.Cloud,
-                messages = listOf(buildJsonObject { put("role", "user"); put("content", spec.prompt) }),
-                components = listOf(it.component),
-                tools = model.modelFacingTools(toolPlan.tools),
-                budget = AgentCoreContextPrepareBudget(model.parameters.maxContextTokens, model.parameters.maxCompletionTokens),
-            ))
-            prepared.modelReferences().also { used -> actionSources.validateForUse(it, sessionId, used) }
-        }.orEmpty()
         agentTurnService.start(AndroidAgentTurnRequest(
-            model = model, sessionId = sessionId, input = spec.prompt, tools = toolPlan.tools, toolPlan = toolPlan,
+            model = model, sessionId = sessionId, input = spec.prompt,
             inputOrigin = DeviceAgentInputOrigin.SCHEDULED_ACTION,
-            preparedReferences = references,
-            canonicalTurn = descriptor, resultEgressAuthorized = true,
+            reference = source?.text,
+            canonicalTurn = descriptor,
         )).events.collect { event ->
             if (event is DeviceAgentCoordinatorEvent.JournalPublications) {
                 val text = CanonicalConversationProjector.project(conversationRepo.getProjectionWindow(sessionId, null).projection)
@@ -198,7 +176,6 @@ class ScheduledActionWorker @AssistedInject constructor(
     }
 
     companion object {
-        const val KEY_RECONCILE_ONLY = "reconcile_only"
         const val KEY_ACTION_ID = "action_id"
         const val KEY_OCCURRENCE_ID = "occurrence_id"
         const val KEY_SCHEDULED_AT = "scheduled_at"

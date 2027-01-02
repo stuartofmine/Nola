@@ -189,7 +189,6 @@ impl SubagentManager {
     pub fn set_tool_factory(&self, factory: Option<SubagentToolFactory>) { *self.tool_factory.lock().unwrap() = factory; }
     pub fn with_source_delivery_check(self, check: SourceDeliveryCheck) -> Self { *self.source_delivery_check.lock().unwrap() = Some(check); self }
     pub fn with_atif_recorder(self, recorder: Arc<crate::atif::AtifRecorder>) -> Self { *self.atif_recorder.lock().unwrap() = Some(recorder); self }
-    pub fn set_source_delivery_check(&self, check: Option<SourceDeliveryCheck>) { *self.source_delivery_check.lock().unwrap() = check; }
     pub fn set_observer(&self, observer: Option<SubagentObserver>) { *self.observer.lock().unwrap() = observer; }
     fn notify_completion(&self) { notify_completion_signal(&self.completion_signal); }
     fn emit_observer_snapshot(&self, snap: &SubagentTaskSnapshot) { if let Some(obs) = self.observer.lock().unwrap().clone() { obs(snap.clone()); } }

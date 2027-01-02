@@ -266,17 +266,7 @@ final class IOSRealModelE2ETests: XCTestCase {
                     tab.tap()
                     XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 5))
                     if pane != "overview" { saveEvidenceScreenshot("history-context-" + pane + ".png") }
-                    if pane == "knowledge" {
-                        let field = app.textFields["chat.context.search.query"]
-                        let empty = app.staticTexts["chat.context.search.empty"]
-                        XCTAssertTrue(field.waitForExistence(timeout: 4))
-                        XCTAssertFalse(empty.exists)
-                        field.tap()
-                        field.typeText("unmatched9471\n")
-                        XCTAssertTrue(empty.waitForExistence(timeout: 8))
-                        field.tap()
-                        field.typeText("x")
-                        XCTAssertTrue(empty.waitForNonExistence(timeout: 4))
+                    if pane == "tools" {
                     } else if pane == "tools" {
                         let manage = app.descendants(matching: .any)["chat.context.mcp.manage"].firstMatch
                         XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 5))

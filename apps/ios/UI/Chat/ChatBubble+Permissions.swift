@@ -425,7 +425,7 @@ struct HostPermissionDecisionCard: View {
 
     private func permissionAllowTitle(for request: HostAgentPermissionRequest) -> String {
         switch request.toolName {
-        case "device_github_skill_install", "github_skill_install":
+        case "github_skill":
             return String(localized: "chat.host_tool.name.install_skill")
         case "device_read_file":
             return NSLocalizedString("chat.permission.action.read_file", value: "选择并读取文件", comment: "Read selected file permission action")

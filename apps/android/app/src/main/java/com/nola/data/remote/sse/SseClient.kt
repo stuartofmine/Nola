@@ -45,6 +45,8 @@ sealed class SseEvent {
         val toolName: String, val capability: String, val arguments: JsonObject, val args: Map<String, String>,
         val expiresAt: Long, val protocolVersion: Int,
         val runId: String? = null, val readOnly: Boolean = false,
+        /** What is asked, in the words of Core. An earlier computer sends only the arguments. */
+        val targetPreview: String? = null,
     ) : SseEvent() {
         fun expired(): Boolean {
             // Core sends epoch milliseconds. Older bridges used epoch seconds.
@@ -252,6 +254,7 @@ private fun decodeLegacyHostEvent(e: JsonObject, json: Json): SseEvent {
                 arguments = parameters, args = parameters.mapValues { it.value.asPreviewString() },
                 expiresAt = e.long("expires_at_ms") ?: e.long("expires_at") ?: 0L, protocolVersion = e.int("protocol_version") ?: 0,
                 runId = e.str("run_id"), readOnly = e["read_only"] == JsonPrimitive(true),
+                targetPreview = e.str("target_preview")?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
         "task_stream_checkpoint" -> SseEvent.TaskStreamCheckpoint(e.str("conversationId") ?: e.str("conversation_id") ?: "", (e.long("cursor") ?: 0L).coerceAtLeast(0L))

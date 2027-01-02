@@ -1,5 +1,4 @@
 package com.nola.data.local
-import com.nola.core.NolaJson
 import com.nola.core.hasValidRunResultStructure
 
 import kotlinx.coroutines.currentCoroutineContext
@@ -41,29 +40,6 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
     fun permissionOwnerFacts(conversationId: String, hostId: String?, clientId: String?, unresolvedRunId: String?,
         sourceUnconfirmed: Boolean): PermissionConfigurationOwner = readPermissionConfigurationOwner(
             conversationId, hostId, clientId, unresolvedRunId, sourceUnconfirmed, execute)
-    /** Resolve a sealed or live displayed root through Core's durable receipt.
-     * Pending-intent and permission-control queries deliberately omit sealed Runs. */
-    fun admittedSourceOwner(conversationId: String, hostId: String, clientId: String,
-        assistantMessageId: String?): com.nola.data.remote.api.RemoteSubmissionIdentity? {
-        if (assistantMessageId == null) return null
-        val window = execute(journalCommand("load_conversation_projection_window_v1") {
-            put("conversation_id", conversationId); put("before_ordinal", JsonNull)
-            put("limit", 1); put("content_byte_limit", 1)
-        }).jsonObject
-        val root = window.getValue("assistant_journal_heads").jsonArray.map { it.jsonObject.getValue("identity").jsonObject }
-            .singleOrNull { it.journalString("conversation_id") == conversationId &&
-                it.journalString("assistant_message_id") == assistantMessageId } ?: return null
-        val key = com.nola.data.remote.api.RemoteRunKey(conversationId, root.journalString("run_id"), assistantMessageId)
-        val receipt = execute(journalCommand("read_admitted_remote_run_identity") {
-            put("source_host_id", hostId); put("client_id", clientId); put("conversation_id", conversationId)
-            put("run_id", key.runId); put("assistant_message_id", assistantMessageId)
-        }).takeUnless { it == JsonNull }?.jsonObject ?: return null
-        return NolaJson.Default.decodeFromJsonElement<com.nola.data.remote.api.RemoteSubmissionIdentity>(receipt).also {
-            it.validate()
-            require(it.sourceHostId == hostId && it.clientId == clientId && it.conversationId == conversationId &&
-                it.submissionId == key.runId && it.assistantMessageId == assistantMessageId)
-        }
-    }
     private val presentation = AndroidJournalPresentation(execute)
     private val admitted = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private fun admissionKey(host: String, identity: JsonObject) = JsonArray(listOf(JsonPrimitive(host), identity)).toString()

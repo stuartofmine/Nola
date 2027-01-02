@@ -3,47 +3,6 @@ import Foundation
 import Combine
 @preconcurrency import UserNotifications
 
-nonisolated enum IOSContainerCloudConfigurationFailure: String, Error {
-    case profile, credential, parameters, providerValidation
-}
-
-@MainActor enum IOSContainerCloudConfiguration {
-    static func prepare(
-        selected: ModelInfo?,
-        resolve: @MainActor (ModelInfo) throws -> IOSResolvedCloudRunProfile = ModelSelectionManager.resolvedCloudProfileForRun
-    ) throws -> OpenAIProvider.Config {
-        guard let selected, !selected.isLocal, !selected.isWebBackend else { throw IOSContainerCloudConfigurationFailure.profile }
-        let resolved: IOSResolvedCloudRunProfile
-        do { resolved = try resolve(selected) }
-        catch let error as IOSChatGPTPlanError { throw error }
-        catch is IOSCloudRunCredentialResolutionError { throw IOSContainerCloudConfigurationFailure.credential }
-        catch is IOSCloudCredentialError { throw IOSContainerCloudConfigurationFailure.credential }
-        catch { throw IOSContainerCloudConfigurationFailure.profile }
-        let parameters: ModelParameters
-        do { parameters = try ModelParameters.decodeProfile(resolved.parametersJSON) }
-        catch { throw IOSContainerCloudConfigurationFailure.parameters }
-        do {
-            return try IOSConversationRunConfiguration.directCloudProviderConfig(profile: resolved, parameters: parameters)
-        } catch { throw IOSContainerCloudConfigurationFailure.providerValidation }
-    }
-}
-
-private struct IOSPromptTemplatePersistence: PromptTemplatePersistence {
-    let store: IOSApplicationRuntime?
-
-    func load() throws -> PromptTemplateSnapshot? {
-        guard let store else { throw PromptTemplateReadError.unavailable }
-        guard let setting = try store.productSetting(key: "prompt.templates") else { return nil }
-        return try AppleJSONCodec.decoder.decode(PromptTemplateSnapshot.self, from: Data(setting.valueJSON.utf8))
-    }
-
-    func save(_ snapshot: PromptTemplateSnapshot) throws {
-        guard let store else { throw PromptTemplateReadError.unavailable }
-        guard let valueJSON = String(data: try AppleJSONCodec.encoder.encode(snapshot), encoding: .utf8) else { throw PromptTemplateReadError.unavailable }
-        _ = try store.putProductSetting(key: "prompt.templates", valueJSON: valueJSON, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
-    }
-}
-
 public struct DataSourceFetchSummary {
     public let events: [RawEvent]
     public let perSourceCounts: [String: Int]
@@ -56,8 +15,6 @@ public struct DataSourceFetchSummary {
         return meta
     }
 }
-
-public enum URLFetchPolicy: Equatable { case none, allEnabled, scheduledOnly }
 
 @MainActor
 public final class ServiceContainer: ObservableObject {
@@ -77,7 +34,8 @@ public final class ServiceContainer: ObservableObject {
         catch { fatalError("Unable to open the canonical iOS application runtime: \(error.localizedDescription)") }
     }
 
-    @Published var llmClient: LLMClient
+    /// The paired computer that answers while it is chosen. Core itself reaches every other model.
+    @Published var host: WebAgentProvider?
     @Published var logger = Logger()
     @Published var medicationService: MedicationService?
     @Published var healthDataSourceEnabled = false
@@ -85,23 +43,11 @@ public final class ServiceContainer: ObservableObject {
     @Published public var pendingNotificationDedupeKey: String? = nil
     @Published public var recentProcessedEvents: [ProcessedEvent] = []
     @Published var urlFetcher: URLFetcherService?
-    @Published var promptTemplates: PromptTemplateService?
-    @Published var useLocalModel = false
-    @Published var localModelStatus: LocalModelStatus? = nil
-
-    enum LocalModelStatus { case checking, available, notAvailable, downloadRequired }
 
     private let mainActorWatchdog = MainActorWatchdog(thresholdSeconds: 8)
     private var notificationObserverTokens: [NSObjectProtocol] = []
     private var cancellables = Set<AnyCancellable>()
-    private enum InstalledProvider: Equatable {
-        case local(String)
-        case host(WebAgentProvider.Config)
-        case cloud(OpenAIProvider.Config)
-    }
-    private var installedProvider: InstalledProvider?
     var configurationModel: ModelInfo?
-    private var isReconfiguring = false
 
     let modelDownloader: ModelDownloader
     let applicationRuntime: IOSApplicationRuntime
@@ -110,56 +56,32 @@ public final class ServiceContainer: ObservableObject {
         initial: UserDefaults.standard.object(forKey: IOSConversationOrganizationStore.autoArchiveDaysKey) as? Int,
         normalize: { CorePresentationPolicy.archiveDays($0) }
     )
+    let compactionControl = ApplePreferenceControl(
+        AppleDirectoryPreferences.compaction, normalize: { CorePresentationPolicy.effectiveCompactionPercent($0) }
+    )
     let dataManager: DataManager
     let localJSONStorage: LocalJSONStorage?
-    let summaryStorage = SummaryStorageService()
     let chatMemoryProfileStore: ChatMemoryProfileStore
-    var dataSources: [DataSource] { didSet { contextManager?.dataSources = dataSources } }
+    var dataSources: [DataSource]
     public internal(set) var healthDataSource: HealthDataSource? = nil
     let preprocessor = EventPreprocessor()
     let rulesEngine = RulesEngine()
     let notificationService: NotificationService
     public var unifiedStorage: UnifiedStorageService?
-    public var dataTransformer: DataTransformationService?
     public let unifiedNotificationService: UnifiedNotificationService
     public var candidateQueue: CandidateQueue?
     public var notificationStore: NotificationStore?
     public var notificationManager: NotificationManager?
     public var conversationStore: ConversationStore?
-    public var contextManager: ContextManager?
     lazy var scheduler: Scheduler = Scheduler(container: self, preprocessor: preprocessor, rules: rulesEngine)
 
-    public func fetchEventsFromDataSources(pastWindow: TimeInterval = 7 * 24 * 3600, futureWindow: TimeInterval = 7 * 24 * 3600, urlFetchPolicy: URLFetchPolicy = .allEnabled) async -> DataSourceFetchSummary {
+    /// What the phone itself knows of the coming days. Web sources have their own schedule.
+    public func fetchEventsFromDataSources(pastWindow: TimeInterval = 7 * 24 * 3600, futureWindow: TimeInterval = 7 * 24 * 3600) async -> DataSourceFetchSummary {
         let now = Date()
-        let urlRange = DateInterval(start: now.addingTimeInterval(-pastWindow), end: now.addingTimeInterval(futureWindow))
         let snapshot = dataSources
         var allEvents: [RawEvent] = []
         var perSourceCounts: [String: Int] = [:]
         var failedSources: [String: String] = [:]
-
-        if urlFetchPolicy != .none, let fetcher = urlFetcher {
-            let sources = urlFetchPolicy == .allEnabled ? fetcher.sources.filter(\.enabled) : fetcher.sources.filter { fetcher.shouldFetchNow($0) }
-            if !sources.isEmpty {
-                await withTaskGroup(of: (URLDataSource, [RawEvent]?, String?).self) { group in
-                    for src in sources {
-                        group.addTask {
-                            do { return (src, try await fetcher.fetchEvents(from: src), nil) }
-                            catch { return (src, nil, error.localizedDescription) }
-                        }
-                    }
-                    for await (src, evs, err) in group {
-                        if let evs {
-                            let filtered = evs.filter { $0.date.map(urlRange.contains) ?? true }
-                            allEvents.append(contentsOf: filtered)
-                            perSourceCounts["URL:\(src.name)"] = filtered.count
-                        } else {
-                            perSourceCounts["URL:\(src.name)"] = 0
-                            if let err { failedSources["URL:\(src.name)"] = err }
-                        }
-                    }
-                }
-            }
-        }
 
         await withTaskGroup(of: (String, [RawEvent], String?).self) { group in
             for ds in snapshot {
@@ -201,8 +123,10 @@ public final class ServiceContainer: ObservableObject {
         self.modelDownloader = ModelDownloader(logger: logger)
         self.dataSources = [ContactsDataSource(), CalendarsDataSource(), RemindersDataSource()]
         self.notificationService = NotificationService(logger: logger)
-        self.dataTransformer = DefaultDataTransformationService()
         self.unifiedNotificationService = DefaultUnifiedNotificationService(center: UNUserNotificationCenter.current())
+
+        // Earlier versions kept a daily summary of the calendar here. Nothing reads it any more.
+        for key in ["cached_daily_summaries", "last_summary_date"] { UserDefaults.standard.removeObject(forKey: key) }
 
         do { self.candidateQueue = try CandidateQueue() }
         catch { logger.log(.error, "ServiceContainer", "Failed to initialize CandidateQueue", metadata: ["error": error.localizedDescription]) }
@@ -223,23 +147,16 @@ public final class ServiceContainer: ObservableObject {
         self.chatMemoryProfileStore = chatMemoryProfileStore ?? CanonicalChatMemoryProfileStore(applicationRuntime: applicationRuntime)
 
         do {
-            let convStore = try LocalConversationStore(applicationRuntime: applicationRuntime)
-            self.conversationStore = convStore
-            let cm = DefaultContextManager(store: convStore, profileStore: self.chatMemoryProfileStore)
-            cm.localJSONStorage = self.localJSONStorage
-            cm.dataSources = self.dataSources
-            self.contextManager = cm
+            self.conversationStore = try LocalConversationStore(applicationRuntime: applicationRuntime)
         } catch {
-            logger.log(.error, "ServiceContainer", "Failed to initialize ConversationStore/ContextManager", metadata: ["error": error.localizedDescription])
+            logger.log(.error, "ServiceContainer", "Failed to initialize ConversationStore", metadata: ["error": error.localizedDescription])
         }
 
         if !isRunningUnitTests {
             self.urlFetcher = URLFetcherService(logger: logger, maxURLs: ClientConfig.shared.effectiveURLLimit(), maxHistoryEntries: 90, userDefaults: UserDefaults.standard, applicationRuntime: applicationRuntime)
-            self.promptTemplates = PromptTemplateService(logger: logger, persistence: IOSPromptTemplatePersistence(store: applicationRuntime))
             self.medicationService = MedicationService(logger: logger)
         }
-        self.llmClient = ModelService(provider: PlaceholderLocalProvider.shared)
-        self.dataManager.attachCanonicalServices(applicationRuntime: applicationRuntime, conversationStore: self.conversationStore, promptTemplates: self.promptTemplates)
+        self.dataManager.attachCanonicalServices(applicationRuntime: applicationRuntime)
 
         if !isRunningUnitTests {
             _ = self.scheduler
@@ -271,18 +188,6 @@ public final class ServiceContainer: ObservableObject {
 
         observeHealthDataSourceToggle()
 
-        Task {
-            if Self.isSimulator {
-                await MainActor.run { self.mainActorWatchdog.setStage("startup:checkLocalModelAvailability:skipped-simulator") }
-            } else if !self.useLocalModel {
-                await MainActor.run { self.mainActorWatchdog.setStage("startup:checkLocalModelAvailability:skipped-not-enabled") }
-            } else {
-                await MainActor.run { self.mainActorWatchdog.setStage("startup:checkLocalModelAvailability") }
-                await checkLocalModelAvailability()
-                await MainActor.run { self.mainActorWatchdog.setStage("startup:checkLocalModelAvailability:done") }
-            }
-        }
-
         Task { @MainActor in
             if Self.isSimulator {
                 self.mainActorWatchdog.setStage("startup:checkAndEnableHealthKit:skipped-simulator")
@@ -297,10 +202,6 @@ public final class ServiceContainer: ObservableObject {
             if let store = self?.unifiedStorage as? FileBasedUnifiedStorage {
                 let apply: @MainActor ([ProcessedEvent]) -> Void = { [weak self] in self?.recentProcessedEvents = $0 }
                 Task.detached(priority: .utility) { await apply((try? await store.fetchProcessedEventsAsync(limit: nil)) ?? []) }
-            }
-            if let dm = self?.contextManager as? DefaultContextManager, let client = self?.llmClient {
-                dm.llmClient = client; dm.urlFetcher = self?.urlFetcher
-                dm.dataSources = self?.dataSources; dm.localJSONStorage = self?.localJSONStorage
             }
             Task { @MainActor in
                 self?.mainActorWatchdog.setStage("startup:drainAndReplayCandidates")
@@ -317,9 +218,6 @@ public final class ServiceContainer: ObservableObject {
 
     private func registerNotificationObservers() {
         let center = NotificationCenter.default
-        notificationObserverTokens.append(center.addObserver(forName: .init("com.nola.external.candidates"), object: nil, queue: .main) { [weak self] note in
-            MainActor.assumeIsolated { self?.handleExternalCandidateNotification(note) }
-        })
         notificationObserverTokens.append(center.addObserver(forName: .init("com.nola.notification.response"), object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -352,24 +250,6 @@ public final class ServiceContainer: ObservableObject {
         if marked > 0 { logger.log(.info, "ServiceContainer", "Marked tapped notification as read", metadata: ["count": "\(marked)"]) }
     }
 
-    @MainActor
-    private func handleExternalCandidateNotification(_ note: Notification) {
-        guard let raw = note.userInfo?["candidates"] else { return }
-        do {
-            let items: [SummaryItem]
-            if let data = raw as? Data { items = try AppleJSONCodec.decoder.decode([SummaryItem].self, from: data) }
-            else if let arr = raw as? [[String: Any]] { items = try AppleJSONCodec.decoder.decode([SummaryItem].self, from: JSONSerialization.data(withJSONObject: arr)) }
-            else { return }
-            guard let queue = candidateQueue else { return }
-            let events = dataTransformer?.transform(modelOutput: ModelOutput(items: items, explain: nil), sourceId: "external_integration", sourceType: .manual)
-                ?? items.map { ProcessedEvent(id: UUID().uuidString, source: .reminder, sourceType: .manual, sourceId: "external_integration", title: $0.text, date: nil, start: nil, due: nil, priority: $0.priority, tags: nil, dedupeKey: $0.dedupeKey, provenance: nil, metadata: [:], notes: nil, hash: $0.text.hashValue) }
-            queue.enqueue(events)
-            logger.log(.info, "ServiceContainer", "Enqueued external candidate events for replay", metadata: ["count": "\(events.count)"])
-        } catch {
-            logger.log(.error, "ServiceContainer", "Failed to parse external candidates", metadata: ["error": error.localizedDescription])
-        }
-    }
-
     private func observeHealthDataSourceToggle() {
         $healthDataSourceEnabled.dropFirst().sink { [weak self] enabled in
             guard let self else { return }
@@ -393,82 +273,24 @@ public final class ServiceContainer: ObservableObject {
         }
     }
 
-    private func resetToPlaceholderProvider() {
-        installedProvider = nil
-        if let service = llmClient as? ModelService { service.usePlaceholderProvider() }
-        else { llmClient = ModelService(provider: PlaceholderLocalProvider.shared) }
-    }
-
-    /// Install only a fully resolved provider. In particular, a restored Host
-    /// must never inherit a direct model's endpoint, name or credentials.
+    /// Follows the chosen model. Returns why it cannot answer, so that the chat can say it before anything is sent.
     @discardableResult
     func reconfigureIfPossible(selectedModel: ModelInfo? = nil) -> String? {
-        guard !isReconfiguring else { return nil }
-        isReconfiguring = true
-        defer { isReconfiguring = false }
         if let selectedModel { configurationModel = selectedModel.redactedForPersistence }
-        guard let selected = configurationModel ?? (try? ModelSelectionManager.lastSelectedModel(using: applicationRuntime)) else {
-            resetToPlaceholderProvider()
-            return nil
-        }
-        if useLocalModel != selected.isLocal { useLocalModel = selected.isLocal }
-        if selected.isLocal {
-            guard installedProvider != .local(selected.id) else { return nil }
-            let name = ModelDownloader.ModelType(rawValue: selected.id)?.mlxModelName
-            let desired = name.flatMap { name in MLXService.availableModels.first { $0.name == name } }
-                ?? MLXService.availableModels.first { $0.id == selected.id || $0.name == selected.id }
-            if let service = llmClient as? ModelService { service.useLocalProvider(model: desired) }
-            else { llmClient = ModelService(provider: Self.isSimulator ? PlaceholderLocalProvider.shared : LocalProvider(model: desired)) }
-            installedProvider = .local(selected.id)
-            return nil
-        }
+        let selected = configurationModel ?? (try? ModelSelectionManager.lastSelectedModel(using: applicationRuntime))
+        let next = selected?.pairedHost
+        if next?.config != host?.config { host = next }
+        guard let selected else { return nil }
         if selected.isWebBackend {
-            guard let connection = selected.pairedHostConnection else {
-                resetToPlaceholderProvider()
-                return NSLocalizedString("chat.web_host.missing_config_notice", comment: "Incomplete host configuration notice")
-            }
-            let upstream = (selected.upstreamModelId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let config = WebAgentProvider.Config(
-                baseURL: connection.baseURL, token: connection.token, model: upstream.isEmpty ? "web-host" : upstream,
-                pinnedCertificateSHA256: selected.tlsCertificateSHA256, expectedHostId: connection.hostID
-            )
-            guard installedProvider != .host(config) else { return nil }
-            if let service = llmClient as? ModelService { service.useWebAgentProvider(config: config) }
-            else { llmClient = ModelService(provider: WebAgentProvider(config: config)) }
-            installedProvider = .host(config)
-            logger.log(.info, "config", "Configured WebAgentProvider", metadata: ["model": config.model])
-            return nil
+            return next == nil ? NSLocalizedString("chat.web_host.missing_config_notice", comment: "Incomplete host configuration notice") : nil
         }
         do {
-            let config = try IOSContainerCloudConfiguration.prepare(selected: selected) {
-                try ModelSelectionManager.resolvedCloudProfileForRun($0, using: self.applicationRuntime)
-            }
-            guard installedProvider != .cloud(config) else { return nil }
-            if let service = llmClient as? ModelService {
-                try service.useOpenAIProvider(config: config, application: applicationRuntime)
-            } else {
-                llmClient = ModelService(provider: OpenAIProvider(config: config, application: applicationRuntime))
-            }
-            installedProvider = .cloud(config)
+            if selected.isLocal { _ = try IOSPreparedRunModel.localModel(named: selected.id) }
+            else { _ = try ModelSelectionManager.cloudRoute(for: selected, using: applicationRuntime) }
             return nil
         } catch {
-            resetToPlaceholderProvider()
-            let stage = (error as? IOSContainerCloudConfigurationFailure)?.rawValue ?? "account"
-            logger.log(.warn, "config", "Cloud configuration rejected at \(stage)", metadata: ["modelId": selected.id])
-            if let accountError = error as? IOSChatGPTPlanError { return accountError.localizedDescription }
-            if selected.isChatGPTPlan { return IOSChatGPTPlanError.failed.localizedDescription }
-            if error as? IOSContainerCloudConfigurationFailure == .credential {
-                return IOSCloudCredentialError.unavailable.localizedDescription
-            }
-            return NSLocalizedString("chat.model.missing_config_notice", comment: "Incomplete selected model configuration")
+            logger.log(.warn, "config", "The chosen model cannot answer", metadata: ["modelId": selected.id])
+            return error.localizedDescription
         }
-    }
-
-    @MainActor
-    func checkLocalModelAvailability() async {
-        localModelStatus = .checking
-        let downloaded = modelDownloader.computeDownloadedModels()
-        modelDownloader.applyDownloadedModels(downloaded)
-        localModelStatus = downloaded.isEmpty ? .downloadRequired : .available
     }
 }

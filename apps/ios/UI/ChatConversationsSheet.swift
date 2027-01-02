@@ -91,14 +91,6 @@ nonisolated struct IOSConversationListPreview: Sendable {
         }
         return result
     }
-
-    static func flattenMarkdownPreview(_ text: String) -> String {
-        String(text.prefix(320))
-            .replacingOccurrences(of: #"(?m)^[ \t]*(?:#{1,6}|>|[-+*]|\d+[.)])[ \t]+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: CorePresentationPolicy.excerptLinkPattern, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: #"(\*\*|`+|~~)(.+?)\1"#, with: "$2", options: .regularExpression)
-            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-    }
 }
 
 nonisolated enum IOSConversationOrganizationStore {
@@ -806,10 +798,11 @@ struct ChatConversationsList: View {
                     } else if let error = preview?.error {
                         Text(verbatim: error).font(.caption).lineLimit(3)
                             .accessibilityIdentifier("chat.conversation.previewError.\(conversation.id.uuidString.lowercased())")
-                    } else if let execution = container.chatManager.conversationExecutions[conversation.id] {
-                        ChatConversationLivePreview(execution: execution, fallback: preview?.message ?? "")
                     } else if let live = AppleLiveChats.shared[conversation.canonicalID] {
                         AppleLiveLine(chat: live)
+                    } else if let execution = container.chatManager.conversationExecutions[conversation.id] {
+                        // A chat on another computer, which the Core of this iPhone does not run.
+                        ChatConversationLivePreview(execution: execution, preview: preview?.message ?? "")
                     } else if let preview {
                         Text(verbatim: preview.message.isEmpty ? String(localized: "chat.history.no_messages") : preview.message).lineLimit(1)
                     } else {
@@ -1137,7 +1130,7 @@ struct ChatConversationsList: View {
 
 private struct ChatConversationLivePreview: View {
     @ObservedObject var execution: ChatManager
-    let fallback: String
+    let preview: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -1146,7 +1139,6 @@ private struct ChatConversationLivePreview: View {
             } else if execution.pendingV2UserQuestion == nil, execution.processingState.blocksInput {
                 Label(String(localized: "chat.history.running"), systemImage: "ellipsis.circle").foregroundStyle(DesignTokens.primaryColor)
             }
-            let preview = execution.currentResponse.isEmpty ? fallback : IOSConversationListPreview.flattenMarkdownPreview(execution.currentResponse)
             if !preview.isEmpty {
                 Text(verbatim: preview).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(1)
             } else if !execution.processingState.blocksInput {

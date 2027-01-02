@@ -2,6 +2,7 @@
 //! Product settings and their existing execution/Host projections. All writers
 //! update the same revision and projections in one SQLite transaction.
 
+use crate::answering::{self, INSTRUCTIONS, STYLE};
 use crate::config::{self, PRODUCT_SETTING_IMAGE_MODEL, PRODUCT_SETTING_SUBAGENT_ROUTING, PRODUCT_SETTING_VIDEO_MODEL};
 use crate::execution_backends::PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE;
 use crate::json_args::JsonValueExt;
@@ -19,6 +20,7 @@ const PREFERENCES: &[(&str, &str)] = &[
     ("assistant.hooks.enabled", "hooks_enabled"),
     ("assistant.hooks.plugin_enabled", "plugin_hooks_enabled"),
     (PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE, "external_agent_mcp_bridge_enabled"),
+    (INSTRUCTIONS, "custom_system_prompt"),
 ];
 
 fn scalar(value: &Value) -> &Value {
@@ -34,6 +36,10 @@ pub(crate) fn validate(key: &str, value: &Value) -> Result<(), String> {
         backend_id(scalar).ok_or("unknown execution backend")?;
     } else if key == DEFAULT_EFFORT {
         effort_level(scalar).ok_or("unknown reasoning effort")?;
+    } else if key == STYLE {
+        answering::style_id(scalar).ok_or("unknown response style")?;
+    } else if key == INSTRUCTIONS {
+        scalar.as_str().ok_or("custom instructions must be a text")?;
     } else if key == WORKSPACE_ORDER && organization::workspace_order(scalar).is_none() {
         return Err("workspace order must contain only workspace keys".into());
     } else if key == ARCHIVE_DAYS && organization::archive_days(scalar).is_none() {
@@ -56,25 +62,35 @@ fn effort_level(value: &Value) -> Option<String> {
     crate::runtime_state::normalize_reasoning_effort(Some(&level))
 }
 
-/// What a new chat starts with. Every client of this Core reads and writes
-/// the same choices. A null one has never been made.
-pub(crate) fn assistant_defaults(store: &Store) -> Value {
+/// What a new chat starts with and how Nola answers in all of them. Every client of this Core
+/// reads and writes the same choices. A null one has never been made.
+pub(crate) fn assistant_defaults(store: &Store, locale: crate::tui::i18n::TuiLocale) -> Value {
     let saved = |key| store.get_product_setting(key);
     json!({
         "default_execution_backend": saved(DEFAULT_BACKEND).as_ref().map(scalar).and_then(backend_id),
         "default_reasoning_effort": saved(DEFAULT_EFFORT).as_ref().map(scalar).and_then(effort_level),
         "external_agents": crate::execution_backends::external_agent_defaults(store),
+        "response_style": answering::saved_style(store).unwrap_or(answering::DEFAULT_STYLE),
+        "response_styles": answering::catalog(locale),
+        "custom_instructions": answering::instructions(store),
     })
 }
 
 /// Changes only the submitted choices, after checking all of them.
-pub(crate) fn patch_assistant_defaults(store: &Store, patch: &Value, ts: i64) -> Result<Value, (&'static str, String)> {
+pub(crate) fn patch_assistant_defaults(store: &Store, patch: &Value, locale: crate::tui::i18n::TuiLocale, ts: i64) -> Result<Value, (&'static str, String)> {
     let invalid = |message: String| ("invalid_argument", message);
     let mut settings = Vec::new();
-    for (key, field) in [(DEFAULT_BACKEND, "default_execution_backend"), (DEFAULT_EFFORT, "default_reasoning_effort")] {
+    for (key, field) in [
+        (DEFAULT_BACKEND, "default_execution_backend"), (DEFAULT_EFFORT, "default_reasoning_effort"),
+        (STYLE, "response_style"), (INSTRUCTIONS, "custom_instructions"),
+    ] {
         let Some(value) = patch.get(field) else { continue };
-        let value = if key == DEFAULT_BACKEND { backend_id(value).map(ToString::to_string) } else { effort_level(value) }
-            .ok_or_else(|| invalid(format!("invalid {field}")))?;
+        let value = match key {
+            DEFAULT_BACKEND => backend_id(value).map(ToString::to_string),
+            DEFAULT_EFFORT => effort_level(value),
+            STYLE => answering::style_id(value).map(ToString::to_string),
+            _ => value.as_str().map(|text| text.trim().to_owned()),
+        }.ok_or_else(|| invalid(format!("invalid {field}")))?;
         settings.push((key, json!({"schemaVersion":1, "value":value})));
     }
     let agents = match patch.get("external_agents") {
@@ -96,7 +112,7 @@ pub(crate) fn patch_assistant_defaults(store: &Store, patch: &Value, ts: i64) ->
         crate::execution_backends::set_external_agent_profile(store, id, &Value::Object(models))
             .map_err(|message| ("storage_error", message))?;
     }
-    Ok(assistant_defaults(store))
+    Ok(assistant_defaults(store, locale))
 }
 
 fn project_agent_value(
@@ -113,7 +129,7 @@ fn project_agent_value(
     } else {
         fields.remove(field);
     }
-    if key != PERMISSION {
+    if key != PERMISSION && key != INSTRUCTIONS {
         let projection = if key == MEMORY { "assistant_memory_default" } else { key };
         if let Some(value) = value {
             let raw = if key == MEMORY { json!({"enabled":value}) } else { value.clone() };

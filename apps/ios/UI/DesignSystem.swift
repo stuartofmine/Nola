@@ -50,13 +50,6 @@ struct DesignTokens {
 
     static func hairlineBorderColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color(red: 148/255, green: 179/255, blue: 255/255).opacity(0.14) : Color.black.opacity(0.075) }
     static func glassRimColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color(red: 148/255, green: 179/255, blue: 255/255).opacity(0.24) : Color.black.opacity(0.09) }
-    static func glassTintColor(for colorScheme: ColorScheme, strong: Bool = false) -> Color {
-        colorScheme == .dark
-            ? Color(red: 16 / 255, green: 22 / 255, blue: 36 / 255).opacity(strong ? 0.80 : 0.64)
-            : Color.white.opacity(strong ? 0.78 : 0.64)
-    }
-    static func dashedBorderColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color.white.opacity(0.17) : Color.black.opacity(0.16) }
-    static func floatingShadowColor(for colorScheme: ColorScheme) -> Color { Color.black.opacity(colorScheme == .dark ? 0.52 : 0.08) }
     static func focusBorderColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.22) }
     static func choiceSelectedBorderColor(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.24) : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255)
@@ -454,28 +447,6 @@ struct NolaDivider: View {
             .frame(height: 1)
             .padding(.leading, leading)
             .padding(.trailing, trailing)
-    }
-}
-
-struct NolaBadge: View {
-    let text: String
-    let icon: String?
-    let tint: Color
-
-    init(_ text: String, icon: String? = nil, tint: Color = DesignTokens.primaryColor) {
-        self.text = text; self.icon = icon; self.tint = tint
-    }
-
-    var body: some View {
-        HStack(spacing: 5) {
-            if let icon { Image(systemName: icon).font(.caption2.weight(.bold)) }
-            Text(text).font(.caption.weight(.semibold)).lineLimit(1)
-        }
-        .foregroundColor(tint)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(tint.opacity(DesignTokens.overlayMediumOpacity))
-        .clipShape(Capsule())
     }
 }
 

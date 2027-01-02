@@ -676,7 +676,7 @@
                                 <span class="node-copy">
                                     <strong>{osDisplay(group.os)} · {capabilityName(group.cap)}</strong>
                                     {#each group.members as member (member.node_id)}
-                                        <span>{member.node_id} · {t($locale, 'verifyRuntime.slots', {busy: member.busy_slots, max: member.max_slots})}{#if modelTask && member.model_source} · {t($locale, 'verifyRuntime.' + member.model_source + 'Model')}{/if}</span>
+                                        <span>{member.node_id} · {t($locale, 'verifyRuntime.slots', {busy: member.busy_slots, max: member.max_slots})}{#if modelTask && member.model_source}{' · '}{t($locale, 'verifyRuntime.' + member.model_source + 'Model')}{/if}</span>
                                     {/each}
                                 </span>
                             </button>
@@ -706,7 +706,7 @@
             <div class="launch-row">
                 <p class="hint launch-note" class:invalid={modelTask && (paths.length > 16 || invalidPaths)} role="status">{t($locale, missingInput || (modelTask ? 'verifyRuntime.modelNotice' : 'verifyRuntime.commandNotice'))}</p>
                 <button type="button" class="primary" disabled={!ready} onclick={() => void startVerifyRun()}>
-                    {t($locale, sendingRun ? 'verifyRuntime.startingRun' : 'verifyRuntime.reviewProject')}{#if chosenTargets.length > 1} · {chosenTargets.length}{/if}
+                    {t($locale, sendingRun ? 'verifyRuntime.startingRun' : 'verifyRuntime.reviewProject')}{#if chosenTargets.length > 1}{' · '}{chosenTargets.length}{/if}
                 </button>
             </div>
         </div>

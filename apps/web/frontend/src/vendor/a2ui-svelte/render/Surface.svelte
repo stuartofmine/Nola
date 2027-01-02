@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { untrack } from 'svelte';
+    import { onDestroy, onMount, tick, untrack } from 'svelte';
     import { locale, t } from '../../../lib/i18n';
     import type { UiSnapshot, UiInteraction, UiActionRef, UiEdit, UiSubmissionOutcome } from '../../../lib/generativeUi';
     import { readUiDraftState, saveUiDraftState, restoreUiAttempt, persistUiAttempt, retireUiAttempt, draftStateFromAttempt } from '../../../lib/uiDraftSession';
@@ -33,6 +33,8 @@
     let validatedGeneration = $state(0);
     let previewSnapshot = $state<UiSnapshot | null>(null);
     let previewFailure = $state('');
+    /** A click that waits for Core to answer what the last edit means. */
+    let waiting = $state<UiActionRef | null>(null);
     const draftBaseValues = new Map<string, unknown>();
     function valuesEqual(a: unknown, b: unknown): boolean {
         if (Object.is(a, b)) return true;
@@ -47,47 +49,59 @@
             (validatedGeneration === draftGeneration && previewSnapshot?.revision === snapshot.revision)
         )
     ));
-    const renderedSnapshot = () => hasDrafts && !previewFailure && validatedGeneration === draftGeneration && previewSnapshot?.revision === snapshot.revision && draftRevision === snapshot.revision && previewSnapshot ? previewSnapshot : snapshot;
+    // The last answer stays until the next one arrives. Going back to the saved state on every key
+    // would hide fields that exist only because of an edit, and the cursor in them.
+    const renderedSnapshot = () => hasDrafts && !previewFailure && snapshot.phase === 'ready' && previewSnapshot ? previewSnapshot : snapshot;
     const renderedRootId = $derived(renderedSnapshot().root_instance_id);
-    // Drafts remain local. Only Core evaluates checks; no action or edit is
-    // committed by this cancellable projection request.
-    $effect(() => {
-        const generation = draftGeneration;
-        const revision = snapshot.revision;
-        const identity = snapshot.identity;
+    // Drafts remain local. Only Core evaluates checks; no action or edit is committed by this projection.
+    const previewInput = $derived.by((): UiDraftPreviewInput | null => {
         const edits = Object.values(drafts);
         if (!edits.length || composing || restoring || pending || unresolved || snapshot.phase !== 'ready'
-            || draftRevision !== revision || uiIdentityKey(identity) !== mountedIdentity) return;
-        const controller = new AbortController();
-        let deadline: ReturnType<typeof setTimeout> | undefined;
-        const timer = setTimeout(() => {
-            previewFailure = '';
-            deadline = setTimeout(() => {
-                controller.abort();
-                if (draftGeneration === generation && active()) {
-                    validatedGeneration = 0;
-                    previewFailure = t($locale, 'a2ui.previewTimeout');
-                }
-            }, 15000);
-            const input = {identity, expected_surface_revision: revision, edits, draft_generation: generation};
-            void onpreview(input, controller.signal).then(result => {
-                const projected = validateUiDraftPreview(input, result);
-                if (projected.catalog_digest !== snapshot.catalog_digest || projected.catalog_id !== snapshot.catalog_id) {
-                    throw new Error('UI draft preview catalog mismatch');
-                }
-                if (!controller.signal.aborted && draftGeneration === generation && snapshot.revision === revision
-                    && active() && !composing) {
+            || draftRevision !== snapshot.revision || !active()) return null;
+        return { identity: snapshot.identity, expected_surface_revision: snapshot.revision, edits, draft_generation: draftGeneration };
+    });
+    const isCurrent = (input: UiDraftPreviewInput) =>
+        input.draft_generation === draftGeneration && input.expected_surface_revision === snapshot.revision;
+    let previewing = false, mounted = true;
+    const previews = new AbortController();
+    onDestroy(() => { mounted = false; previews.abort(); });
+    /** Drawn in full once, so a chat that opens at its end knows where the end is. */
+    let measured = $state(false);
+    onMount(() => { requestAnimationFrame(() => requestAnimationFrame(() => { if (mounted) measured = true; })); });
+    $effect(() => {
+        // While a reply arrives, a surface that moved on is simply asked again with its next version.
+        if (previewInput) { streaming; void preview(); }
+    });
+    /** One question at a time, then the newest. Typing fast neither floods Core nor leaves the view behind. */
+    async function preview() {
+        if (previewing) return;
+        previewing = true;
+        try {
+            for (let asked: UiDraftPreviewInput | null = null, input; mounted && (input = previewInput) && input !== asked; asked = input) {
+                const question = input;
+                try {
+                    const projected = validateUiDraftPreview(question,
+                        await onpreview(question, AbortSignal.any([previews.signal, AbortSignal.timeout(15000)])));
+                    if (projected.catalog_digest !== snapshot.catalog_digest || projected.catalog_id !== snapshot.catalog_id) {
+                        throw new Error('UI draft preview catalog mismatch');
+                    }
+                    if (!mounted || !hasDrafts || pending) continue;
                     previewSnapshot = projected;
-                    validatedGeneration = generation;
-                }
-            }).catch(error => {
-                if (!controller.signal.aborted && draftGeneration === generation) {
-                    previewFailure = error instanceof Error ? error.message : String(error);
+                    if (isCurrent(question)) { validatedGeneration = question.draft_generation; previewFailure = ''; }
+                } catch (error) {
+                    if (!mounted || !isCurrent(question) || streaming) continue;
+                    previewFailure = error instanceof DOMException && error.name === 'TimeoutError' ? t($locale, 'a2ui.previewTimeout')
+                        : error instanceof Error ? error.message : String(error);
                     validatedGeneration = 0;
+                    waiting = null;
                 }
-            }).finally(() => clearTimeout(deadline));
-        }, 60);
-        return () => { clearTimeout(timer); clearTimeout(deadline); controller.abort(); };
+            }
+        } finally { previewing = false; }
+    }
+    $effect(() => {
+        const action = waiting;
+        if (!action || restoring || !previewReady()) return;
+        untrack(() => { waiting = null; if (stillThere(action)) void submit(action); });
     });
     let unresolved = $state<{ input: UiInteraction; requestId: string; submittedAtMs: number } | null>(restored?.unresolved ?? null);
     // Surface is keyed by the full authority identity at its mounting boundary.
@@ -104,7 +118,7 @@
             if (!mounted) return;
             if (value) {
                 const recovered = draftStateFromAttempt(value);
-                drafts = recovered.drafts;
+                drafts = {...recovered.drafts, ...drafts};
                 draftRevision = recovered.revision;
                 unresolved = recovered.unresolved;
             }
@@ -120,6 +134,10 @@
         return () => { mounted = false; };
     });
     const active = () => uiIdentityKey(snapshot.identity) === mountedIdentity;
+    /** A field that only an edit made visible is not in the saved state. That is no reason to drop its text. */
+    const fieldsPresent = () => Object.entries(drafts).every(([key, edit]) =>
+        Object.hasOwn(snapshot.nodes[edit.instance_id]?.bindings ?? {}, edit.binding)
+            || draftBaseValues.has(key) && draftBaseValues.get(key) === undefined);
     // Anti Snap-back: when streaming snapshots advance revision for the same
     // mountedIdentity while the user is actively interacting (or while drafted
     // bindings were not overwritten by the incoming snapshot), rebase
@@ -144,11 +162,7 @@
             return;
         }
         const entries = Object.entries(currentDrafts);
-        if (entries.length === 0) return;
-        const allBindingsPresent = entries.every(([, edit]) =>
-            Object.hasOwn(snapshot.nodes[edit.instance_id]?.bindings ?? {}, edit.binding)
-        );
-        if (!allBindingsPresent) return;
+        if (entries.length === 0 || !untrack(fieldsPresent)) return;
         const draftedFieldsUnchanged = entries.every(([key, edit]) =>
             draftBaseValues.has(key) &&
             valuesEqual(snapshot.nodes[edit.instance_id]?.props[edit.binding], draftBaseValues.get(key))
@@ -163,11 +177,10 @@
             draftGeneration++;
         }
     });
-    const disabled = () => readOnly || restoring || pending || unresolved !== null || !active() || snapshot.phase !== 'ready';
+    const disabled = () => readOnly || pending || unresolved !== null || !active() || snapshot.phase !== 'ready';
     const editKey = (id: string, binding: string) => JSON.stringify([id, binding]);
     provideProjection({
         snapshot: renderedSnapshot,
-        actionsDisabled: () => composing || !previewReady(),
         disabled,
         value: (id, binding, committed) => {
             if (readOnly || snapshot.phase !== 'ready') return committed;
@@ -182,16 +195,15 @@
             }
             draftGeneration++;
             validatedGeneration = 0;
+            previewFailure = '';
             draftRevision ??= snapshot.revision;
             drafts = { ...drafts, [key]: { type: 'set', instance_id: id, binding, value } };
         },
-        dispatch: action => { void submit(action); }
+        dispatch: action => { if (action.local) clickLocal(action); else void submit(action); }
     });
     function revalidateDrafts() {
         if (disabled() || composing) return;
-        const valid = Object.values(drafts).every(edit =>
-            Object.hasOwn(snapshot.nodes[edit.instance_id]?.bindings ?? {}, edit.binding));
-        if (!valid) {
+        if (!fieldsPresent()) {
             previewFailure = t($locale, 'a2ui.fieldsRemoved');
             return;
         }
@@ -224,13 +236,42 @@
         catch (error) { failure = error instanceof Error ? error.message : String(error); }
         finally { pending = false; }
     }
+    /** The click before this one, or the last edit, may have taken the button away. */
+    const stillThere = (action: UiActionRef) => {
+        const node = renderedSnapshot().nodes[action.instance_id];
+        return !!node && node.props.disabled !== true && !node.validation_errors.length;
+    };
+    /** Nothing leaves the chat, so nothing has to be locked or kept for later. Clicks go one after another, and each one counts. */
+    let clicks: Promise<void> = Promise.resolve();
+    function clickLocal(action: UiActionRef) {
+        if (disabled()) return;
+        clicks = clicks.then(async () => {
+            if (!mounted || !active() || snapshot.phase !== 'ready' || !stillThere(action)) return;
+            const sent = drafts;
+            const outcome = await oninteraction({ identity: snapshot.identity, expected_surface_revision: snapshot.revision,
+                edits: Object.values(sent), action }, randomId(), Date.now());
+            if (!mounted || !active()) return;
+            if (outcome.status !== 'committed') { failure = outcome.message; return; }
+            failure = '';
+            await tick(); // The new state has reached this view.
+            // What was typed during the click stays.
+            const left = Object.entries(drafts).filter(([key, edit]) => sent[key] !== edit);
+            for (const key of Object.keys(sent)) draftBaseValues.delete(key);
+            drafts = Object.fromEntries(left);
+            draftRevision = left.length ? snapshot.revision : null;
+            draftGeneration++;
+            validatedGeneration = 0;
+            if (!left.length) { previewSnapshot = null; previewFailure = ''; }
+        }).catch(error => { failure = error instanceof Error ? error.message : String(error); });
+    }
     async function submit(action: UiActionRef) {
-        if (disabled() || !previewReady()) return;
+        if (disabled()) return;
         if (composing) { failure = t($locale, 'a2ui.finishComposition'); return; }
         if (draftRevision !== null && draftRevision !== snapshot.revision) {
             failure = t($locale, 'a2ui.staleDraft');
             return;
         }
+        if (restoring || !previewReady()) { waiting = action; return; }
         const edits = Object.values(drafts);
         const input: UiInteraction = { identity: snapshot.identity,
             expected_surface_revision: draftRevision ?? snapshot.revision, edits, action };
@@ -251,6 +292,7 @@
                 drafts = {};
                 draftBaseValues.clear();
                 draftRevision = null;
+                previewSnapshot = null;
                 unresolved = null;
             } else {
                 failure = outcome.message;
@@ -310,7 +352,7 @@
     }}
     class="nola-generative-surface a2ui-surface"
     class:a2ui-streaming={streaming || snapshot.phase === 'pending'}
-    class:a2ui-settled={!streaming && !interacting && !composing && !pending && !hasDrafts && snapshot.phase !== 'pending'}
+    class:a2ui-settled={measured && !streaming && !interacting && !composing && !pending && !hasDrafts && snapshot.phase !== 'pending'}
     aria-busy={pending || snapshot.phase === 'pending'}
     data-ui-surface={snapshot.identity.surface_id}
 >
@@ -341,6 +383,9 @@
 <style>
     .nola-generative-surface {
         contain: layout style paint;
+        /* Always set, so the browser knows the real height when the surface settles. Otherwise
+           the chat gets shorter for a moment and jumps to its top under the finger. */
+        contain-intrinsic-block-size: auto 240px;
         min-width: 0;
         max-width: 100%;
         --a2ui-control-height: 44px;
@@ -356,7 +401,6 @@
     }
     .nola-generative-surface.a2ui-settled {
         content-visibility: auto;
-        contain-intrinsic-block-size: auto 240px;
     }
     .nola-generative-surface [role="alert"] {
         margin: 8px 0 0;

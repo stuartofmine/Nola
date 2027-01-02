@@ -37,7 +37,7 @@ fn main() -> ExitCode {
             if debug {
                 eprintln!("nola error [debug]: {err}");
             } else {
-                eprintln!("nola error: {err}");
+                eprintln!("nola error: {}", nola_app::cli::error_for_reader(&err));
             }
             ExitCode::from(1)
         }

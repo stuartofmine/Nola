@@ -78,6 +78,8 @@ sealed interface CoreAgentTurnEvent {
         val toolName: String,
         val arguments: JsonObject,
         val readOnly: Boolean,
+        /** What of this phone the tool needs. */
+        val capability: String,
         val conversationId: String?,
         val runId: String?,
         val expiresAtMs: Long?,
@@ -92,6 +94,8 @@ sealed interface CoreAgentTurnEvent {
         val expiresAtMs: Long,
         val requestId: String,
         val tool: String,
+        /** What this phone is asked to do, or null for a tool of Core. */
+        val capability: String?,
         val arguments: JsonElement?,
         val reason: String,
     ) : CoreAgentTurnEvent
@@ -302,6 +306,7 @@ class CoreAgentTurnSession internal constructor(
                             toolName = obj["tool_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             arguments = (obj["arguments"] as? JsonObject) ?: JsonObject(emptyMap()),
                             readOnly = obj["read_only"]?.jsonPrimitive?.booleanOrNull == true,
+                            capability = obj["capability"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             conversationId = obj["conversation_id"]?.jsonPrimitive?.contentOrNull,
                             runId = obj["run_id"]?.jsonPrimitive?.contentOrNull,
                             expiresAtMs = obj["expires_at_ms"]?.jsonPrimitive?.longOrNull,
@@ -316,6 +321,7 @@ class CoreAgentTurnSession internal constructor(
                             expiresAtMs = obj["expires_at_ms"]?.jsonPrimitive?.longOrNull ?: (System.currentTimeMillis() + 300_000L),
                             requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             tool = obj["tool"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            capability = obj["capability"]?.jsonPrimitive?.contentOrNull,
                             arguments = obj["arguments"],
                             reason = obj["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                         ),

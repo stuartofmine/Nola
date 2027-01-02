@@ -19,11 +19,10 @@
 <style>
     .page-action {
         display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none; max-width: 100%;
-        min-height: 32px; padding: 4px 12px; border-radius: var(--button-radius); font-size: var(--text-button); line-height: 1.4;
+        min-height: max(32px, var(--control-hit-size)); padding: 4px 12px; border-radius: var(--button-radius); font-size: var(--text-button); line-height: 1.4;
     }
     /* On a phone the actions stand beside the title, as in the native apps. */
     @media (max-width: 760px) {
-        .labelled { min-height: 44px; }
         .page-action:not(.labelled), .page-action.primary:not(.labelled) {
             width: 44px; min-height: 44px; padding: 0; border-radius: 50%;
             color: var(--content); background: var(--control-bg); border-color: var(--control-border); box-shadow: var(--control-shadow);

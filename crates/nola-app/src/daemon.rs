@@ -16,21 +16,18 @@ use crate::json_args::{
     StorageErrExt,
 };
 use chrono::Utc;
-use nola_engine::{compact_session_now, load_session_plan, load_session_todos};
-use nola_llm::LlmClient;
+use nola_engine::{load_session_plan, load_session_todos};
 use nola_modules::a2ui::{
-    catalog_digest, commit_ui_submission, list_conversation_surfaces, preview_ui_surface,
+    commit_ui_submission, list_conversation_surfaces, preview_ui_surface,
     read_ui_surface_changes, read_ui_surface_revision, UiDraftPreviewInput, UiInteraction,
-    UiSurfaceIdentity, UiSurfaceRevisionRef, DEFAULT_CATALOG_ID,
-    MAX_ACTIVE_SURFACES_PER_CONVERSATION,
+    UiSurfaceIdentity, UiSurfaceRevisionRef,
 };
-use nola_modules::scheduler::{spawn_host_scheduler, SchedulerRouteResolver};
 use nola_modules::{effective_mcp_servers, ModulesSuite};
 #[cfg(unix)]
 use nola_store::{default_socket_path, ServiceLock};
-use nola_store::{HistoryBoundary, Store, SyncChangeRecord, PROTOCOL_VERSION};
+use nola_store::{HistoryBoundary, Store, PROTOCOL_VERSION};
 use nola_types::{
-    new_id, now_ms, presentation::ConversationShelf, sha256_hex, GoalRecord, GoalStatus, MemoryItem,
+    new_id, now_ms, presentation::ConversationShelf, sha256_hex, GoalRecord, GoalStatus,
     PermissionProfile, Session,
 };
 use serde_json::{json, Value};
@@ -48,7 +45,6 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 
-mod compaction_aux;
 mod command_contract;
 pub(crate) use command_contract::is_mutating_command;
 mod activity;
@@ -77,14 +73,9 @@ pub(crate) use run_journal::{
     build_and_store_terminal_seal, journal_identity_value, local_context_usage_record, publish_journal_part, remote_context_usage,
 };
 
-use compaction_aux::{
-    dispatch_auxiliary_invocation, dispatch_evaluate_compaction_maintenance,
-    dispatch_list_conversation_auxiliary_sources, dispatch_load_auxiliary_source_slot,
-    dispatch_step_compaction_summary,
-};
 use context::{
     build_context_usage_json, build_conversation_projection_response, dispatch_context_command,
-    load_conversation_settings_str, read_permission_state, resolve_remote_model_profile,
+    load_conversation_settings_str, read_permission_state,
 };
 use domain::dispatch_domain_command;
 use remote_terminal::{
@@ -94,7 +85,7 @@ use remote_terminal::{
 use projection::{
     append_projection_event, dispatch_claim_next_agent_command, dispatch_peek_agent_command,
     dispatch_projection_cursor_wait, dispatch_projection_snapshot,
-    dispatch_read_admitted_remote_run_identity, dispatch_read_conversation_part_derivation,
+    dispatch_read_conversation_part_derivation,
     dispatch_read_conversation_tool_source_range,
     dispatch_release_agent_command_lease, latest_projection_sequence,
 };
@@ -157,19 +148,15 @@ static WRITE_MUTEX: Mutex<()> = Mutex::new(());
 
 /// A Mac-managed host shares its database with the application scheduler.
 /// Independent CLI, daemon and Web hosts retain their own scheduler.
-pub(crate) fn start_host_scheduler(suite: &Arc<ModulesSuite>, store: &Store, timeout_seconds: u64) -> Option<Arc<AtomicBool>> {
+pub(crate) fn start_host_scheduler(suite: &Arc<ModulesSuite>, store: &Store) -> Option<Arc<AtomicBool>> {
     crate::orchestrator::recover_interrupted_runs(store);
     if cfg!(target_os = "macos") && std::env::var("NOLA_MAC_SCHEDULER_OWNER").as_deref() == Ok("application")
     { return None; }
-    Some(spawn_host_scheduler(Arc::clone(suite), LlmClient::new(timeout_seconds).ok().map(Arc::new), scheduler_route_resolver(store.clone())))
+    Some(nola_modules::scheduler::spawn_host_scheduler(Arc::clone(suite)))
 }
 
 /// Route resolver for the background scheduler: reloads the active config and resolves the
 /// model route on every job run so model/config changes apply without restarting the daemon.
-pub(crate) fn scheduler_route_resolver(store: Store) -> SchedulerRouteResolver {
-    Arc::new(move || { let cfg = crate::config::load_active_config(&store); crate::config::resolve_model_route(&cfg).ok() })
-}
-
 /// Clear the durable active run marker.
 pub fn clear_active_run(store: &Store, conv_id: &str) {
     if conv_id.trim().is_empty() { return; }
@@ -470,7 +457,7 @@ pub fn run_daemon(store: Store, suite: Arc<ModulesSuite>, db_path: &Path, args: 
         let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&shutdown));
         let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&shutdown));
 
-        let scheduler_stop = start_host_scheduler(&suite, &store, 120);
+        let scheduler_stop = start_host_scheduler(&suite, &store);
 
         let parent_watcher = parent_pid.map(|ppid| {
             let sock_cleanup = socket_path.clone();
@@ -741,7 +728,8 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
             | "model_connection_probe"
             | "local_model_download_start"
             | "plugin_test"
-    ) || (cmd_type == "data_source" && extract_sub_command(&cmd_args).0 == "probe");
+    ) || (cmd_type == "data_source" && extract_sub_command(&cmd_args).0 == "probe")
+        || (cmd_type == "slash_command_execute" && crate::slash_commands::is_compaction(&cmd_args));
     let is_mutation = !ephemeral && is_mutating_command(cmd_type, &cmd_args);
     let _write_guard = if is_mutation && !skips_global_write_mutex {
         Some(WRITE_MUTEX.lock().unwrap_or_else(|e| e.into_inner()))
@@ -898,10 +886,6 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
                 if let Some(receipt) = wrapped["receipt"].as_object_mut() {
                     receipt.remove("result");
                 }
-            }
-            // Replaying a command receipt must never re-authorize the physical call.
-            if cmd_type == "auxiliary_invocation" && resp["result"]["dispatch_permitted"] == true {
-                wrapped["receipt"]["result"]["dispatch_permitted"] = json!(false);
             }
             let _ = store.set_kv(&format!("cmd_receipt:{request_id}"), &wrapped);
         }
@@ -1209,7 +1193,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "bots_list" => {
             let mobile_only = args.bool_any(&["mobile_only", "mobileOnly", "mobile_client", "mobileClient"]).unwrap_or(false);
             let tag = args.str_non_empty(&["tag"]);
-            let bots = nola_modules::bots::try_list_bots_filtered(store, mobile_only, tag).storage_err()?;
+            let mut bots = nola_modules::bots::try_list_bots_filtered(store, mobile_only, tag).storage_err()?;
+            if args["in_composer"] == true { bots.retain(|bot| bot.in_composer()); }
             let bots = crate::model_control::routing::bot_views(store, &bots, args["web_client"] == true);
             Ok(json!({ "bots": bots }))
         },
@@ -1312,6 +1297,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let mobile_accessible = args
                 .bool_any(&["mobile_accessible", "mobileAccessible"])
                 .unwrap_or_else(|| existing.as_ref().map(|b| b.mobile_accessible).unwrap_or(false));
+            let show_in_composer = args.bool_any(&["show_in_composer", "showInComposer"])
+                .unwrap_or_else(|| existing.as_ref().is_none_or(|b| b.show_in_composer));
             let tags = if let Some(arr) = args.get("tags").and_then(|v| v.as_array()) {
                 arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
             } else {
@@ -1347,6 +1334,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 permission_profile,
                 enabled,
                 mobile_accessible,
+                show_in_composer,
                 tags,
                 created_at_ms: existing.as_ref().map(|b| b.created_at_ms).unwrap_or(0),
                 updated_at_ms: 0,
@@ -1412,93 +1400,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "workspace_path": bot.workspace_path,
             }))
         },
-        "bot_conversation_create" => {
-            let bot_id = args.req_str(&["bot_id", "botId", "id"], "invalid_argument", "missing bot_id")?;
-            let mobile_client = args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false);
-            let (mut bot, bots_root) = requested_bot(store, suite, bot_id, mobile_client)?;
-            if !bot.enabled {
-                return Err(("forbidden", "bot_paused".into()));
-            }
-            nola_modules::bots::ensure_writable_bot_workspace(store, &bots_root, &mut bot)
-                .map_err(|e| ("io_error", e))?;
-            let conv_id = args
-                .str_non_empty(&["conversation_id", "conversationId"])
-                .map(str::to_string)
-                .unwrap_or_else(nola_types::new_id);
-            let now = nola_types::now_ms();
-            let title = args
-                .str_non_empty(&["title"])
-                .map(str::to_string)
-                .unwrap_or_else(|| bot.name.clone());
-            let session = nola_types::Session {
-                id: conv_id.clone(),
-                title: title.clone(),
-                workspace_root: bot.workspace_path.clone(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: now,
-                updated_at_ms: now,
-            };
-            let meta = json!({
-                "title": title,
-                "titleSource": "bot_default",
-                "botId": bot.id,
-                "bot_id": bot.id,
-                "botName": bot.name,
-                "botAvatarColor": bot.avatar_color,
-                "botAvatarImage": bot.avatar_image,
-                "workspaceRoot": bot.workspace_path,
-                "revision": 1,
-                "configurationRevision": 1,
-            });
-            let mut settings = json!({
-                "botId": bot.id,
-                "botName": bot.name,
-                "botAvatarColor": bot.avatar_color,
-                "botAvatarImage": bot.avatar_image,
-            });
-            if let Some(ref backend) = bot.execution_backend {
-                settings["executionBackend"] = json!(backend);
-            }
-            if let Some(ref model) = bot.model_override {
-                settings["botModelOverride"] = json!(model);
-            }
-            if let Some(ref effort) = bot.reasoning_effort {
-                settings["botReasoningEffort"] = json!(effort);
-                settings["reasoningEffort"] = json!(effort);
-            }
-            if let Some(ref perm) = bot.permission_profile {
-                settings["botPermissionProfile"] = json!(perm);
-                settings["permissionModeRawValue"] = json!(perm);
-                settings["permissionProfile"] = json!(perm);
-            }
-            // A repeated mobile tap must not rebind an existing conversation.
-            let created = store.with_write_tx(|tx| {
-                if crate::runtime_state::session_in_snapshot(&tx.snapshot(), &conv_id)?.is_some()
-                    || tx.conversation_deleted(&conv_id)?
-                {
-                    return Ok(Some(false));
-                }
-                if tx.get_module_record::<nola_modules::bots::BotRecord>(
-                    nola_modules::bots::KIND_BOT, bot_id,
-                )?.as_ref() != Some(&bot) {
-                    return Ok(None);
-                }
-                tx.upsert_session(&session)?;
-                tx.set_kv(&crate::web_api::session_meta_key(&conv_id), &meta)?;
-                tx.set_kv(&format!("conv_settings:{conv_id}"), &settings)?;
-                Ok(Some(true))
-            }).storage_err()?.ok_or_else(|| ("revision_conflict", "bot_settings_changed".into()))?;
-            if !created { return Err(("conflict", "Conversation id is already in use or retired".into())); }
-            Ok(json!({
-                "conversation_id": conv_id,
-                "conversationId": conv_id,
-                "title": title,
-                "bot": bot,
-                "workspace_root": bot.workspace_path,
-                "workspaceRoot": bot.workspace_path,
-            }))
-        },
+        "bot_conversation_create" => crate::bot_conversation::create(store, suite, args),
+        "conversation_choose_bot" => crate::bot_conversation::choose(store, suite, args),
         "chatgpt_plan_status" | "chatgpt_plan_action" => {
             let (action, body) = if cmd_type == "chatgpt_plan_status" {
                 ("status", json!({}))
@@ -1875,7 +1778,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 let mut conversations = Vec::with_capacity(directory.len());
                 for row in directory {
                     let settings_json = bots.settings(store, &row.meta, row.settings.and_then(context::settings_json_string));
-                    let settings_json = models.project(store, &row.session, &row.meta, settings_json)
+                    let settings_json = models.project(store, &row.session, &row.meta, settings_json);
+                    let settings_json = crate::conversation_knowledge::show(row.knowledge.as_ref(), settings_json)
                         .unwrap_or_else(|| "{}".to_owned());
                     let mut session = row.session;
                     let shelf = ConversationShelf::read(&row.meta, row.last_user_message_at_ms, session.created_at_ms);
@@ -2478,35 +2382,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             }
             Ok(json!({"selection": Value::Null}))
         },
-        "resolve_remote_model_profile" => resolve_remote_model_profile(store, args),
-        "read_ui_capability" => Ok(json!({
-            "supported": true,
-            "catalog_id": DEFAULT_CATALOG_ID,
-            "catalog_digest": catalog_digest(),
-            "max_surfaces_per_conversation": MAX_ACTIVE_SURFACES_PER_CONVERSATION,
-            "model_tool": {
-                "name": "intelligent_ui",
-                "mode": "inline_jsx",
-                "enabled": true
-            },
-            "descriptor": {
-                "id": "render_ui",
-                "title": "Render UI",
-                "route": "tool",
-                "availability": "available",
-                "exposure": "visible",
-                "input_schema": {"type": "object"},
-                "output_policy": {
-                    "preview_char_limit": 4000,
-                    "persist_full_output": true,
-                    "allow_artifacts": true
-                },
-                "supports_streaming": false,
-                "parallelism": "serial",
-                "cancellation": "cooperative",
-                "replay_safety": "recoverable"
-            }
-        })),
         "session_create" | "create_conversation" => {
             let input = args.get("input").unwrap_or(args);
             let created_at_ms = pick_i64(&[input, args], &["created_at_ms"]).unwrap_or_else(now_ms);
@@ -2804,6 +2679,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         },
         "changes_since" => crate::change_feed::command(store, suite, args),
         "conversation_preview" => {
+            // An app that keeps the last words of a chat on another computer asks with the text.
+            if let Some(text) = args.str_non_empty(&["text"]) { return Ok(json!({"preview": nola_types::strip_markdown_preview(text, 160)})); }
             let id = resolve_canonical_session_id(store, args.str_any(&["conversation_id"]).unwrap_or(""));
             Ok(json!({"preview": crate::web_api::conversation_preview_text(store, &id)}))
         },
@@ -2843,8 +2720,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let expected = pick_u64(&[input, args], &["expected_revision"]);
             crate::product_settings::write(store, key, None, expected, false, now_ms())
         },
-        "assistant_defaults" => Ok(crate::product_settings::assistant_defaults(store)),
-        "assistant_defaults_set" => crate::product_settings::patch_assistant_defaults(store, args, now_ms()),
+        "assistant_defaults" => Ok(crate::product_settings::assistant_defaults(store, crate::continuity::locale(args["locale"].as_str()))),
+        "assistant_defaults_set" => crate::product_settings::patch_assistant_defaults(store, args, crate::continuity::locale(args["locale"].as_str()), now_ms()),
         "get_conversation_system_sources" | "set_conversation_system_source" => {
             conversation_access::system_sources(store, args, cmd_type == "set_conversation_system_source")
         },
@@ -2889,10 +2766,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             }))
         },
         "compact_conversation" => {
-            let id = req_conv(args)?;
-            let session = store.get_session(id).storage_err()?;
-            let route = crate::conversation_model::context_route(store, None, session.as_ref());
-            compact_session_now(store, None, route.as_ref(), id).map_err(|e| ("compaction_error", e))
+            crate::turn_context::compact_now(store, req_conv(args)?)
         },
         "branch_conversation" => {
             let id = req_conv(args)?;
@@ -3005,46 +2879,10 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "configuration_revision": config_rev, "settings_json": settings_json
             }))
         },
+        "answering_for_paired_computer" => Ok(crate::answering::for_paired_computer(store, args.str_non_empty(&["conversation_id"]))),
         "search_conversation_text" => {
-            let conv_id = args.str_any(&["conversation_id", "id"]);
-            let query = args.str_or(&["query", "q"], "").trim();
-            let q_lower = query.to_lowercase();
-            let limit = args.u64_any(&["limit"]).unwrap_or(50).clamp(1, 200) as usize;
-            let targets: Vec<String> = if let Some(cid) = conv_id {
-                vec![cid.to_string()]
-            } else { store.list_root_sessions(50).unwrap_or_default().into_iter().map(|s| s.id).collect() };
-            let mut matches = Vec::new();
-            for cid in targets {
-                let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, &cid);
-                for (ordinal, m) in msgs.into_iter().enumerate() {
-                    let content = m.str_or(&["content"], "");
-                    let match_char_idx = if q_lower.is_empty() {
-                        Some(0usize)
-                    } else {
-                        let lower = content.to_lowercase();
-                        lower.find(&q_lower).map(|byte_idx| lower[..byte_idx].chars().count())
-                    };
-                    if let Some(start_char) = match_char_idx {
-                        let msg_id = m.str_any(&["id"]).map(ToString::to_string).unwrap_or_else(|| format!("msg-{ordinal}"));
-                        let part_id = format!("{msg_id}:text:0");
-                        let snippet_start = start_char.saturating_sub(40);
-                        let snippet: String = content.chars().skip(snippet_start).take(240).collect();
-                        matches.push(json!({
-                            "conversation_id": cid,
-                            "message_id": msg_id,
-                            "part_id": part_id,
-                            "message_ordinal": ordinal as i64,
-                            "seq": m.get("seq").cloned().unwrap_or(json!(ordinal)),
-                            "role": m.get("role").cloned().unwrap_or(json!("assistant")),
-                            "snippet": snippet,
-                            "start_character": start_char as i64
-                        }));
-                        if matches.len() >= limit { break; }
-                    }
-                }
-                if matches.len() >= limit { break; }
-            }
-            Ok(Value::Array(matches))
+            let most = args.u64_any(&["limit"]).unwrap_or(50).clamp(1, 200) as usize;
+            Ok(crate::chat_search::messages(store, req_conv(args)?, args.str_or(&["query"], ""), most, crate::continuity::locale(args["locale"].as_str())))
         },
         "canonical_run_terminal" => {
             let conv = args.str_or(&["conversation_id"], "");
@@ -3364,126 +3202,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             })
         },
         "accept_remote_run_context_usage" => dispatch_accept_context_usage_record(store, args),
-        "pending_sync_changes" => {
-            let scope = args.str_any(&["scope"]).filter(|s| !s.trim().is_empty());
-            let limit = args.u64_any(&["limit"]).unwrap_or(100).clamp(1, 1000) as usize;
-            let changes = store.list_pending_sync_changes(scope, limit).storage_err()?;
-            let items: Vec<Value> = changes.into_iter().map(|c| {
-                    let parsed_payload = serde_json::from_str::<Value>(&c.payload_json).ok();
-                    let revision = parsed_payload.as_ref().and_then(|p| p.i64_any(&["revision"])).unwrap_or(1);
-                    let deleted = parsed_payload.as_ref().and_then(|p| {
-                            p.get("deleted").and_then(|v| v.as_bool()).or_else(|| p.get("deleted_at_ms").map(|v| !v.is_null()))
-                        }).unwrap_or(false);
-                    json!({
-                        "id": c.id, "operation_id": c.id, "scope": c.scope, "entity_kind": c.entity_kind, "entity_type": c.entity_kind,
-                        "entity_id": c.entity_id, "revision": revision, "deleted": deleted, "payload_json": c.payload_json,
-                        "created_at_ms": c.created_at_ms, "resolved": c.resolved
-                    })
-                }).collect();
-            Ok(Value::Array(items))
-        },
-        "resolve_sync_change" => {
-            let input = args.get("input").unwrap_or(args);
-            let mut resolved_any = false;
-            if let Some(ids) = input.arr_any(&["ids", "operation_ids"]) {
-                for id_val in ids {
-                    if let Some(id) = id_val.as_str().filter(|s| !s.trim().is_empty()) {
-                        if store.resolve_sync_change(id).storage_err()? { resolved_any = true; }
-                    }
-                }
-            } else if let Some(id) = pick_str(&[input, args], &["id", "change_id", "operation_id"]).filter(|s| !s.trim().is_empty())
-            { resolved_any = store.resolve_sync_change(id).storage_err()?; }
-            Ok(json!(resolved_any))
-        },
-        "get_sync_cursor" => {
-            let peer_id = args.str_any(&["peer_id", "replica_id", "replicaID", "scope", "source_host_id"])
-                .filter(|s| !s.trim().is_empty()).unwrap_or("default");
-            let cursor = store.get_sync_cursor(peer_id).storage_err()?;
-            match cursor {
-                Some(raw) => {
-                    let parsed_cursor = raw.parse::<i64>().map(|n| json!(n)).unwrap_or_else(|_| json!(raw));
-                    Ok(json!({
-                        "peer_id": peer_id,
-                        "replica_id": peer_id,
-                        "cursor": parsed_cursor,
-                        "cursor_str": raw,
-                        "updated_at_ms": now_ms()
-                    }))
-                }
-                None => Ok(Value::Null),
-            }
-        },
-        "save_sync_cursor" => {
-            let input = args.get("input").unwrap_or(args);
-            let peer_id = pick_str_non_empty(&[input, args], &["peer_id", "replica_id", "replicaID", "scope"]).unwrap_or("default");
-            let cursor_val = pick_val(&[input, args], &["cursor"]).cloned().unwrap_or_else(|| json!("0"));
-            let cursor_str = match &cursor_val { Value::String(s) => s.clone(), other => other.to_string(), };
-            store.save_sync_cursor(peer_id, &cursor_str).storage_err()?;
-            Ok(json!({
-                "ok": true, "peer_id": peer_id, "replica_id": peer_id, "cursor": cursor_val,
-                "cursor_str": cursor_str, "updated_at_ms": input.i64_any(&["updated_at_ms", "updatedAtMs"]).unwrap_or_else(now_ms)
-            }))
-        },
-        "apply_remote_sync_page" => {
-            let input = args.get("input").unwrap_or(args);
-            let peer_id = pick_str_non_empty(&[input, args], &["peer_id", "replica_id", "replicaID", "source_host_id"]).unwrap_or("remote");
-            let next_cursor_val = pick_val(&[input, args], &["next_cursor", "nextCursor", "cursor"]).cloned();
-            let items: Vec<Value> = pick_val(&[input, args], &["changes", "items", "records", "events"]).and_then(Value::as_array).cloned().unwrap_or_default();
-            let (mut applied, mut skipped, ts) = (0usize, 0usize, now_ms());
-            for item in items {
-                let change_id = item.str_non_empty(&["id", "change_id"]).map(ToString::to_string).unwrap_or_else(|| sha256_hex(item.to_string().as_bytes()));
-                let dedup_key = format!("sync_applied:{peer_id}:{change_id}");
-                if store.kv_opt(&dedup_key).is_some() { skipped += 1; continue; }
-                let scope = item.str_or(&["scope", "conversation_id"], "global");
-                let entity_kind = item.str_or(&["entity_kind", "kind"], "module_record");
-                let entity_id = item.str_non_empty(&["entity_id", "key"]).unwrap_or(&change_id);
-                let payload: Value = item.get("payload").cloned()
-                    .or_else(|| item.str_any(&["payload_json"]).map(|raw| serde_json::from_str(raw).unwrap_or_else(|_| json!({"raw": raw}))))
-                    .unwrap_or_else(|| item.clone());
-                let apply_res: Result<(), String> = match entity_kind {
-                    "session" | "conversation" => store.upsert_session(&Session {
-                        id: payload.str_any(&["id"]).unwrap_or(entity_id).to_string(),
-                        title: payload.str_or(&["title"], "Synced conversation").to_string(),
-                        workspace_root: payload.str_any(&["workspace_root"]).map(ToString::to_string).unwrap_or_else(|| suite.workspace_root.display().to_string()),
-                        model_connection: payload.str_any(&["model_connection"]).map(ToString::to_string),
-                        model_id: payload.str_any(&["model_id"]).map(ToString::to_string),
-                        created_at_ms: payload.i64_any(&["created_at_ms"]).unwrap_or(ts),
-                        updated_at_ms: payload.i64_any(&["updated_at_ms"]).unwrap_or(ts),
-                    }).map_err(|e| e.to_string()),
-                    "event" => {
-                        let ev_kind = payload.get("kind").or_else(|| item.get("event_kind")).and_then(Value::as_str).unwrap_or("sync_event");
-                        store.append_event(scope, ev_kind, payload.get("payload").cloned().unwrap_or_else(|| payload.clone()), 50_000).map(|_| ()).map_err(|e| e.to_string())
-                    }
-                    "memory" => store.upsert_memory(&MemoryItem {
-                        id: payload.str_any(&["id"]).unwrap_or(entity_id).to_string(),
-                        namespace: payload.str_or(&["namespace"], "default").to_string(),
-                        title: payload.str_or(&["title"], "Synced memory").to_string(), content: payload.str_or(&["content"], "").to_string(),
-                        tags: payload.arr_any(&["tags"]).map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect()).unwrap_or_default(),
-                        created_at_ms: payload.i64_any(&["created_at_ms"]).unwrap_or(ts),
-                        updated_at_ms: payload.i64_any(&["updated_at_ms"]).unwrap_or(ts),
-                    }).map_err(|e| e.to_string()),
-                    "kv" => store.set_kv(entity_id, &payload).map_err(|e| e.to_string()),
-                    other_kind => store.put_module_record(other_kind, entity_id, &payload).map_err(|e| e.to_string()),
-                };
-                if apply_res.is_ok() {
-                    let _ = store.record_sync_change(&SyncChangeRecord {
-                        id: change_id.clone(), scope: scope.to_string(), entity_kind: entity_kind.to_string(),
-                        entity_id: entity_id.to_string(), payload_json: payload.to_string(), created_at_ms: ts, resolved: true,
-                    });
-                    let _ = store.set_kv(&dedup_key, &json!({"applied_at_ms": ts}));
-                    applied += 1;
-                } else { skipped += 1; }
-            }
-            let cursor_out = if let Some(ref cv) = next_cursor_val {
-                let c_str = match cv { Value::String(s) => s.clone(), other => other.to_string() };
-                store.save_sync_cursor(peer_id, &c_str).storage_err()?;
-                cv.clone()
-            } else {
-                store.get_sync_cursor(peer_id).ok().flatten()
-                    .map(|s| s.parse::<i64>().map(|n| json!(n)).unwrap_or_else(|_| json!(s))).unwrap_or_else(|| json!(0))
-            };
-            Ok(json!({"applied": applied, "skipped": skipped, "cursor": cursor_out, "peer_id": peer_id}))
-        },
         "peek_agent_command" => dispatch_peek_agent_command(store, args),
         "claim_next_agent_command" => dispatch_claim_next_agent_command(store, args),
         "release_agent_command_lease" => dispatch_release_agent_command_lease(store, args),
@@ -3493,16 +3211,10 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "begin_receive_assistant_run_terminal" => dispatch_begin_receive_assistant_run_terminal(store, args),
         "stage_assistant_run_terminal_manifest" => dispatch_stage_assistant_run_terminal_manifest(store, args),
         "commit_received_assistant_run_terminal" => dispatch_commit_received_assistant_run_terminal(store, args),
-        "list_conversation_auxiliary_sources" => dispatch_list_conversation_auxiliary_sources(store, args),
-        "read_admitted_remote_run_identity" => dispatch_read_admitted_remote_run_identity(store, args),
         "load_run_identity" => match args.str_non_empty(&["run_id", "id"]) {
             Some(run) => Ok(host_run::admitted(store, run).storage_err()?.unwrap_or(Value::Null)),
             None => Err(("invalid_argument", "missing run_id".into())),
         },
-        "step_compaction_summary" => dispatch_step_compaction_summary(args),
-        "evaluate_compaction_maintenance" => dispatch_evaluate_compaction_maintenance(args),
-        "load_auxiliary_source_slot" => dispatch_load_auxiliary_source_slot(store, args),
-        "auxiliary_invocation" => dispatch_auxiliary_invocation(store, args),
         "local_run_message_admission_head" => dispatch_local_run_message_admission_head(store, args),
         "read_run_message_admissions" => dispatch_read_run_message_admissions(store, args),
         "run_message_admission_reception_state" => dispatch_run_message_admission_reception_state(store, args),
@@ -3608,33 +3320,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let _ = store.set_kv(&format!("owned_cancellation:{target_id}"), &rec);
             Ok(json!({"ok": true, "cancelled": true, "requested": true, "target_id": target_id, "requested_at_ms": ts}))
         },
-        "current_run" => {
-            let conv_id = args.str_or(&["conversation_id", "id"], "");
-            let found = (!conv_id.is_empty()).then(|| store.kv_opt(&format!("current_run:{conv_id}"))).flatten().filter(|v| !v.is_null());
-            Ok(json!({"conversation_id": conv_id, "active": found.is_some(), "run": found.unwrap_or(Value::Null)}))
-        },
-        "query_canonical_history" => {
-            let conv_id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing 'conversation_id'")?;
-            let after_seq = args.i64_any(&["after_seq"]);
-            let before_seq = args.i64_any(&["before_seq"]);
-            let offset = args.u64_any(&["offset"]).unwrap_or(0) as usize;
-            let limit = args.u64_any(&["limit"]).unwrap_or(200).clamp(1, 2000) as usize;
-            let (msgs, events) = crate::web_api::reconstruct_v2_messages(store, conv_id);
-            let latest_seq = events.last().and_then(|e| e.i64_any(&["seq"])).unwrap_or(0);
-            let filtered: Vec<Value> = msgs.into_iter().filter(|m| {
-                    let sq = m.i64_any(&["seq"]).unwrap_or(0);
-                    after_seq.is_none_or(|a| sq > a) && before_seq.is_none_or(|b| sq < b)
-                }).collect();
-            let total = filtered.len();
-            let start = offset.min(total);
-            let end = (start + limit).min(total);
-            let mut page = filtered[start..end].to_vec();
-            if let Some(lang) = args.str_non_empty(&["locale"]) {
-                let locale = crate::continuity::locale(Some(lang));
-                for row in &mut page { crate::reasons::describe_failure(row, locale); }
-            }
-            Ok(json!({"conversation_id": conv_id, "messages": page, "total": total, "has_more": end < total, "latest_seq": latest_seq}))
-        },
         "local_run_context_usage" => {
             if let Some(identity) = args.get("identity").filter(|v| v.is_object()) { return local_context_usage_record(store, identity); }
             let conv_id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing 'conversation_id'")?;
@@ -3732,6 +3417,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                             }
                             crate::conversation_model::SentSettings::of(store, &fields).keep_differences(None, &mut fields);
                             crate::conversation_model::Selections::default().absorb(store, &mut session, &mut fields);
+                            if let Some(notes) = crate::conversation_knowledge::take(&mut fields) {
+                                store.with_write_tx(|tx| crate::conversation_knowledge::write(tx, &conv_id, &notes)).storage_err()?;
+                            }
                             let _ = store.set_kv(&format!("conv_settings:{conv_id}"), &json!(Value::Object(fields).to_string()));
                         }
                         store.upsert_session(&session).storage_err()?;
@@ -4315,7 +4003,7 @@ fn plugin_connection(spec: &nola_modules::local_models_plugins::PluginModelProvi
     }
 }
 
-fn requested_bot(
+pub(crate) fn requested_bot(
     store: &Store,
     suite: &ModulesSuite,
     bot_id: &str,

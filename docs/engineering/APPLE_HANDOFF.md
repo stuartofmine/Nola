@@ -1,6 +1,6 @@
 # Apple 端交接说明
 
-上一轮已在 Mac 上编译和验收。本文只列之后的改动，它们在 Linux 上完成，和 `cab949bd` 合并后没有用 Xcode 编译过。验收完成后请删除本文，并去掉 [README](README.md) 里的链接。
+上一轮已在 Mac 上编译和验收。本文只列之后的改动，它们在 Linux 上完成，和 `2f3cf332` 合并后没有用 Xcode 编译过。验收完成后请删除本文，并去掉 [README](README.md) 里的链接。
 
 ## 先编译
 
@@ -14,7 +14,7 @@
 - `apps/ios/UI/DataSourcesView.swift`、`ScheduledActionsView.swift`、`SettingsView.swift`、`Chat/IOSAgentRoomsView.swift`（标题栏和选色）
 - `apps/ios/UI/ChatConversationsSheet.swift`、`apps/ios/UI/IOSWorkspaceReadFacts.swift`、`apps/ios/LLM/WebAgentProvider.swift`、`apps/ios/Services/ConversationStore.swift`
 
-合并时，iOS 的参数页、会话参数读取、工作台布局和 Mac 的上下文摘要都保留了 `cab949bd` 的写法，只换上了语义颜色、共用图标和圆角变量。
+合并时，iOS 的参数页、会话参数读取、工作台布局和 Mac 的上下文摘要都保留了 `2f3cf332` 的写法，只换上了语义颜色、共用图标和圆角变量。
 
 ## 改动怎么工作
 

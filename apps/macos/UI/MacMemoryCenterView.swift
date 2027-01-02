@@ -78,6 +78,7 @@ struct MacMemoryCenterView: View {
         _hasLoadedOnce = State(initialValue: cached != nil)
     }
     @State private var errorMessage: String?
+    @State private var readFailure: String?
     @State private var notice: String?
     @State private var editorRecord: MacAgentHostMemoryRecord?
     @State private var isPresentingEditor = false
@@ -307,10 +308,13 @@ struct MacMemoryCenterView: View {
             records = loaded
             hasLoadedOnce = true
             MacMemoryCenterCache.recordsByDatabaseKey[MacMemoryCenterCache.key(for: databaseURL)] = loaded
-            errorMessage = nil
+            // A failed deletion stays on the page until the person acts again.
+            if errorMessage == readFailure { errorMessage = nil }
+            readFailure = nil
         } catch {
             guard !Task.isCancelled, revision == readRevision else { return }
-            errorMessage = error.localizedDescription
+            readFailure = error.localizedDescription
+            errorMessage = readFailure
         }
     }
 
@@ -334,6 +338,7 @@ struct MacMemoryCenterView: View {
     private func delete(_ record: MacAgentHostMemoryRecord) async {
         defer { isDeleting = false }
         pendingDeletion = nil
+        errorMessage = nil
         do {
             try await MacAgentHostRuntime.shared.deleteMemory(id: record.id, databaseURL: databaseURL)
             notice = macMemoryText("mac.memory.deleted", "Memory deleted")

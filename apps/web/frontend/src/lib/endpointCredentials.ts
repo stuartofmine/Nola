@@ -25,16 +25,6 @@ export function isValidCredentialToken(secret: string): boolean {
     return /^[\x21-\x7e]{1,8192}$/.test(secret.trim());
 }
 
-export function credentialRequest(snapshot: EndpointCredential, action: 'replace' | 'clear', secret = '') {
-    const baseline = credentialSnapshot(snapshot, snapshot.endpointID);
-    if (action !== 'replace' && action !== 'clear') throw new Error('credential.invalidAction');
-    if (action === 'replace' && !isValidCredentialToken(secret)) throw new Error('credential.invalidToken');
-    if (action === 'clear' && secret) throw new Error('credential.conflictingAction');
-    return { expectedRevisions: baseline.expectedRevisions, baseURL: baseline.baseURL,
-        wireProtocol: baseline.wireProtocol, credentialRevision: baseline.credentialRevision, action,
-        ...(action === 'replace' ? { secret: secret.trim() } : {}) };
-}
-
 export function credentialPath(id: string) {
     if (!id) throw new Error('credential.missingEndpoint');
     return `/api/model-endpoints/${encodeURIComponent(id)}/credential`;

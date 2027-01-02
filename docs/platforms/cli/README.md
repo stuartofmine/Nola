@@ -108,7 +108,7 @@ nola completion bash                 # 也支持 zsh 和 fish
 
 - [CLI 入口实现](../../../crates/nola-app/src/cli.rs)、[模型配置](../../architecture/模块/08-模型配置与调用/README.md)。
 - [执行与恢复](../../architecture/模块/05-执行与恢复/README.md)、[权限与平台](../../architecture/模块/07-权限与平台/README.md)。
-- 构建使用 `cargo build --locked -p nola-app --bin nola`；实际命令与交互按键以 `nola --help` 和终端帮助为准（支持 `--model` / `-m`、`--permission-profile`、`-y` / `--yes`、`nola skills`、`nola mcp`、`nola memory`、`nola update`、`nola version`、`nola tui` 与 `nola web`）。
+- 构建使用 `cargo build --locked -p nola-app --bin nola`；实际命令与交互按键以 `nola --help` 和终端帮助为准（支持 `--model` / `-m`、`--permission-profile`、`-y` / `--yes`、`nola mcp`、`nola memory`、`nola update`、`nola version`、`nola tui` 与 `nola web`）。
 
 命令行子命令同样接受常见的别名，例如 `nola models`、`nola history`、`nola settings`、`nola bots`。`nola help <命令>` 会列出它的别名。
 
@@ -142,18 +142,20 @@ Pi 也可传 `npm:@scope/package@version`，DSH 可传 `@scope/package@version`�
 
 ## 从 GitHub 安装 Skill
 
-对话中的 `github_skill` 工具可以按关键词搜索公开仓库。合集需要指定要安装的 Skill 子目录。已知地址时，可直接运行 `nola skills install`，传入 `owner/repo`、GitHub 子目录链接或 `SKILL.md` 链接。下例中的尖括号表示需要替换的参数。
+可以直接在对话中让 Nola 搜索并安装 Skill，也可以在终端界面中使用 `/skills`。一个仓库含有多个 Skill 时，需要指定要安装的子目录。下例中的尖括号表示需要替换的内容。
 
-```shell
-nola skills install 'https://github.com/<owner>/<repo>/tree/<commit>/skills/<directory>'
-nola skills list
-nola skills find '<关键词>'
-nola skills disable '<Skill 名称>'
-nola skills enable '<Skill 名称>'
+```text
+/skills                                       查看全部 Skill 和开关状态
+/skills find <关键词>                          在 GitHub 上搜索公开仓库
+/skills install <owner>/<repo> skills/<directory>
+/skills install https://github.com/<owner>/<repo>/tree/<commit>/skills/<directory>
+/skills off <Skill 名称>
+/skills on <Skill 名称>
+/skills remove <Skill 名称>
 ```
 
-`list` 和 `find` 查询本地目录。启用和禁用使用列表中的 `name`，开关由当前数据库保存。下载文件位于当前项目的 `.nola/skills/<directory>/`。
+安装后，本机所有会话都能使用，与在应用的 Skill 页面安装相同。文件保存在 Nola 数据库旁的 Skill 目录中。再次安装同一地址会更新原来的 Skill。`remove` 只移除安装的 Skill；项目 `.nola/skills/` 中的 Skill 属于项目，Nola 自带的 Skill 只能关闭。
 
 **安装内容。** 安装器下载 `SKILL.md`。如果同一目录有 `NOLA_MANIFEST.json`，还会下载其中 `files` 数组声明的相对路径，最多 16 项，每个文件上限 256 KiB。下载或校验任一声明文件失败会终止本次安装。使用提交 SHA 的链接可以复现同一份内容，分支链接会读取该分支当时的文件。
 
-例如，附带检查脚本的 Skill 可以在清单中写入 `{"files":["scripts/check.sh"]}`。对于使用 `manifest.yaml`、跨目录引用或其他布局的仓库，应先获取完整资源，将 Skill 放到本地项目的 `.nola/skills/` 并保留它依赖的相对目录结构，再用 `nola skills list` 检查。脚本所需的软件、凭据和 MCP 服务需另外配置。
+例如，附带检查脚本的 Skill 可以在清单中写入 `{"files":["scripts/check.sh"]}`。对于使用 `manifest.yaml`、跨目录引用或其他布局的仓库，应先获取完整资源，将 Skill 放到本地项目的 `.nola/skills/` 并保留它依赖的相对目录结构，再用 `/skills` 检查。脚本所需的软件、凭据和 MCP 服务需另外配置。

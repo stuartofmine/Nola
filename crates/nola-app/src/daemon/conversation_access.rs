@@ -14,11 +14,6 @@ fn storage_error(error: impl ToString) -> Failure {
     ("storage_error", error.to_string())
 }
 
-pub(super) fn blocked(store: &Store, id: &str) -> Result<BTreeSet<String>, Failure> {
-    let canonical = super::resolve_canonical_session_id(store, id);
-    nola_store::conversation_access::blocked(store, &canonical).map_err(storage_error)
-}
-
 pub(crate) fn command(store: &Store, args: &Value, write: bool) -> Result<Value, Failure> {
     let input = args.get("input").unwrap_or(args);
     let raw_id = input["conversation_id"]
@@ -204,6 +199,9 @@ pub(super) fn initialize_settings(
                 set_selection(&mut settings, source, allowed)?;
             }
         }
+    }
+    if let Some(notes) = settings.as_object_mut().and_then(crate::conversation_knowledge::take) {
+        crate::conversation_knowledge::write(tx, owner, &notes)?;
     }
     tx.set_kv(&key, &json!(settings.to_string()))
 }

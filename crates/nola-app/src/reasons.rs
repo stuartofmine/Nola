@@ -188,6 +188,27 @@ pub(crate) fn describe_failure(row: &mut serde_json::Value, locale: TuiLocale) {
 }
 
 const REASONS: &[(&str, [&str; 14])] = &[
+    ("sign in on the computer that runs this server", [
+        "Sign in on the computer that runs Nola.", "请在运行 Nola 的电脑上登录。", "請在執行 Nola 的電腦上登入。", "Nola を実行しているパソコンでサインインしてください。", "Nola를 실행하는 컴퓨터에서 로그인하세요.", "Melde dich an dem Computer an, auf dem Nola läuft.", "Inicia sesión en el equipo donde se ejecuta Nola.", "Connectez-vous sur l’ordinateur qui exécute Nola.", "Войдите на компьютере, на котором работает Nola.", "Entre no computador que executa o Nola.", "سجّل الدخول على الكمبيوتر الذي يشغّل Nola.", "Accedi dal computer su cui è in esecuzione Nola.", "उस कंप्यूटर पर साइन इन करें जिस पर Nola चल रहा है।", "Masuk di komputer yang menjalankan Nola.",
+    ]),
+    ("the account was not linked", [
+        "The account was not linked.", "账号未关联。", "帳號未連結。", "アカウントは連携されませんでした。", "계정이 연결되지 않았습니다.", "Das Konto wurde nicht verknüpft.", "La cuenta no se vinculó.", "Le compte n’a pas été associé.", "Аккаунт не привязан.", "A conta não foi vinculada.", "لم يتم ربط الحساب.", "L’account non è stato collegato.", "खाता लिंक नहीं हुआ।", "Akun tidak terhubung.",
+    ]),
+    ("nobody came back from the browser", [
+        "Nobody came back from the browser. Run the command again.", "浏览器没有返回结果，请重新运行此命令。", "瀏覽器沒有返回結果，請重新執行此命令。", "ブラウザから応答がありませんでした。もう一度コマンドを実行してください。", "브라우저에서 응답이 없습니다. 명령을 다시 실행하세요.", "Vom Browser kam keine Antwort. Führe den Befehl erneut aus.", "El navegador no respondió. Ejecuta el comando de nuevo.", "Le navigateur n’a pas répondu. Relancez la commande.", "Браузер не ответил. Запустите команду ещё раз.", "O navegador não respondeu. Execute o comando novamente.", "لم يصل رد من المتصفح. شغّل الأمر مرة أخرى.", "Il browser non ha risposto. Esegui di nuovo il comando.", "ब्राउज़र से जवाब नहीं आया। कमांड फिर से चलाएँ।", "Tidak ada jawaban dari peramban. Jalankan perintah lagi.",
+    ]),
+    ("no matching pending account link request", [
+        "This answer does not belong to an open request of this computer. Start again.", "这个结果不属于本机正在等待的关联请求，请重新开始。", "這個結果不屬於本機正在等待的連結要求，請重新開始。", "この応答は、このパソコンで待機中の連携要求と一致しません。もう一度始めてください。", "이 응답은 이 컴퓨터에서 대기 중인 연결 요청과 맞지 않습니다. 다시 시작하세요.", "Diese Antwort gehört zu keiner offenen Anfrage dieses Computers. Beginne noch einmal.", "Esta respuesta no corresponde a una solicitud abierta de este equipo. Empieza de nuevo.", "Cette réponse ne correspond à aucune demande en cours sur cet ordinateur. Recommencez.", "Этот ответ не относится к открытому запросу этого компьютера. Начните заново.", "Esta resposta não pertence a uma solicitação aberta deste computador. Comece de novo.", "هذا الرد لا يخص طلبًا مفتوحًا على هذا الكمبيوتر. ابدأ من جديد.", "Questa risposta non appartiene a una richiesta aperta di questo computer. Ricomincia.", "यह जवाब इस कंप्यूटर के किसी खुले अनुरोध का नहीं है। फिर से शुरू करें।", "Jawaban ini bukan milik permintaan yang sedang terbuka di komputer ini. Mulai lagi.",
+    ]),
+    ("MCP server '{}' not found", [
+        "MCP server '{}' not found.", "未找到 MCP 服务 '{}'。", "找不到 MCP 服務 '{}'。", "MCP サーバー '{}' が見つかりません。", "MCP 서버 '{}'을(를) 찾을 수 없습니다.", "MCP-Server '{}' nicht gefunden.", "Servidor MCP '{}' no encontrado.", "Serveur MCP '{}' introuvable.", "Сервер MCP '{}' не найден.", "Servidor MCP '{}' não encontrado.", "خادم MCP '{}' غير موجود.", "Server MCP '{}' non trovato.", "MCP सर्वर '{}' नहीं मिला।", "Server MCP '{}' tidak ditemukan.",
+    ]),
+    ("MCP server '{}' has no web address to sign in to", [
+        "MCP server '{}' has no web address to sign in to.", "MCP 服务 '{}' 没有可登录的网址。", "MCP 服務 '{}' 沒有可登入的網址。", "MCP サーバー '{}' にはサインインできる Web アドレスがありません。", "MCP 서버 '{}'에는 로그인할 웹 주소가 없습니다.", "Der MCP-Server '{}' hat keine Webadresse zum Anmelden.", "El servidor MCP '{}' no tiene una dirección web para iniciar sesión.", "Le serveur MCP '{}' n’a pas d’adresse web pour se connecter.", "У сервера MCP '{}' нет веб-адреса для входа.", "O servidor MCP '{}' não tem um endereço web para entrar.", "ليس لخادم MCP '{}' عنوان ويب لتسجيل الدخول.", "Il server MCP '{}' non ha un indirizzo web per accedere.", "MCP सर्वर '{}' के पास साइन इन करने के लिए कोई वेब पता नहीं है।", "Server MCP '{}' tidak memiliki alamat web untuk masuk.",
+    ]),
+    ("MCP server '{}' is switched off", [
+        "MCP server '{}' is switched off.", "MCP 服务 '{}' 已停用。", "MCP 服務 '{}' 已停用。", "MCP サーバー '{}' はオフになっています。", "MCP 서버 '{}'이(가) 꺼져 있습니다.", "Der MCP-Server '{}' ist ausgeschaltet.", "El servidor MCP '{}' está desactivado.", "Le serveur MCP '{}' est désactivé.", "Сервер MCP '{}' выключен.", "O servidor MCP '{}' está desativado.", "خادم MCP '{}' متوقف.", "Il server MCP '{}' è disattivato.", "MCP सर्वर '{}' बंद है।", "Server MCP '{}' dimatikan.",
+    ]),
     ("Expected sourceId and enabled", INVALID_SOURCE_SELECTION),
     ("Invalid conversation source bindings", INVALID_SOURCE_SELECTION),
     ("Invalid conversation source override", INVALID_SOURCE_SELECTION),
@@ -497,6 +518,12 @@ const REASONS: &[(&str, [&str; 14])] = &[
         "Der Agent hat alle {} Schritte verbraucht und ist noch nicht fertig. Mit „Fortsetzen“ geht es weiter.", "El agente usó sus {} pasos sin terminar. Pulsa «Continuar» para seguir.",
         "L’agent a utilisé ses {} étapes sans terminer. Choisissez « Continuer » pour poursuivre.", "Агент израсходовал все шаги ({}), но не закончил. Нажмите «Продолжить».", "O agente usou todas as suas {} etapas antes de concluir. Continue para prosseguir.", "استخدم الوكيل جميع خطواته البالغة {} قبل أن يكتمل. تابعه للمواصلة.", "L'agente ha usato tutti i suoi {} passaggi prima di terminare. Continua per proseguire.", "एजेंट ने पूरा होने से पहले अपने सभी {} चरणों का उपयोग कर लिया। आगे बढ़ने के लिए इसे जारी रखें।", "Agen menggunakan seluruh {} langkahnya sebelum selesai. Lanjutkan untuk meneruskan.",
     ]),
+    ("the output limit of the model cut its reply short. Send a follow-up to continue", [
+        "The output limit of the model cut its reply short. Continue it to go on.", "达到模型的输出上限，回复没有写完。点“继续”可接着做。", "已達模型的輸出上限，回覆沒有寫完。點「繼續」可接著做。",
+        "モデルの出力上限に達し、返答が途中で終わりました。「続ける」で続行できます。", "모델의 출력 한도에 도달해 답변이 끝나지 않았습니다. ‘계속’을 누르면 이어서 진행합니다.",
+        "Das Ausgabelimit des Modells hat die Antwort abgeschnitten. Mit „Fortsetzen“ geht es weiter.", "El límite de salida del modelo cortó la respuesta. Pulsa «Continuar» para seguir.",
+        "La limite de sortie du modèle a coupé la réponse. Choisissez « Continuer » pour poursuivre.", "Ответ обрезан: достигнут предел вывода модели. Нажмите «Продолжить».", "O limite de saída do modelo cortou a resposta. Continue para prosseguir.", "قطع حدُّ إخراج النموذج الرد. تابعه للمواصلة.", "Il limite di output del modello ha interrotto la risposta. Continua per proseguire.", "मॉडल की आउटपुट सीमा के कारण उत्तर अधूरा रह गया। आगे बढ़ने के लिए इसे जारी रखें।", "Batas keluaran model memotong balasannya. Lanjutkan untuk meneruskan.",
+    ]),
     (nola_types::data_tier::CHAT_TEXT_ONLY, [
         "This model may only receive the text of a chat. Choose another model, or change this under Permissions & Data.",
         "这个模型只能接收对话文字。请换一个模型，或在“权限与数据”中更改。", "這個模型只能接收對話文字。請換一個模型，或在「權限與資料」中變更。",
@@ -715,6 +742,38 @@ const REASONS: &[(&str, [&str; 14])] = &[
         "Ce modèle utilise votre offre ChatGPT et ne répond que sur l’ordinateur lui-même.", "Эта модель использует ваш план ChatGPT и отвечает только на самом компьютере.",
         "Este modelo usa seu plano do ChatGPT e só responde no próprio computador.", "يستخدم هذا النموذج خطة ChatGPT لديك ولا يجيب إلا على الكمبيوتر نفسه.", "Questo modello usa il tuo piano ChatGPT e risponde solo sul computer stesso.", "यह मॉडल आपका ChatGPT प्लान इस्तेमाल करता है और सिर्फ़ कंप्यूटर पर ही जवाब देता है।", "Model ini memakai paket ChatGPT Anda dan hanya menjawab di komputer itu sendiri.",
     ]),
+    ("chatgpt_plan_reauthorization_required", [
+        "Your ChatGPT session has expired. Sign in again under Connections.", "ChatGPT 登录已过期。请在「连接」中重新登录。", "ChatGPT 登入已過期。請在「連線」中重新登入。",
+        "ChatGPT のログイン期限が切れました。「接続」からもう一度ログインしてください。", "ChatGPT 로그인 세션이 만료되었습니다. 연결 탭에서 다시 로그인하세요.",
+        "Deine ChatGPT-Sitzung ist abgelaufen. Melde dich unter „Verbindungen“ erneut an.", "Tu sesión de ChatGPT ha caducado. Vuelve a iniciar sesión en Conexiones.",
+        "Votre session ChatGPT a expiré. Reconnectez-vous dans Connexions.", "Срок действия сеанса ChatGPT истёк. Войдите снова в разделе «Подключения».",
+        "Sua sessão do ChatGPT expirou. Entre novamente em Conexões.", "انتهت صلاحية جلسة ChatGPT. سجّل الدخول مرة أخرى ضمن الاتصالات.", "La tua sessione ChatGPT è scaduta. Accedi nuovamente in Connessioni.",
+        "आपका ChatGPT सत्र समाप्त हो गया है। कनेक्शन के अंतर्गत फिर से साइन इन करें।", "Sesi ChatGPT Anda telah berakhir. Masuk kembali di bawah Koneksi.",
+    ]),
+    ("chatgpt_model_unavailable", [
+        "This model is unavailable for the current ChatGPT account. Check your sign-in under Connections or choose another model.", "当前 ChatGPT 账号无法使用此模型。请在「连接」中确认登录账号，或选择其他模型。", "目前的 ChatGPT 帳號無法使用此模型。請在「連線」中確認登入的帳號，或選擇其他模型。",
+        "現在の ChatGPT アカウントではこのモデルを使用できません。「接続」でログイン中のアカウントを確認するか、別のモデルを選択してください。", "현재 ChatGPT 계정에서 이 모델을 사용할 수 없습니다. 연결 탭에서 로그인한 계정을 확인하거나 다른 모델을 선택하세요.",
+        "Dieses Modell ist für das aktuelle ChatGPT-Konto nicht verfügbar. Prüfe deine Anmeldung unter „Verbindungen“ oder wähle ein anderes Modell.", "Este modelo no está disponible para la cuenta de ChatGPT actual. Revisa tu sesión en Conexiones o elige otro modelo.",
+        "Ce modèle est indisponible pour le compte ChatGPT actuel. Vérifiez votre compte dans Connexions ou choisissez un autre modèle.", "Эта модель недоступна для текущего аккаунта ChatGPT. Проверьте аккаунт в разделе «Подключения» или выберите другую модель.",
+        "Este modelo está indisponível para a conta ChatGPT atual. Verifique seu login em Conexões ou escolha outro modelo.", "هذا النموذج غير متاح لحساب ChatGPT الحالي. تحقق من تسجيل دخولك في الاتصالات أو اختر نموذجاً آخر.", "Questo modello non è disponibile per l'account ChatGPT attuale. Controlla l'accesso in Connessioni o scegli un altro modello.",
+        "यह मॉडल वर्तमान ChatGPT खाते के लिए उपलब्ध नहीं है। कनेक्शन में अपना साइन-इन जाँचें या कोई दूसरा मॉडल चुनें।", "Model ini tidak tersedia untuk akun ChatGPT saat ini. Periksa proses masuk Anda di Koneksi atau pilih model lain.",
+    ]),
+    ("chatgpt_request_failed", [
+        "Couldn’t complete the ChatGPT account request. Please try again later.", "暂时无法完成 ChatGPT 账号操作，请稍后重试。", "暫時無法完成 ChatGPT 帳號操作，請稍後再試。",
+        "ChatGPT アカウントの操作を完了できませんでした。しばらくしてから再試行してください。", "ChatGPT 계정 요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+        "Die ChatGPT-Kontoanfrage ist fehlgeschlagen. Bitte versuche es später erneut.", "No se pudo completar la solicitud de la cuenta de ChatGPT. Inténtalo de nuevo más tarde.",
+        "Impossible de traiter la demande liée à votre compte ChatGPT. Réessayez plus tard.", "Не удалось выполнить запрос для аккаунта ChatGPT. Повторите попытку позже.",
+        "Não foi possível concluir a solicitação da conta do ChatGPT. Tente novamente mais tarde.", "تعذر إكمال طلب حساب ChatGPT. يرجى المحاولة لاحقًا.", "Impossibile completare la richiesta dell'account ChatGPT. Riprova più tardi.",
+        "ChatGPT खाता अनुरोध पूरा नहीं हो सका। कृपया बाद में फिर प्रयास करें।", "Tidak dapat menyelesaikan permintaan akun ChatGPT. Silakan coba lagi nanti.",
+    ]),
+    ("model_changed", [
+        "The settings of this model changed just now. Send the message again.", "这个模型的设置刚刚改变了。请重新发送消息。", "這個模型的設定剛剛改變了。請重新傳送訊息。",
+        "このモデルの設定が変更されました。メッセージをもう一度送信してください。", "이 모델의 설정이 방금 변경되었습니다. 메시지를 다시 보내세요.",
+        "Die Einstellungen dieses Modells wurden gerade geändert. Sende die Nachricht noch einmal.", "Los ajustes de este modelo acaban de cambiar. Vuelve a enviar el mensaje.",
+        "Les réglages de ce modèle viennent de changer. Renvoyez le message.", "Настройки этой модели только что изменились. Отправьте сообщение ещё раз.",
+        "As configurações deste modelo acabaram de mudar. Envie a mensagem novamente.", "تغيّرت إعدادات هذا النموذج للتو. أرسل الرسالة مرة أخرى.", "Le impostazioni di questo modello sono appena cambiate. Invia di nuovo il messaggio.",
+        "इस मॉडल की सेटिंग अभी बदली हैं। संदेश फिर से भेजें।", "Pengaturan model ini baru saja berubah. Kirim ulang pesannya.",
+    ]),
     ("model_not_configured", NO_MODEL), ("no model configured{}", NO_MODEL),
     ("conversation_busy", BUSY), ("bot_paused", PAUSED),
 ];
@@ -758,6 +817,8 @@ fn provider_failure(text: &str, locale: TuiLocale) -> Option<String> {
 /// The reason in the reader's language. Text of an agent or of Git stays as it is.
 pub(crate) fn explain(text: &str, locale: TuiLocale) -> String {
     if let Some(shown) = provider_failure(text, locale) { return shown; }
+    // Work without a reader records only the name of the reason.
+    if let Some(shown) = locale.known_reply_ending(text) { return shown.to_owned(); }
     REASONS.iter().find_map(|(source, rows)| {
         let values = values_in(source, text)?;
         let mut shown = String::new();

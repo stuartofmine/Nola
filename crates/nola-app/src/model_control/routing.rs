@@ -51,7 +51,8 @@ pub(crate) fn conversation_selection<'a>(
 /// Stopped local models still exist.
 pub(crate) fn model_choice_missing(store: &Store, cfg: &AppliedConfig, choice: &str) -> bool {
     let choice = choice.trim();
-    if matches!(choice, "" | "automatic" | "inherit") || choice.starts_with("chatgpt-plan") { return false; }
+    if choice.starts_with("chatgpt-plan") { return choice.split_once('/').is_some_and(|(_, slug)| super::chatgpt_plan::is_off(store, slug)); }
+    if matches!(choice, "" | "automatic" | "inherit") { return false; }
     let local = choice.strip_prefix("local:").unwrap_or(choice);
     resolve_requested_model_selection(store, cfg, choice).is_none()
         && !matches!(store.get_module_record::<Value>("local_model", local), Ok(Some(_)) | Err(_))
@@ -177,6 +178,28 @@ pub(crate) fn chat_route(
             crate::config::resolve_model_route(cfg)
         }
     }
+}
+
+/// Whether a model can take a message: it is connected and not turned off. Never renews a sign-in.
+pub(crate) fn is_usable(store: &Store, cfg: &AppliedConfig, choice: &DefaultModelSelection) -> bool {
+    use crate::model_control::chatgpt_plan;
+    if chatgpt_plan::is_plan_reference(&choice.connection) {
+        return !chatgpt_plan::is_off(store, &choice.model)
+            && chatgpt_plan::profile_facts(store, &format!("{}/{}", choice.connection, choice.model), &choice.connection).is_some();
+    }
+    cfg.connection(&choice.connection).is_some_and(|conn| conn.models.iter().any(|model| model.id == choice.model))
+}
+
+/// The model of a new conversation that names none.
+pub(crate) fn default_choice(store: &Store, cfg: &AppliedConfig) -> Option<DefaultModelSelection> {
+    let choice = match scoped_selection(store, cfg, None, None).ok()? {
+        Some(choice) => choice,
+        None => match cfg.llm.default_model.as_ref().filter(|saved| crate::model_control::chatgpt_plan::is_plan_reference(&saved.connection)) {
+            Some(saved) => saved.clone(),
+            None => cfg.default_selection().map(|(conn, model)| DefaultModelSelection { connection: conn.id.clone(), model: model.to_owned() })?,
+        },
+    };
+    is_usable(store, cfg, &choice).then_some(choice)
 }
 
 /// Apply per-conversation or per-request model override (including `model_intent`,

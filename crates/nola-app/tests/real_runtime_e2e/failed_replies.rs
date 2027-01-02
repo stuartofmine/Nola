@@ -73,11 +73,13 @@ fn real_failed_replies_tell_the_reason_and_passing_ones_are_tried_again() {
         assert_eq!(failed.len(), 1, "{text}: {events:#?}");
         assert_eq!((failed[0]["code"].as_str(), failed[0]["message"].as_str()), (Some(code), Some(reason)));
         assert!(kind(&events, "status_notice").is_empty(), "a spent quota or a wrong key does not come back by waiting");
-        // The same words after a reload, and in the list of chats.
+        // The same words after a reload. The list of chats is kept for every language, so it shows the question.
         let snapshot = send(reqwest::Method::GET, &format!("/api/chat/conversations/{id}/runtime-snapshot"), locale, Value::Null);
         assert!(snapshot.contains(reason), "{snapshot}");
         let listed = send(reqwest::Method::GET, "/api/chat/conversations", locale, Value::Null);
-        assert!(listed.contains(&reason.chars().take(20).collect::<String>()), "{listed}");
+        let listed: Value = serde_json::from_str(&listed).unwrap();
+        let row = listed["conversations"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row["preview"], text, "{row}");
     }
     let (_, events) = ask("rush hour", "zh-CN", json!({}));
     assert!(kind(&events, "error").is_empty(), "{events:#?}");

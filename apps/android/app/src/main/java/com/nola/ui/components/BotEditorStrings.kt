@@ -42,6 +42,14 @@ internal class BotEditorStrings(locale: Locale) : CatalogStrings(locale, "bot-ed
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 }
 
+/** Words for turning models on and off and for Bots beside the message field. */
+internal class ModelChoiceStrings(locale: Locale) : CatalogStrings(locale, "model-choice", "modelChoice") {
+    constructor(context: Context) : this(context.resources.configuration.locales[0])
+}
+
+/** Reply style and custom instructions, for all chats and for one. */
+internal class AnsweringStrings(locale: Locale) : CatalogStrings(locale, "answering", "answering")
+
 internal class WorkerPairingStrings(locale: Locale) : CatalogStrings(locale, "worker-pairing", "verifyRuntime") {
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 
@@ -77,6 +85,12 @@ internal fun rememberConnectionStrings(section: String): ConnectionStrings {
 }
 
 @Composable
+internal fun rememberModelChoiceStrings(): ModelChoiceStrings {
+    val locale = LocalConfiguration.current.locales[0]
+    return remember(locale) { ModelChoiceStrings(locale) }
+}
+
+@Composable
 internal fun rememberPermissionStrings(): PermissionStrings {
     val locale = LocalConfiguration.current.locales[0]
     return remember(locale) { PermissionStrings(locale) }
@@ -92,4 +106,10 @@ internal fun rememberWorkerPairingStrings(): WorkerPairingStrings {
 internal fun rememberBotEditorStrings(): BotEditorStrings {
     val locale = LocalConfiguration.current.locales[0]
     return remember(locale) { BotEditorStrings(locale) }
+}
+
+@Composable
+internal fun rememberAnsweringStrings(): AnsweringStrings {
+    val locale = LocalConfiguration.current.locales[0]
+    return remember(locale) { AnsweringStrings(locale) }
 }

@@ -34,82 +34,6 @@ nonisolated struct IOSStaleMessageEdit: LocalizedError {
 }
 
 nonisolated enum IOSCoreAgentTurnRunner {
-    private static let rustNativeTools: Set<String> = [
-        "web_search", "web_fetch", "conversation_history", "conversation_recall", "memory_search", "memory_store", "memory_delete", "skill_invoke"
-    ]
-
-    @MainActor
-    static func buildRoutePayload(preparedModel: IOSPreparedRunModel, enableThinking: Bool) -> [String: Any] {
-        switch preparedModel.executionSource {
-        case .http(let config, let profile):
-            let protocolName: String = switch config.wireProtocol {
-            case .chatCompletions: "openai_chat"
-            case .responses: "openai_responses"
-            case .anthropic: "anthropic"
-            case .gemini: "gemini"
-            }
-            var capabilities: [String: Any] = config.executionCapabilities.coreCapabilities
-            if let field = config.executionCapabilities.chatOutputTokenField?.explicitKey {
-                capabilities["chatOutputTokenField"] = field
-            }
-            var route: [String: Any] = [
-                "protocol": protocolName, "endpoint": config.baseURL.absoluteString,
-                "model": config.model, "max_output_tokens": config.maxCompletionTokens,
-                "context_window": preparedModel.parameters.maxContextLength,
-                "capabilities": capabilities,
-            ]
-            if profile.chatGPTPlan == nil { route["api_key"] = config.apiKey }
-            if config.executionCapabilities.samplingParameters {
-                route["temperature"] = config.temperature; route["top_p"] = config.topP
-            }
-            if enableThinking, config.executionCapabilities.reasoning {
-                if let sel = config.reasoningSelection, case .object(let fields) = sel, case .string(let val) = fields["value"], !val.isEmpty {
-                    route["reasoning_effort"] = val
-                } else if case .string(let val) = config.reasoningSelection, !val.isEmpty {
-                    route["reasoning_effort"] = val
-                } else {
-                    route["reasoning_effort"] = "medium"
-                }
-            }
-            return route
-        case .native(let logicalModelID, _):
-            return [
-                "mode": "local_host", "model": logicalModelID,
-                "context_window": preparedModel.parameters.maxContextLength,
-                "max_output_tokens": preparedModel.parameters.maxOutputTokens,
-            ]
-        }
-    }
-
-    @MainActor private static var cachedDeviceToolSchemas: [[String: Any]]?
-
-    @MainActor
-    static func buildDeviceToolSchemas() -> [[String: Any]] {
-        if let cached = cachedDeviceToolSchemas { return cached }
-        let out: [[String: Any]] = AgentCoreToolCatalog.deviceTools.compactMap { rawTool in
-            guard let data = try? AppleJSONCodec.encoder.encode(rawTool),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let name = obj["name"] as? String, !name.isEmpty,
-                  !rustNativeTools.contains(name),
-                  IOSAgentHostExecutor.installedToolCapabilities[name] != nil else { return nil }
-            let effect = obj["effect"] as? String ?? "read"
-            let cap = obj["capability"] as? String ?? ""
-            let domain: String = switch cap {
-            case "files_read": "files_read"
-            case "files_write": "files_write"
-            case "network": "network"
-            default: effect == "read" ? "system" : "process"
-            }
-            return [
-                "name": name, "description": obj["description"] as? String ?? "",
-                "parameters": obj["parameters"] ?? obj["input_schema"] ?? ["type": "object", "properties": [:]],
-                "read_only": effect == "read", "domain": domain, "tier": "core",
-            ]
-        }
-        cachedDeviceToolSchemas = out
-        return out
-    }
-
     private static let pollQueue = DispatchQueue(label: "com.nola.core-agent-turn.poll", qos: .default, attributes: .concurrent)
 
     private static func pollNextEvent(pump: AppleCoreAgentTurnPump, journalOwnsText: Bool) async -> [String: Any]? {
@@ -146,42 +70,27 @@ nonisolated enum IOSCoreAgentTurnRunner {
         return try outcome.get()
     }
 
-    static func buildSystemBlocks(from contextComponents: [AgentCoreContextComponent]) -> [[String: Any]] {
-        contextComponents.enumerated().compactMap { idx, component in
-            let text: String
-            switch component.content {
-            case .string(let raw): text = raw
-            default:
-                guard let encoded = try? AppleJSONCodec.encoder.encode(component.content),
-                      let string = String(data: encoded, encoding: .utf8) else { return nil }
-                text = string
-            }
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            let trimmedID = component.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ["id": trimmedID.isEmpty ? "context_\(component.kind.rawValue)_\(idx)" : trimmedID, "text": text]
-        }
-    }
-
     static func run(
         runtime: IOSApplicationRuntime, conversationID: String, runID: String,
         userMessageID: String, assistantMessageID: String, prompt: String,
         userContentJSON: String? = nil, goalInstruction: AgentCoreJSONValue? = nil,
-        queuedMessageID: String? = nil, automationLease: IOSAutomationExecutionLease? = nil, systemPrompt: String,
-        attachments: [ModelInput.Attachment] = [], systemBlocks: [[String: Any]] = [],
-        route: [String: Any], deviceTools: [[String: Any]],
+        queuedMessageID: String? = nil, automationLease: IOSAutomationExecutionLease? = nil,
+        attachments: [ModelInput.Attachment] = [], systemBlocks: [[String: String]] = [],
+        route: [String: Any], capabilities: [AgentCoreCapability],
         healthTool: IOSHealthTool? = nil, dataTools: IOSDataSourceTools? = nil,
-        permissionProfile: String? = nil, localModelClient: LLMClient?, hostExecutor: IOSAgentHostExecutor,
+        permissionProfile: String? = nil, localModel: LocalProvider?, hostExecutor: IOSAgentHostExecutor,
+        permissionBroker: IOSAgentPermissionBroker,
         onPumpCreated: @MainActor @Sendable (AppleCoreAgentTurnPump) -> Void,
         callbacks: IOSCoreAgentTurnCallbacks
     ) async throws -> IOSCoreAgentTurnResult {
-        var tools = deviceTools.filter { ($0["name"] as? String).flatMap(IOSDataSourceTools.Tool.init(rawValue:)) == nil }
         let sources = await IOSDataSourceTools.local(dataTools, health: healthTool)
-        tools += try await sources.schemas(owner: conversationID, runtime: runtime)
+        let tools = try await sources.schemas(owner: conversationID, runtime: runtime)
         var req: [String: Any] = [
             "conversation_id": conversationID, "run_id": runID, "user_message_id": userMessageID,
             "assistant_message_id": assistantMessageID, "prompt": prompt, "resume": true,
             "mobile_safe_builtins": true, "publish_live_journal": true, "persist_user_message": true,
-            "stream": true, "route": route, "device_tools": tools, "locale": ComposerCommand.locale,
+            "stream": true, "route": route, "device_tools": tools,
+            "device_capabilities": capabilities.map(\.rawValue), "locale": ComposerCommand.locale,
             // iOS schedules data sources and tasks itself. Nothing here would ever run a Core automation.
             "disable_builtin_tools": ["automation_manage"],
         ]
@@ -195,27 +104,24 @@ nonisolated enum IOSCoreAgentTurnRunner {
         if let automationLease {
             req["automation_lease"] = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(automationLease))
         }
-        if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { req["system_prompt"] = systemPrompt }
         // Preserve the composer order, including duplicate names, in the event and model input.
         if !attachments.isEmpty { req["attachments"] = attachments.map(\.corePayload) }
         if !systemBlocks.isEmpty { req["system_blocks"] = systemBlocks }
 
         try Task.checkCancellation()
         let requestData = try JSONSerialization.data(withJSONObject: req)
-        let usesAccount = (route["model"] as? String)?.hasPrefix("chatgpt-plan:") == true
         // Starting the turn can refresh a token synchronously in Core.
         let pump: AppleCoreAgentTurnPump = try await withCheckedThrowingContinuation { continuation in
             pollQueue.async {
-                var startError: IOSChatGPTPlanError?
+                // Core says in the language of the person why a turn cannot start.
+                var reason: String?
                 let pump = runtime.withStreamHandle { application in
-                    AppleCoreAgentTurnPump(application: application, requestData: requestData) { code in
-                        if usesAccount { startError = IOSChatGPTPlanError(coreCode: code) }
-                    }
+                    AppleCoreAgentTurnPump(application: application, requestData: requestData) { reason = $0 }
                 }
                 if let pump {
                     continuation.resume(returning: pump)
-                } else if let startError {
-                    continuation.resume(throwing: startError)
+                } else if let reason {
+                    continuation.resume(throwing: IOSApplicationRuntimeError.rejected(reason))
                 } else {
                     continuation.resume(throwing: NolaError.llm(.invalidResponse(reason: "Failed to start Core agent turn pump")))
                 }
@@ -228,7 +134,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
             while true {
                 let action = try await consumeEvents(
                     pump: pump, conversationID: conversationID, runID: runID, assistantMessageID: assistantMessageID,
-                    queuedMessageID: queuedMessageID, hostExecutor: hostExecutor, callbacks: callbacks,
+                    queuedMessageID: queuedMessageID, hostExecutor: hostExecutor, permissionBroker: permissionBroker, callbacks: callbacks,
                     journalOwner: &journalOwner
                 )
                 switch action {
@@ -238,7 +144,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
                                           sources: sources, owner: conversationID, runtime: runtime)
                 case .localModel(let requestID, let systemPrompt, let prompt, let stream):
                     await handleLocalModelRequest(pump: pump, requestId: requestID, systemPrompt: systemPrompt,
-                                                  prompt: prompt, stream: stream, localModelClient: localModelClient)
+                                                  prompt: prompt, stream: stream, localModel: localModel)
                 }
             }
         }
@@ -293,7 +199,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
     @concurrent
     private static func consumeEvents(
         pump: AppleCoreAgentTurnPump, conversationID: String, runID: String, assistantMessageID: String,
-        queuedMessageID: String?, hostExecutor: IOSAgentHostExecutor, callbacks: IOSCoreAgentTurnCallbacks,
+        queuedMessageID: String?, hostExecutor: IOSAgentHostExecutor, permissionBroker: IOSAgentPermissionBroker, callbacks: IOSCoreAgentTurnCallbacks,
         journalOwner: inout IOSAssistantJournalIdentity?
     ) async throws -> PumpAction {
         var updates: JournalUpdates?
@@ -371,7 +277,9 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     }
                     return .source(reqId, tool, try? AgentCoreJSONValue(foundationValue: argsObj))
                 }
-                await Self.handleDeviceToolRequest(pump: pump, requestId: reqId, toolName: toolName, rawArguments: argsObj, sessionId: conversationID, hostExecutor: hostExecutor)
+                await Self.handleDeviceToolRequest(pump: pump, requestId: reqId, toolName: toolName,
+                    capability: (event["capability"] as? String).flatMap(AgentCoreCapability.init(rawValue:)) ?? .none,
+                    rawArguments: argsObj, hostExecutor: hostExecutor, permissionBroker: permissionBroker)
             case "local_model_request":
                 return .localModel(
                     requestID: event["request_id"] as? String ?? "",
@@ -390,6 +298,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
                 let expiry = event["expires_at_ms"] as? Int64 ?? Int64(Date().timeIntervalSince1970 * 1000) + 300_000
                 let request = IOSAgentPermissionRequest(
                     coreRequestID: reqId, callID: reqId, capabilityID: tool,
+                    capability: (event["capability"] as? String).flatMap(AgentCoreCapability.init(rawValue:)) ?? .none,
                     allowConversation: event["allow_session_grant"] as? Bool ?? false,
                     rationale: reason.isEmpty ? tool : reason, scope: AppleV2StreamEventPayload.toolArguments(in: event),
                     originKind: "core_approval", targetPreview: event["target_preview"] as? String,
@@ -427,18 +336,19 @@ nonisolated enum IOSCoreAgentTurnRunner {
     }
 
     private static func handleDeviceToolRequest(
-        pump: AppleCoreAgentTurnPump, requestId: String, toolName: String,
-        rawArguments: Any, sessionId: String, hostExecutor: IOSAgentHostExecutor
+        pump: AppleCoreAgentTurnPump, requestId: String, toolName: String, capability: AgentCoreCapability,
+        rawArguments: Any, hostExecutor: IOSAgentHostExecutor, permissionBroker: IOSAgentPermissionBroker
     ) async {
-        guard let capability = IOSAgentHostExecutor.installedToolCapabilities[toolName] else {
-            _ = pump.respond(["request_id": requestId, "is_error": true, "error_code": "unsupported_device_tool", "output": ["error": "Device tool '\(toolName)' is not installed on iOS"]])
-            return
-        }
         guard let argsVal = try? AgentCoreJSONValue(foundationValue: rawArguments), case .object = argsVal else {
             _ = pump.respond(["request_id": requestId, "is_error": true, "error_code": "invalid_arguments", "output": ["error": "invalid_arguments"]])
             return
         }
-        let result = await hostExecutor.executeBridge(callId: requestId, toolName: toolName, capability: capability, arguments: argsVal, grant: nil, sessionId: sessionId)
+        // Core asked the person already. iOS has its own question for the place and the calendar.
+        guard await permissionBroker.systemAllows(capability) else {
+            _ = pump.respond(["request_id": requestId, "is_error": true, "error_code": "permission_denied", "output": ["error": "The person did not allow this"]])
+            return
+        }
+        let result = await hostExecutor.execute(callId: requestId, toolName: toolName, capability: capability, arguments: argsVal)
         guard let encodedOutput = try? result.output.foundationValue() else {
             _ = pump.respond(["request_id": requestId, "is_error": true, "error_code": "invalid_output", "output": ["error": "invalid_output"]])
             return
@@ -491,27 +401,19 @@ nonisolated enum IOSCoreAgentTurnRunner {
 
     private static func handleLocalModelRequest(
         pump: AppleCoreAgentTurnPump, requestId: String, systemPrompt: String, prompt: String,
-        stream: Bool, localModelClient: LLMClient?
+        stream: Bool, localModel: LocalProvider?
     ) async {
-        guard let localModelClient else {
-            _ = pump.respond(["request_id": requestId, "kind": "error", "error": "On-device local model client is unavailable"])
+        guard let localModel else {
+            _ = pump.respond(["request_id": requestId, "kind": "error", "error": "The on-device model is unavailable"])
             return
         }
         do {
-            let reply: String
-            if stream {
-                let modelInput = ModelInput(dateRange: .init(start: "", end: ""), candidates: [], userPrefs: ["message": prompt, "custom_system_prompt": systemPrompt])
-                var accumulated = ""
-                let stream = await localModelClient.generateSummaryStream(input: modelInput)
-                for try await chunk in stream {
-                    if Task.isCancelled { throw CancellationError() }
-                    guard !chunk.isEmpty else { continue }
-                    accumulated += chunk
-                    _ = pump.respond(["request_id": requestId, "kind": "text_delta", "delta": chunk])
-                }
-                reply = accumulated
-            } else {
-                reply = try await localModelClient.chat(message: prompt, systemPrompt: systemPrompt, enableThinking: true, timeout: nil)
+            var reply = ""
+            for try await chunk in try await localModel.answer(prompt, systemPrompt: systemPrompt) {
+                if Task.isCancelled { throw CancellationError() }
+                guard !chunk.isEmpty else { continue }
+                reply += chunk
+                if stream { _ = pump.respond(["request_id": requestId, "kind": "text_delta", "delta": chunk]) }
             }
             _ = pump.respond(["request_id": requestId, "kind": "completed", "content": reply, "stop_reason": "stop"])
         } catch is CancellationError {

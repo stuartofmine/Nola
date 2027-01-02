@@ -412,15 +412,12 @@ class Phone:
 
     def open_manual_pairing(self):
         self.click("host_add_button")
-        sheet = self.page("models_host_scan", "models_host_photo", "models_web_host_setup_title",
-                          "models_web_host_setup_start")
-        require(find(sheet, "models_web_host_setup_lan") is None, "Manual instructions appeared before expansion")
+        sheet = self.page("models_host_scan", "models_host_photo", "models_web_host_setup_title")
         require(not any(n.get("class") == "android.widget.EditText" for n in sheet),
                 "A new pairing displayed a previous credential form")
         self.click("models_web_host_setup_title", sheet)
         nodes = self.page("models_host_scan", "models_host_photo", "models_host_url",
-                          "models_access_token", "models_save_and_verify", "models_web_host_setup_lan")
-        require(find(nodes, "models_web_host_setup_start") is None, "QR instructions crowded the manual entry form")
+                          "models_access_token", "models_save_and_verify")
         fields = [n for n in nodes if n.get("class") == "android.widget.EditText"]
         require(len(fields) == 2 and all(not field.get("text") for field in fields),
                 "New pairing reused existing credentials")

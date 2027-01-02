@@ -61,7 +61,7 @@ Most AI tools force an awkward trade-off: cloud chat apps can't safely touch you
 
 Nola's single-binary Rust agent harness (`nola run --json --atif-trajectory`) is independently evaluated on Hugging Face's [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite), which holds model weights and reasoning effort fixed across **137 real engineering tasks (411 trials)** spanning **Terminal-Bench 2.1** (87 tasks) and **DeepSWE v1.1** (50 tasks) under offline network isolation (`network_policy: deny`). Full source audit and ATIF-v1.7 trajectories are published on [**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola).
 
-- **#3 Overall (`66.9%`, 95% CI `62.0%–72.1%`)** — statistically **tied in the #1 top tier** across 30 evaluated coding-agent harnesses, ahead of reference harnesses on the same task subset (**OpenCode** `66.8%`, **Oppi** `66.0%`, **Grok Build** `65.3%`).
+- **#3 Overall (`66.9%`, 95% CI `62.0%–72.1%`)** — statistically **tied in the #1 top tier** across 30 evaluated coding-agent harnesses, level with the next harnesses on the same task subset (**OpenCode** `66.8%`, **Oppi** `66.0%`, **Grok Build** `65.3%`): the differences are well within the confidence interval.
 - **80.0% (`40/50`) on DeepSWE v1.1** and **77.4% overall** when paired with `DeepSeek-V4.1-Flash (low)` at **$0.051 / trial**.
 
 | Evaluation Slice (Fixed Open-Weight Models · 137 Tasks) | Terminal-Bench 2.1 (87) | DeepSWE v1.1 (50) | Overall Pass Rate | Notes |
@@ -187,11 +187,12 @@ nola --resume
 # Launch the local Web Host
 nola web --host 127.0.0.1 --port 5001
 
-# Install a Skill from GitHub or manage messaging channels
-nola skills install 'https://github.com/<owner>/<repo>/tree/<commit>/skills/<name>'
+# Manage messaging channels
 nola channel list
 nola channel approve telegram_local 012345
 ```
+
+To add a Skill from GitHub, ask Nola in a chat, open the Skills page of an app, or use `/skills install <owner>/<repo>` in the terminal.
 
 Inside the composer (CLI, Desktop, Web, and Mobile), use slash commands such as `/help`, `/model`, `/allow`, `/plan`, `/goal`, `/compact`, and `/edit`.
 
@@ -378,6 +379,12 @@ node --test apps/web/tests/real_browser_e2e.mjs
 Because Nola spans a shared Rust core alongside CLI, Web, Windows, macOS, iOS, and Android clients, thoroughly reviewing, cross-platform testing, and maintaining external Pull Requests requires more bandwidth than we can dedicate right now. To keep full focus on product engineering and multi-platform reliability, **Nola is open source, but does not currently accept external code contributions (Pull Requests)**—only commits from the author are merged at this stage.
 
 Bug reports, feature requests, and real-world feedback via GitHub Issues are always welcome, and you are free to fork and customize the project under the [AGPL-3.0-only license](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+
+---
+
+## Thanks
+
+Nola's structured patch parsing and its detection of dangerous commands are adapted from [OpenAI Codex](https://github.com/openai/codex) (Apache-2.0). The `soul.md` / `agents.md` / `memory.md` files of a Bot follow the convention of [OpenClaw](https://github.com/openclaw/openclaw). The public source of [OpenCode](https://github.com/anomalyco/opencode) and [pi](https://github.com/earendil-works/pi) was a reference while designing Nola. Thank you to all of these projects. Code from other projects is listed in [THIRD_PARTY_NOTICES.md](LICENSES/THIRD_PARTY_NOTICES.md).
 
 ---
 

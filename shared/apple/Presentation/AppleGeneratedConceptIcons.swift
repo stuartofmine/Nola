@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Which shared icon stands for a part of Nola. Every app uses the same.
 nonisolated enum NolaConcept: Sendable {
-    case chats, archive, connections, computers, workspace, activity, bots, experts, models, capabilities, mcp, automations, schedule, memory, sources, knowledge, settings, agent, hooks, permissions, messaging, notifications, diagnostics, about, tasks, goals, artifacts, context
+    case chats, archive, connections, computers, workspace, activity, bots, experts, models, capabilities, mcp, automations, memory, sources, knowledge, settings, agent, hooks, permissions, messaging, notifications, diagnostics, about, tasks, goals, artifacts, context
 
     var asset: String {
         switch self {
@@ -21,7 +21,6 @@ nonisolated enum NolaConcept: Sendable {
         case .capabilities: "nola-puzzle"
         case .mcp: "nola-link"
         case .automations: "nola-automation"
-        case .schedule: "nola-calendar"
         case .memory: "nola-brain"
         case .sources: "nola-data"
         case .knowledge: "nola-file"

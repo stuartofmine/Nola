@@ -32,6 +32,8 @@
 	const binding = $derived(bindings.value);
 	const current = $derived(Number((binding ? binding.value : projectedValue) ?? min));
 
+	const share = $derived(max > min && !Number.isNaN(current) ? Math.min(Math.max((current - min) / (max - min), 0), 1) : 0);
+
 	// `steps` is a count of intervals, not a step size.
 	const step = $derived(steps && steps > 0 ? (max - min) / steps : undefined);
 </script>
@@ -49,6 +51,7 @@
 		{step}
 		{disabled}
 		value={Number.isNaN(current) ? min : current}
+		style:--share={share}
 		aria-label={ariaLabel ?? label}
 		oninput={(e) => binding?.set(Number(e.currentTarget.value))}
 	/>
@@ -77,20 +80,5 @@
 		color: var(--a2ui-color-text-muted);
 		font-variant-numeric: tabular-nums;
 	}
-	input[type='range'] {
-		accent-color: var(--a2ui-accent);
-		width: 100%;
-		border: none;
-		background: transparent;
-		padding: 0;
-		border-radius: 0;
-		box-shadow: none;
-		min-height: auto;
-		cursor: pointer;
-	}
-	input[type='range']:hover,
-	input[type='range']:focus {
-		border: none;
-		box-shadow: none;
-	}
+	input { --range-fill: var(--a2ui-accent); }
 </style>

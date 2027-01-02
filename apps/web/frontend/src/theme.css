@@ -91,7 +91,7 @@
     --scrim-bottom: linear-gradient(0deg, var(--canvas), transparent);
     --group-edge: var(--row-divider);
     --focus-ring: color-mix(in srgb, var(--info) 18%, transparent);
-    --control-hit-size: 34px;
+    --control-hit-size: 34px; --tab-size: 28px;
     --radius: 18px; --field-radius: 10px; --button-radius: 8px; --panel-radius: 16px;
     --radius-control: var(--field-radius); --radius-panel: var(--panel-radius); --radius-card: 20px; --radius-message: 20px; --radius-floating: 26px;
     --text-micro: 0.6875rem; --text-caption: 0.75rem; --text-button: 0.8125rem; --text-detail: .8125rem; --text-panel: 0.875rem; --text-section: 0.9375rem; --text-body: 0.9375rem; --text-prose: 0.96875rem; --text-dialog: 1.0625rem; --text-heading: 1.25rem; --text-title: 1.5rem; --section-space: 20px;
@@ -236,7 +236,7 @@ p { margin: 6px 0; } .muted, small { color: var(--muted); }
 .tabs {
     display: flex; flex-wrap: wrap; max-width: 100%; gap: 2px; justify-self: start;
     background: var(--glass-track-bg); box-shadow: inset 0 0 0 1px var(--glass-track-border);
-    padding: 3px; border-radius: calc(var(--tab-size) / 2 + 3px); --tab-size: 28px;
+    padding: 3px; border-radius: calc(var(--tab-size) / 2 + 3px);
 }
 .tabs button {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -301,6 +301,18 @@ input[type='checkbox'][role='switch']:checked { background: var(--switch-on); bo
 input[type='checkbox'][role='switch']:checked::after { transform: translateX(16px); }
 input[type='checkbox'][role='switch']:checked:dir(rtl)::after { transform: translateX(-16px); }
 input[type='checkbox'][role='switch']:disabled { opacity: 0.55; cursor: not-allowed; }
+/* A thin line and a round white knob, as on the Mac and the phones. `--share` is the filled part, from 0 to 1. */
+input[type='range'] { --filled: calc(var(--share, 0) * (100% - 20px) + 10px); appearance: none; -webkit-appearance: none; width: 100%; height: 22px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; cursor: pointer; }
+input[type='range']:is(:hover, :focus) { border: 0; box-shadow: none; outline: none; }
+input[type='range']:disabled { opacity: .55; cursor: not-allowed; }
+input[type='range']::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--range-fill, var(--info)) var(--filled), var(--switch-off) var(--filled)); }
+input[type='range']:dir(rtl)::-webkit-slider-runnable-track { background: linear-gradient(to left, var(--range-fill, var(--info)) var(--filled), var(--switch-off) var(--filled)); }
+input[type='range']::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; margin-top: -8px; box-sizing: border-box; width: 20px; height: 20px; border: .5px solid rgb(0 0 0 / .14); border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 3px rgb(0 0 0 / .28); }
+input[type='range']::-moz-range-track { height: 4px; border-radius: 2px; background: var(--switch-off); }
+input[type='range']::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--range-fill, var(--info)); }
+input[type='range']::-moz-range-thumb { box-sizing: border-box; width: 20px; height: 20px; border: .5px solid rgb(0 0 0 / .14); border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 3px rgb(0 0 0 / .28); }
+input[type='range']:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--info); outline-offset: 2px; }
+input[type='range']:focus-visible::-moz-range-thumb { outline: 2px solid var(--info); outline-offset: 2px; }
 details.disclosure > summary { list-style: none; width: 100%; min-height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-radius: var(--radius-control); background: var(--panel); border: 1px solid var(--glass-rim); font-size: .875rem; font-weight: 550; box-sizing: border-box; }
 details.disclosure > summary::-webkit-details-marker, summary.disclosure-toggle::-webkit-details-marker { display: none; }
 summary.disclosure-toggle { display: flex; align-items: center; gap: 8px; list-style: none; }
@@ -391,9 +403,9 @@ dialog h3, .management-content dialog h3 { font-size: var(--text-panel); font-we
 .nola-generative-surface button.a2ui-button:not(.primary):not(.borderless):hover:not(:disabled) { background: var(--choice-hover-bg); border-color: var(--choice-hover-border); }
 .nola-generative-surface button.a2ui-button.primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; border-radius: 12px; }
 .nola-generative-surface button.a2ui-button.primary:hover:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
-.nola-generative-surface .options.chips button.chip { background: var(--choice-bg); border-color: var(--choice-border); border-radius: 12px; padding: 0.4rem 0.85rem; }
-.nola-generative-surface .options.chips button.chip:hover:not(:disabled) { background: var(--choice-hover-bg); border-color: var(--choice-hover-border); }
-.nola-generative-surface .options.chips button.chip.selected, .nola-generative-surface .options.chips button.chip.selected:hover:not(:disabled) { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; }
+.nola-generative-surface .options.chips button.chip { border-radius: 12px; padding: 0.4rem 0.85rem; }
+.nola-generative-surface .options.chips button.chip:not(.selected) { background: var(--choice-bg); border-color: var(--choice-border); }
+.nola-generative-surface .options.chips button.chip:not(.selected):hover:not(:disabled) { background: var(--choice-hover-bg); border-color: var(--choice-hover-border); }
 dialog.a2ui-modal { background: var(--dialog-bg); border-color: var(--dialog-border); border-radius: 20px; box-shadow: var(--dialog-shadow); }
 dialog.a2ui-modal::backdrop { background: rgb(0 0 0 / .48); backdrop-filter: var(--scrim-filter); -webkit-backdrop-filter: var(--scrim-filter); }
 dialog.a2ui-modal .dismiss button { background: var(--choice-bg); border-color: var(--choice-border); border-radius: 12px; }
@@ -411,17 +423,23 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 .management-content :where(.card) { background: var(--group-bg); border-color: transparent; box-shadow: none; }
 .management-content form.card { background: var(--surface); padding: 20px; border-color: var(--hairline); border-radius: var(--panel-radius); }
 .management-content :where([role='alert']) { overflow-wrap: anywhere; }
+/* A finger needs the same room on a tablet as on a phone. */
+@media (pointer: coarse), (max-width: 760px) {
+    :root { --control-hit-size: 44px; --tab-size: 44px; --button-radius: 12px; --text-button: .9375rem; }
+    button, .button { min-height: 44px; }
+    input, textarea { font-size: max(16px, 1rem); }
+}
 @media (max-width: 760px) {
-    :root { --control-hit-size: 44px; --button-radius: 12px; --text-button: .9375rem; --text-section: 1.0625rem; --text-body: 1.0625rem; --text-prose: 1.0625rem; --text-title: 1.75rem; --section-space: 18px; }
+    select { font-size: max(16px, 1rem); }
+    :root { --text-section: 1.0625rem; --text-body: 1.0625rem; --text-prose: 1.0625rem; --text-title: 1.75rem; --section-space: 18px; }
     .workspace { grid-template-columns: 1fr; } .sidebar { padding: 12px; border-inline-end: 0; border-bottom: 1px solid var(--border); }
     .sidebar .brand { padding: 0 8px 8px; }
     .sidebar nav { display: flex; overflow: auto; }
     .sidebar nav a { white-space: nowrap; }
     .fields { grid-template-columns: 1fr; } .content, .page-header { padding: 16px; }
-    button, .button { min-height: 44px; } .tabs { --tab-size: 44px; }
     .tabs.fill-phone { display: flex; flex-wrap: nowrap; width: 100%; }
     .tabs.fill-phone > button { flex: 1 1 max-content; min-width: 0; padding-inline: 6px; text-wrap: balance; white-space: normal; overflow-wrap: anywhere; hyphens: auto; line-height: 1.25; }
-    input, select, textarea { font-size: max(16px, 1rem); } dialog { padding: 16px; }
+    dialog { padding: 16px; }
     .management-content { padding-top: 4px; } .page-header { padding-top: 8px; padding-bottom: 20px; }
 }
 @media (max-width: 760px) {
@@ -443,7 +461,6 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
     display: inline-flex; align-items: center; gap: 4px; min-height: 44px; margin-inline-start: -6px; padding-block: 4px; padding-inline: 0 12px;
     border: 0; background: transparent; box-shadow: none; color: var(--content); font-size: var(--text-body); font-weight: 500;
 }
-@media (pointer: coarse) { :root { --control-hit-size: 44px; --button-radius: 12px; --text-button: .9375rem; } }
 @media (forced-colors: active) {
     :focus-visible { outline: 2px solid Highlight !important; outline-offset: 2px; }
     button, .button, input, select, textarea { border-color: ButtonText; }

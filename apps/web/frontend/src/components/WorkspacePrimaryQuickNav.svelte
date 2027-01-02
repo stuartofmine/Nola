@@ -6,11 +6,9 @@
 
     let {
         selectedPath = '',
-        compact = false,
         onopen,
     }: {
         selectedPath?: string;
-        compact?: boolean;
         onopen: (path: string) => void;
     } = $props();
 
@@ -35,14 +33,14 @@
     }
 </script>
 
-<nav class="primary-quick-nav" class:compact aria-label={t($locale, 'shell.quickNav.label')}>
+<nav class="primary-quick-nav" aria-label={t($locale, 'shell.quickNav.label')}>
     {#each workspaceDestinations as destination (destination.path)}
         {@const { path, icon, labelKey } = destination}
         {@const label = t($locale, labelKey)}
         <a href={path} title={label} aria-label={label} aria-current={isAtDestination(destination, pathname) ? 'page' : undefined}
             onpointerenter={() => warmRoute(path)} onclick={event => handleLinkClick(event, path)}>
             <PrototypeIcon name={icon} size={16} />
-            {#if !compact}<span>{label}</span>{/if}
+            <span>{label}</span>
         </a>
     {/each}
 </nav>
@@ -54,10 +52,6 @@
         padding-bottom: 8px;
         border-bottom: 1px solid var(--hairline);
         flex: none;
-    }
-    .primary-quick-nav.compact {
-        justify-items: center;
-        gap: 4px;
     }
     a {
         display: flex;
@@ -81,16 +75,8 @@
     a[aria-current='page']:hover :global(svg) {
         color: var(--accent, var(--primary));
     }
-    .primary-quick-nav.compact a {
-        justify-content: center;
-        width: 34px;
-        height: 34px;
-        padding: 0;
-        border-radius: 10px;
-    }
     @media (pointer: coarse) {
         .primary-quick-nav a { min-height: 44px; }
-        .primary-quick-nav.compact a { min-width: 44px; }
     }
     a span {
         min-width: 0;

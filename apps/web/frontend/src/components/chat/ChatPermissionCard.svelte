@@ -2,7 +2,7 @@
     import { locale, t } from '../../lib/i18n';
     import { classifyToolStage, commandNote, commandPayload } from '../../lib/executionStages';
     import ToolPayloadCopy from './ToolPayloadCopy.svelte';
-    import { permissionTarget, type V2PermissionPrompt, type V2PermissionResolution } from '../../lib/v2Chat';
+    import type { V2PermissionPrompt, V2PermissionResolution } from '../../lib/v2Chat';
 
     let {
         prompt,
@@ -33,7 +33,7 @@
             key !== 'command' && key !== 'cmd' && !(key === 'description' && note));
         return { command: payload.command, note, options: options.length ? JSON.stringify(Object.fromEntries(options), null, 2) : '' };
     });
-    const target = $derived(review?.command || prompt.targetPreview || permissionTarget(prompt));
+    const target = $derived(review?.command || prompt.targetPreview);
     // Core writes some targets for people, such as the tasks for other agents. The rest is a command,
     // a path or the tool and its arguments.
     const prose = $derived(!review && !!target?.includes('\n') && !target.startsWith(`${prompt.tool} `));

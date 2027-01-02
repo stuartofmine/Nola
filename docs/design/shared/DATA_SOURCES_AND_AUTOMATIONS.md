@@ -85,9 +85,9 @@ flowchart LR
 | `manual` | 仅手动 / Webhook 触发 | 空调度（后台不自动定时触发，随时支持手动或 Webhook 触发） | 否 |
 
 ### 4.2 扩展执行形态、入站 Webhook 触发与消息通道推送
-1. **入站 Webhook 触发端点**：`POST /api/automations/{id}/trigger`（与 `/api/scheduled-actions/{id}/run-now` 共用安全执行管线），支持外部系统传入可选 `promptOverride` 与 `payload` JSON 注入上下文并立即触发执行。
+1. **入站 Webhook 触发端点**：`POST /api/automations/{id}/trigger`（与 `/api/scheduled-actions/{id}/run-now` 共用安全执行管线），支持外部系统传入可选 `promptOverride` 与 `payload` JSON 注入上下文并立即触发执行。执行失败时 `/trigger` 返回 400，`/run-now` 返回 200 并在 `receipt` 中写明结果；仍在执行时返回 202。
 2. **`data_source`（数据源监控）格式**：运行 Agent 提示词前，自动调用 `index_data_source(&store, source_id)` 刷新最新索引并注入刷新摘要，再让 Agent 基于 `document_search` 总结变化（例如定时同步 Gmail 收件箱并生成每日重要邮件简报）。
-3. **`webhook`（Webhook 外发）格式**：通过 SSRF 安全的有界 HTTP POST 将 `{ automationId, name, prompt, payload, triggeredAt }` 推送至目标地址并记录响应摘要。
+3. **`webhook`（Webhook 外发）格式**：通过 SSRF 安全的有界 HTTP POST 将 `{ automationId, name, prompt, scheduledAt, triggeredAt }`（触发时传入的 `payload` 附在 `prompt` 末尾） 推送至目标地址并记录响应摘要。
 4. **结果自动推送（`notifyChannelId`）**：执行成功或失败后，若配置了 `notifyChannelId`，自动从加密 Vault 读取通道密钥并通过 `send_channel_message` 推送摘要至 Slack / Discord / Telegram / 企业微信 / 飞书 / 钉钉 / WhatsApp / Email / Webhook。
 
 ---

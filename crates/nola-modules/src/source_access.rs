@@ -400,14 +400,6 @@ fn validate_grants(
 }
 
 /// A legacy full replacement also replaces selections written by individual-source clients.
-pub fn replace_conversation_bindings(
-    store: &Store,
-    owner: &str,
-    bindings: &Value,
-) -> Result<(), Failure> {
-    replace_conversation_bindings_for_model(store, owner, bindings, true)
-}
-
 pub fn replace_conversation_bindings_for_model(
     store: &Store, owner: &str, bindings: &Value, cloud: bool,
 ) -> Result<(), Failure> {

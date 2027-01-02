@@ -42,6 +42,9 @@ pub struct McpServerConfig {
     pub oauth_client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub oauth_scopes: Vec<String>,
+    /// How long one tool call may take.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "timeoutMs")]
+    pub timeout_ms: Option<u64>,
 }
 
 /// Persisted long-term memory entry indexed by FTS5.

@@ -91,8 +91,6 @@ class SecureTokenStore @Inject constructor(
         return "$WEB_HOST_TOKEN_PREFIX$normalized"
     }
 
-    fun readBackendAccessToken(): String? = readSecret(BACKEND_ACCESS_TOKEN)
-
     fun saveModelAccountSecret(reference: String, value: String): Boolean {
         require(reference.startsWith("android-model:"))
         return saveSecret(reference,value)
@@ -105,30 +103,7 @@ class SecureTokenStore @Inject constructor(
         require(reference.startsWith("android-model:"))
         deleteSecret(reference)
     }
-    fun pruneModelAccountSecrets(referenced: Set<String>) {
-        val orphans = preferences.all.keys.filter { it.startsWith("android-model:") && it !in referenced }
-        if (orphans.isEmpty()) return
-        val editor = preferences.edit()
-        orphans.forEach { editor.remove(it) }
-        editor.apply()
-    }
-    fun clearModelAccountSecrets() {
-        pruneModelAccountSecrets(emptySet())
-    }
-
     fun saveLocalModelApiKey(apiKey: String): Boolean = saveSecret(LOCAL_MODEL_API_KEY, apiKey)
-
-    fun deleteLocalModelApiKey() = deleteSecret(LOCAL_MODEL_API_KEY)
-
-    fun clearAll() {
-        preferences.edit().clear().commit()
-        synchronized(keyLock) {
-            runCatching {
-                val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-                if (store.containsAlias(KEY_ALIAS)) store.deleteEntry(KEY_ALIAS)
-            }
-        }
-    }
 
     private fun saveSecret(name: String, value: String): Boolean = runCatching {
         if (value.isBlank()) {
@@ -212,7 +187,6 @@ class SecureTokenStore @Inject constructor(
         const val WEB_HOST_TOKEN_PREFIX = "web_host_token:"
         const val RELAY_PAIRING_URL_PREFIX = "relay_pairing_url:"
         val RELAY_ORIGIN = Regex("http://relay-[a-z2-7]{52}[.]localhost")
-        const val BACKEND_ACCESS_TOKEN = "backend_access_token"
         const val LOCAL_MODEL_API_KEY = "local_model_api_key"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val NONCE_BYTES = 12

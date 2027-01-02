@@ -120,6 +120,13 @@ export function t(language: Locale, key: string, params: Record<string, string |
         Object.hasOwn(params, name) ? String(params[name]) : token);
 }
 
+/** Why a reply ended early. Core names the reason, and every client shows the same words. */
+export function replyEnding(language: Locale, reason = ''): string {
+    const key = `replyEnd.${reason}`;
+    const words = t(language, key);
+    return words === key ? t(language, 'replyEnd.other') : words;
+}
+
 function notifyDesktopLocale(language: Locale) {
     if (typeof window === 'undefined') return;
     const desktop = (window as Window & { NolaDesktop?: { setLocale?: (locale: string) => Promise<unknown> } }).NolaDesktop;

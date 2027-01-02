@@ -10,7 +10,9 @@
 "common.discard" = "Discard";
 "health.dashboard.day" = "Day";
 "chat.context.partial_save" = "Some changes were saved. Your remaining edits are retained; retry Save to finish.";
-"chat.more_settings.immediate_changes" = "Changes on this page take effect immediately. Model parameter editors have their own Save action.";
+"chat.context.notes_changed_elsewhere" = "This text was also changed elsewhere. Your version is still here.";
+"chat.context.notes_use_mine" = "Use mine";
+"chat.context.notes_see_other" = "See the other version";
 "chat.context.knowledge.draft_footer" = "Keep this conversation’s facts, decisions, constraints, and unresolved items. Choose Save to apply changes.";
 "scheduled_actions.history.unavailable" = "Run history is unavailable. Retry when local storage is ready.";
 "personal.intelligence.clear.failed" = "Could not clear learned data. Retry when local storage is ready.";
@@ -97,7 +99,6 @@
 "model_downloader.error.file_download_failed_after_retries_format" = "Failed to download %1$@ after %2$d retries.";
 "model_downloader.error.unable_to_open_file" = "Unable to open file.";
 
-"unified_storage.error.invalid_candidate_index" = "Invalid candidate index.";
 
 "health_data_source.error.deallocated" = "HealthDataSource was deallocated.";
 
@@ -333,10 +334,6 @@
 "common.save" = "Save";
 
 /* Prompt templates - additional */
-"autogen.PromptTemplateService.summary_name" = "Summary Template";
-"autogen.PromptTemplateService.summary_description" = "Summary template for text/content summarization";
-"autogen.PromptTemplateService.reminder_name" = "Reminder Template";
-"autogen.PromptTemplateService.reminder_description" = "Template for event reminders and notification generation";
 "common.name" = "Name";
 "settings.local_data_size" = "Local data size";
 "chat.title" = "Chat";
@@ -411,10 +408,6 @@
 "scheduled_actions.overview.status.partial" = "Partial";
 "scheduled_actions.overview.status.skipped" = "Skipped";
 "scheduled_actions.overview.status.failed" = "Failed";
-"scheduled_actions.run_status.answered" = "Answered";
-"scheduled_actions.run_status.action_completed" = "Action completed";
-"scheduled_actions.run_status.incomplete" = "Incomplete";
-"scheduled_actions.run_status.blocked" = "Blocked";
 "scheduled_actions.run_status.cancelled" = "Cancelled";
 "scheduled_actions.run_now" = "Run Now";
 "scheduled_actions.running" = "Running…";
@@ -474,8 +467,8 @@
 "common.confirm" = "Confirm";
 
 "model.parameters.tokens_format" = "%d tokens";
-"model.parameters.show_thinking" = "Show model reasoning (thinking)";
-"model.parameters.stream_output" = "Stream output";
+"model.parameters.think_first" = "Think before answering";
+"model.parameters.think_first.hint" = "The model works out its answer first. Slower, often better.";
 "model.parameters.reset_defaults" = "Reset to defaults";
 "model.parameters.navigation_title_format" = "%@ Parameters";
 
@@ -493,15 +486,6 @@
 "urlsources.url_field" = "URL";
 
 /* AUTOGEN: UI hardcoded → localized */
-"autogen.MLXTestView.1d5258bc" = "Using model: Qwen3 4B (local file)";
-"autogen.MLXTestView.48457675" = "Preparing to run local inference (MLX)...";
-"autogen.MLXTestView.f2cd5ae9" = "Team meeting";
-"autogen.MLXTestView.c36f20a6" = "Starting summary generation...";
-"autogen.MLXTestView.e051e4e6" = "Inference completed: total time %.2fs";
-"autogen.MLXTestView.c2d273a2" = "Inference timeout: generation took over 90s; consider reducing maxTokens or using a faster model";
-"autogen.MLXTestView.73754ade" = "Submit weekly report";
-"autogen.MLXTestView.6849b829" = "Error: model not downloaded";
-"autogen.MLXTestView.4949e39c" = "Project discussion";
 "autogen.NotificationDetailView.28ff5ffe" = "Health";
 "autogen.NotificationDetailView.1a26edf9" = "Other";
 "autogen.NotificationDetailView.640e8fc4" = "Scheduled action (URL)";
@@ -512,8 +496,6 @@
 "autogen.NotificationDetailView.ec7b537e" = "Custom task";
 "autogen.ModelDownloadView.e0dab22b" = "Download failed";
 "autogen.ModelDownloadView.238c0cc1" = "Failed to delete model";
-"autogen.LLMClient.d01e6a95" = "(No response)";
-"autogen.ModelService.e09bb0e6" = "Simulator detected — using placeholder local provider instead of MLX";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource enabled";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource disabled";
 "autogen.ServiceContainer.4d294c08" = "HealthKit authorization failed";
@@ -532,10 +514,6 @@
 "autogen.DataManager.640e954b" = "Start clear all data";
 "autogen.DataManager.9e60996c" = "Clearing local file storage failed";
 "autogen.DataManager.f56bfab6" = "All data cleared";
-"autogen.DataManager.2707fc27" = "Start export HealthKit data";
-"autogen.DataManager.72b82bb2" = "HealthKit metric data added";
-"autogen.DataManager.7e09322c" = "HealthKit data export succeeded";
-"autogen.DataManager.f97c62e7" = "HealthKit data export failed";
 "autogen.DataManager.19498a0c" = "Keychain cleared";
 "autogen.MedicationService.a563fd56" = "Loading local index";
 "autogen.MedicationService.9bb13bb1" = "Local medication data not found (medications.json)";
@@ -585,8 +563,6 @@
 "autogen.NotificationService.7d112e59" = "Notification sent";
 "autogen.NotificationService.337bdb4b" = "Skip duplicate scheduled notification";
 "autogen.NotificationService.ac4ec9aa" = "Notification canceled";
-"autogen.NotificationService.70ee1939" = "All notifications cleared";
-"autogen.NotificationService.ccb981dd" = "Notification history cleared";
 "autogen.NotificationService.cbd8dc66" = "Notification categories configured";
 "autogen.NotificationService.24221727" = "🚨 Nola Important Reminder";
 "autogen.NotificationService.b92a5a6b" = "💡 Nola Reminder";
@@ -621,8 +597,6 @@
 "autogen.DataSourceTypes.3684772e" = "Sync events from your system calendar so you never miss important meetings or activities.";
 "autogen.DataSourceTypes.b186e113" = "Integrate Reminders to keep todos under control and ensure important tasks are completed on time.";
 "autogen.DataSourceTypes.18c3106d" = "Analyze Health data and provide personalized suggestions to help you maintain healthy habits.";
-"autogen.URLFetcherService.5a5f0ecf" = "Non-HTTPS URL";
-"autogen.URLFetcherService.371f0e30" = "Add data source";
 "autogen.URLFetcherService.c40ac45d" = "Delete data source";
 "autogen.URLFetcherService.5067150c" = "Update data source";
 "autogen.URLFetcherService.760bf4a9" = "Invalid URL — skipping history append";
@@ -649,18 +623,6 @@
 "autogen.DataSourcePermissionManager.93633305" = "Restricted";
 "autogen.DataSourcePermissionManager.beff4a1c" = "Unavailable";
 "autogen.DataSourcePermissionManager.30b06e2f" = "This device does not support HealthKit";
-"autogen.PromptTemplateService.bee8164c" = "Date range (e.g. 2025-11-11 to 2025-11-18)";
-"autogen.PromptTemplateService.f29b6953" = "Event list (JSON format)";
-"autogen.PromptTemplateService.7864544e" = "Desired number of returned items";
-"autogen.PromptTemplateService.ccea14b5" = "User preferences (JSON)";
-"autogen.PromptTemplateService.ce9829e6" = "Extra context (RAG retrieval results)";
-"autogen.PromptTemplateService.ccb412b9" = "Generate prompt";
-"autogen.PromptTemplateService.db4dd68f" = "Template is empty";
-"autogen.PromptTemplateService.5a6d1c7f" = "Template too long (exceeds 10000 characters)";
-"autogen.PromptTemplateService.dddd7bf6" = "Birthday reminder template";
-"autogen.PromptTemplateService.9c2f12d3" = "Template specifically for birthday reminders";
-"autogen.PromptTemplateService.1f17e67f" = "To-do task template";
-"autogen.PromptTemplateService.a85c7a56" = "To-do priority sorting template";
 "autogen.Scheduler.abcf95e0" = "Background task handler not set (Scheduler not initialized; BGTask callbacks will be dropped)";
 "autogen.Scheduler.e74c7118" = "Background processing handler not set (Scheduler not initialized; BGTask callbacks will be dropped)";
 "autogen.Scheduler.0f36e286" = "Background task registered successfully";
@@ -676,9 +638,6 @@
 "autogen.Scheduler.67c471a2" = "Scheduling background processing task (BGProcessing)";
 "autogen.Scheduler.61d32f61" = "Next background processing task scheduled";
 "autogen.Scheduler.141780c1" = "Background processing scheduling failed";
-"autogen.Scheduler.af60885d" = "Manual trigger: generate summary";
-"autogen.Scheduler.0df7a9f3" = "Manual run: no scheduled URL actions configured";
-"autogen.Scheduler.700374cd" = "Manually running scheduled URL actions";
 "autogen.Scheduler.c17e8c5b" = "Manual run: scheduled URL action not found";
 "autogen.Scheduler.f7092ea4" = "Manual run: action not enabled";
 "autogen.Scheduler.04018530" = "Manual run: action has no schedule configured";
@@ -695,13 +654,7 @@
 "autogen.Scheduler.7704a080" = "Processing task triggered too early — waiting until scheduled time";
 "autogen.Scheduler.1c5c5747" = "Preparing to execute scheduled URL actions in background processing task";
 "autogen.Scheduler.1c099943" = "Background processing task completed";
-"autogen.Scheduler.a43d1f16" = "No events — skipping summary";
-"autogen.Scheduler.d01983b8" = "Preprocessing completed";
-"autogen.Scheduler.d157c0c2" = "Candidates after rule filtering";
-"autogen.Scheduler.a15945a4" = "Currently in quiet hours — skipping notifications";
-"autogen.Scheduler.67db48b7" = "LLM generate summary completed";
 "autogen.Scheduler.7cb0753d" = "Failed to save ProcessedEvent";
-"autogen.Scheduler.30b349b6" = "LLM generate summary failed";
 "autogen.Scheduler.410abcf5" = "In quiet hours: only fetch scheduled URL sources, do not generate report notifications";
 "autogen.Scheduler.9f973728" = "Failed to fetch scheduled URL source";
 "autogen.Scheduler.1118cd82" = "Scheduled URL source has no events — skipping report";
@@ -712,12 +665,10 @@
 "autogen.Scheduler.b6c248fa" = "Failed to save scheduled action report event";
 "autogen.Scheduler.9046455a" = "Scheduled URL report notification sent";
 "autogen.Scheduler.1876ea54" = "Failed to generate scheduled URL report";
-"autogen.Scheduler.7b6411d9" = "Periodic data source analysis (placeholder, to be implemented)";
 
 /* Chat localization expansion */
 "chat.more_settings.model.not_selected" = "No model selected";
 "chat.more_settings.title" = "More Settings";
-"chat.more_settings.response_style" = "Response style";
 "chat.more_settings.temperature.hint" = "Higher values increase creativity; lower values improve stability.";
 "chat.more_settings.top_p.hint" = "Controls the cumulative probability mass of candidate tokens.";
 "chat.more_settings.model_output.header" = "Model and output";
@@ -737,9 +688,6 @@
 "chat.attachments.analysis_default" = "Please analyze based on the attachments.";
 "chat.attachment.open_format" = "Open attachment %@";
 
-"prompt.response_style.professional" = "Professional";
-"prompt.response_style.casual" = "Casual";
-"prompt.response_style.playful" = "Playful";
 
 "chat.host_skill.default_name" = "Host Skill";
 "chat.host_skill.description_prefix" = "From Web host.";
@@ -752,8 +700,6 @@
 "chat.context.documents.host.disabled" = "Host disabled";
 "chat.context.mcp.host.header" = "Host MCP";
 "chat.context.mcp.host.footer" = "Connection, authorization, and capability discovery are managed by the host; this device shows what is available to this conversation.";
-"chat.context.mcp.host.connected" = "Connected";
-"chat.context.mcp.host.unavailable" = "Unavailable";
 "chat.context.mcp.host.catalog_count" = "Capability catalog · %d items";
 "chat.context.mcp.host.tools" = "Tools";
 "chat.context.mcp.host.resources" = "Resources";
@@ -762,12 +708,10 @@
 "chat.attachments.type.image" = "Image";
 "chat.attachments.type.document" = "Document";
 "chat.attachments.display_line_format" = "%@: %@ (%@)";
-"chat.model.missing_config_notice" = "Model is not fully configured: add Base URL, upstream model ID, and API Key";
 "chat.web_host.missing_config_notice" = "The host is not configured. Pair this device from Nola on your Mac before using host tools.";
 "chat.web_host.auth_failed" = "Host authentication failed: %@";
 "chat.web_host.connection_failed" = "Cannot connect to host %@. Open Nola on your Mac, enable device connections, and confirm both devices are on the same network.";
 "chat.agent.permission_inactive" = "This approval request is no longer active.";
-"chat.agent.permission_resume_failed" = "The conversation is no longer available, so the authorized host tool run could not resume.";
 "chat.model.local" = "Local model";
 "chat.model.web_backend" = "Host";
 "chat.model.cloud" = "Cloud model";
@@ -799,8 +743,6 @@
 "chat.suggest.schedule" = "Plan today around my schedule and priorities";
 "chat.suggest.translate" = "Analyze my uploaded file and extract facts and implications";
 
-"model.parameters.response_style" = "Response style";
-"model.parameters.response_style.hint" = "Only the selected response-style prompt is injected into the system prompt. You can also switch per conversation.";
 "model.parameters.seed.optional" = "Seed (optional)";
 "model.parameters.stop_sequences" = "Stop sequences, one per line";
 "model.parameters.stop_sequences.hint" = "Leave Seed and stop sequences blank unless your model and protocol support them.";
@@ -860,8 +802,6 @@
 "chat.host_tool.status.permission_required" = "Confirmation required";
 "chat.host_tool.status.running" = "Running";
 "chat.host_tool.status.succeeded" = "Completed";
-"chat.web_agent.summary.done" = "Done";
-"chat.web_agent.summary.error_format" = "\nError: %@\n";
 "common.frequency.daily" = "Daily";
 "common.frequency.weekly" = "Weekly";
 "common.no.zh" = "No";
@@ -902,6 +842,7 @@
 "model.center.use" = "Use";
 "model.parameters.behavior" = "Repetition and penalties";
 "model.parameters.cloud_title" = "Cloud model parameters";
+"model.parameters.custom_system_prompt" = "Custom System Prompt";
 "model.parameters.custom_system_prompt.hint" = "Optional: appended after the built-in system prompt. Use stable long-term preferences such as output format, tone, and priorities.";
 "model.parameters.frequency_penalty" = "Frequency penalty";
 "model.parameters.limits" = "Context and output";
@@ -911,7 +852,6 @@
 "model.parameters.output" = "Output control";
 "model.parameters.presence_penalty" = "Presence penalty";
 "model.parameters.repetition_penalty" = "Repetition penalty";
-"model.parameters.show_thinking.hint" = "Shows available reasoning summaries. Turning this off does not change the selected reasoning effort.";
 "notification.detail.field.created_at" = "Created at";
 "notification.detail.field.dedupe_key" = "Dedupe key";
 "notification.detail.field.delivered_at" = "Delivered at";
@@ -1099,7 +1039,6 @@
 "scheduled.timeline.history" = "Run history";
 
 "chat.scope.current_conversation" = "This conversation";
-"chat.scope.across_conversations" = "Across conversations";
 
 // MARK: - First-run guide v2
 "onboarding.guide.runtime.auto" = "Model connections";
@@ -1162,9 +1101,6 @@
 /* macOS extensions center */
 
 /* Chat Skill and MCP deletion */
-"chat.context.delete" = "Delete";
-"chat.context.skills.delete_title" = "Delete this Skill?";
-"chat.context.skills.delete_message" = "It will no longer be injected into future conversations.";
 
 /* macOS extension detail and Chrome manager */
 
@@ -1184,7 +1120,6 @@
 "Pause" = "Pause";
 "Resume" = "Resume";
 "Logs Paused" = "Logs Paused";
-"Detailed" = "Detailed";
 "%lld entries" = "%lld entries";
 "Level" = "Level";
 "All" = "All";
@@ -1481,7 +1416,6 @@
 "chat.host_pairing.verified" = "Verified";
 "chat.host_pairing.unverified" = "Not verified";
 "chat.more_settings.scope.current" = "Context and memory";
-"chat.more_settings.conversation.header" = "This conversation";
 
 "chat.permission.validity.choice" = "Choose once or this conversation";
 
@@ -1566,9 +1500,6 @@
 "The result is still unconfirmed. Refresh before trying again." = "The result is still unconfirmed. Refresh before trying again.";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again.";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "The operation conflicted with a newer revision of %@ (%llu expected, %llu current).";
-"chat.context.auxiliary.refresh_unavailable" = "Local state loaded; the current model adapter cannot refresh original auxiliary sources.";
-"chat.context.auxiliary.refresh_report" = "Auxiliary sources: refreshed %d, still unconfirmed %d, other hosts skipped %d, failed %d.";
-"chat.context.auxiliary.refresh_more" = "More sources remain; reload again for the next batch.";
 "Some attachments could not be restored. Please attach them again." = "Some attachments could not be restored. Please attach them again.";
 "This draft changed in another window. Your local edits are kept; copy them before reopening the draft." = "This draft changed in another window. Your local edits are kept; copy them before reopening the draft.";
 "This draft was deleted or submitted in another window. Your local edits are kept but cannot overwrite it." = "This draft was deleted or submitted in another window. Your local edits are kept but cannot overwrite it.";
@@ -1621,7 +1552,6 @@
 "chat.context.host.unconfirmed" = "Host context maintenance could not be confirmed. Reload the Host state before trying again.";
 "chat.context.host.compacted" = "Context compacted.";
 "chat.context.host.no_history" = "No space saved. Conversation unchanged.";
-"chat.context.compact.completed" = "Context maintenance completed.";
 
 /* Localization coverage for current runtime UI. */
 "@" = "@";
@@ -1648,11 +1578,6 @@
 
 /* Conversation settings labels and host status */
 "chat.more_settings.permission_mode" = "Permission mode";
-"chat.more_settings.scope.intelligence" = "Personal intelligence";
-"chat.more_settings.scope.skills" = "Skills library";
-"chat.more_settings.intelligence.header" = "Intelligence and knowledge";
-"chat.more_settings.intelligence.footer" = "Personal intelligence learns across conversations. Skills are reusable capabilities available throughout the app.";
-"chat.more_settings.scope.global" = "Global app settings";
 "chat.more_settings.model_output.advanced" = "Advanced model defaults";
 "chat.more_settings.computer_use.title" = "Computer-use host";
 "chat.more_settings.computer_use.capacity" = "Desktop tools";
@@ -1719,7 +1644,6 @@
 "experts.savedModelUnavailable" = "Saved model (unavailable)";
 
 
-"experts.templateUnavailable" = "The selected template is no longer readable.";
 
 "work.tools.title" = "Current work";
 
@@ -1744,17 +1668,11 @@
 "Model route changed" = "The model or account changed. Check your selection and try again.";
 "Model request recorded" = "Model request recorded";
 
-"prompt.templates.error.missing" = "The selected template is unavailable. Choose an available template.";
 
-"prompt.templates.error.denied" = "You do not have permission to read this template.";
 
-"prompt.templates.error.identity" = "This template has no valid access identity.";
 
-"prompt.templates.error.definition" = "This template cannot be used as an instruction.";
 
-"prompt.templates.error.catalog" = "The template catalog contains conflicting identities.";
 
-"prompt.templates.error.unavailable" = "The template catalog could not be read.";
 
 "chat.message.checkOriginalRequest" = "Check original request";
 
@@ -1917,8 +1835,7 @@
 "navigation.library" = "Library";
 "chat.history.draft" = "Draft";
 
-"chat.search.loaded.title" = "Search this conversation";
-"chat.search.loaded.scope" = "Searches messages currently loaded on this device.";
+"chat.search.title" = "Search this conversation";
 
 "mcp.mobile.http_execution" = "With your approval, this device calls tools over HTTP and sends results to the selected model. Servers that start a process run on a connected computer.";
 
@@ -1956,7 +1873,6 @@
 
 "model.action.resume" = "Resume download";
 
-"chat.context.cannot_fit.recovery" = "This model’s context window is too small. Choose a model with a larger context window, then retry. Your conversation is preserved.";
 "onboarding.guide.action.later" = "Skip for now";
 
 "settings.navigation.general" = "General";
@@ -2091,7 +2007,6 @@
 "Icon could not be rendered" = "Icon could not be rendered";
 
 "model.center.selection_error.title" = "Could not select model";
-"prompt.templates.copy_name" = "%@ (copy)";
 "chat.message.share" = "Share";
 "chat.permission.add_guidance" = "Add guidance";
 "chat.permission.details" = "Details";
@@ -2116,31 +2031,13 @@
 "chat.context.metric.measured_request" = "Measured request context";
 "chat.context.metric.cache_request" = "Cache diagnostic request";
 "chat.context.metric.cache_attempt" = "Physical attempt";
-"chat.context.metric.active" = "Active";
-"chat.context.metric.memory" = "Memory";
-"chat.context.metric.preferences" = "Preferences";
-"chat.context.metric.mcp" = "MCP";
-"chat.context.metric.skills" = "Skills";
-"chat.context.metric.documents" = "Documents";
 "chat.context.metric.prompt_cache" = "Prompt cache";
 "chat.context.metric.cache_unknown" = "Unknown";
 "chat.context.metric.cache_read" = "Cache read";
 "chat.context.metric.cache_write" = "Cache write";
-"chat.context.metric.supplemental" = "Supplemental";
-"chat.context.metric.archived" = "Archived";
 "chat.context.diagnostics.header" = "Diagnostics";
-"chat.context.last_compact.prefix" = "Last compact: ";
 "chat.context.usage.empty" = "No context usage stats are available yet.";
 "chat.context.usage.header" = "Context usage";
-"chat.context.usage.footer" = "Compact folds earlier messages into session memory while preserving local history.";
-"chat.context.search.placeholder" = "Search original memory before compact with keywords";
-"chat.context.search.action" = "Search";
-"chat.context.search.empty" = "No search results yet.";
-"chat.context.search.score_prefix" = "Score";
-"chat.context.search.header" = "Raw memory search";
-"chat.context.search.footer" = "Search compact snapshots and archived messages for raw recall; results are not auto-injected into model context.";
-"chat.context.session.header" = "Session memory";
-"chat.context.session.footer" = "Only affects this conversation; records task phase and temporary constraints.";
 "chat.context.knowledge.header" = "Conversation knowledge";
 "chat.context.wiki.header" = "Conversation Wiki";
 "chat.context.wiki.footer" = "Use Markdown for terminology, architecture, people, workflows, and references. Scoped to this conversation only.";
@@ -2148,22 +2045,10 @@
 "chat.context.long_term.footer" = "Persists across conversations for stable facts, project conventions, and long-term context.";
 "chat.context.preferences.header" = "User preferences (global)";
 "chat.context.preferences.footer" = "Records response tone, interaction preferences, and decision tendencies.";
-"chat.context.memory.save" = "Save long-term memory and user preferences";
-"chat.context.compact.run" = "Run compact";
-"chat.context.reload" = "Reload context state";
-"chat.context.compact.header" = "Compact context";
 "chat.context.compact.footer" = "Compact folds older messages to reduce token usage while keeping raw history locally.";
 "chat.context.mcp.header" = "MCP capabilities";
-"chat.context.skills.library" = "Skill Library";
-"chat.context.skills.library.footer" = "Each Skill should describe one stable workflow. Enabled skills are injected into later conversations and can be invoked directly in chat.";
-"chat.context.skills.enabled_count" = "enabled";
-"chat.context.skills.total_count" = "Skills";
-"chat.context.skills.header" = "Skills";
-"chat.context.skills.new_skill_name" = "New Skill";
 "chat.context.skills.new_skill_description" = "Describe when this skill should be used.";
-"chat.context.skills.template_created" = "Template Skill created.";
 "chat.context.skills.create_template" = "Create Skill";
-"chat.context.skills.footer" = "Local Skills can be edited or removed. Host Skills are managed by the connected host. Enabled Skills become available across conversations.";
 "chat.context.documents.empty" = "No documents uploaded yet.";
 "chat.context.documents.upload" = "Upload document file";
 "chat.context.documents.header" = "User documents";
@@ -2171,7 +2056,6 @@
 "chat.context.pane.overview" = "Overview";
 "chat.context.pane.knowledge" = "Knowledge";
 "chat.context.pane.tools" = "Tools";
-"chat.context.skills.sheet_subtitle" = "Maintain your skill library independently: split skills by scenario, and enabled ones automatically join later context.";
 "chat.context.cache.disabled" = "Disabled";
 "chat.context.cache.invalid" = "Invalid identity";
 "chat.context.cache.first_request" = "First request";
@@ -2186,34 +2070,9 @@
 "chat.context.unit.characters" = "characters";
 "chat.context.skills.empty_title" = "No Skills yet";
 "chat.context.skills.empty" = "Create or import a Skill to build a reusable workflow.";
-"chat.context.skills.local" = "On device";
-"chat.context.skills.host" = "Host";
-"chat.context.skills.local_editable" = "Stored on this device and editable";
-"chat.context.skills.name" = "Skill name";
-"chat.context.skills.description" = "Description: when to use this Skill";
-"chat.context.skills.identity" = "Identity and purpose";
-"chat.context.skills.instructions" = "Skill instructions";
-"chat.context.skills.use" = "Use in conversation";
-"chat.context.skills.copied" = "Invocation copied";
-"chat.context.copy" = "Copy invocation";
-"chat.context.skills.host_managed" = "Provided and managed by the connected host";
-"chat.context.skills.purpose" = "When to use";
-"chat.context.skills.category.documents" = "Documents and sheets";
-"chat.context.skills.category.data" = "Data analysis";
-"chat.context.skills.category.design" = "Design and creation";
-"chat.context.skills.category.communication" = "Communication";
-"chat.context.skills.category.automation" = "Planning and automation";
-"chat.context.skills.category.research" = "Knowledge and research";
-"chat.context.skills.category.workspace" = "Workspace and code";
-"chat.context.skills.category.custom" = "Other";
 "chat.context.mcp.default_name" = "MCP Server";
-"chat.context.skills.untitled" = "Untitled Skill";
-"chat.context.skills.enabled_desc" = "Enabled; will be injected into later context";
-"chat.context.skills.disabled_desc" = "Disabled; does not consume context";
 "chat.context.skills.host.enabled" = "Host enabled";
 "chat.context.use" = "Use";
-"chat.context.skills.invocation.default_name" = "Skill";
-"chat.context.skills.invocation.format" = "Use the “%@” skill:";
 "chat.attachments.limited_extraction" = "%d files were attached with limited text extraction.";
 "chat.task.state.queued" = "Queued";
 "chat.task.state.running" = "Running";
@@ -2222,7 +2081,6 @@
 "chat.task.state.completed" = "Completed";
 "chat.task.state.failed" = "Failed";
 "chat.task.state.cancelled" = "Cancelled";
-"chat.context.skills.template.body" = "# Skill: New Skill\n\n## When to use\nDescribe the exact scenario where this skill should be used.\n\n## Workflow\n1. Clarify the user goal.\n2. Inspect relevant context.\n3. Produce a concise, actionable result.\n\n## Output style\n- Keep the response structured.\n- Call out assumptions and risks.";
 "chat.v2.question.placeholder" = "Type your answer...";
 "chat.v2.question.submit" = "Submit";
 "chat.v2.question.skip" = "Skip";
@@ -2294,8 +2152,6 @@
 "chat.access.host" = "The connected host manages access for this conversation.";
 "chat.access.denied" = "Access is disabled for this conversation.";
 "chat.access.unavailable" = "Could not open conversation permissions.";
-"chat.access.search_error" = "Search providers are unavailable. Try again later.";
-"chat.access.short" = "Access";
 "chat.message.quote" = "Quote";
 "settings.language" = "Language";
 "model.local.search_hint" = "Search MLX models or paste owner/repo";
@@ -2374,7 +2230,6 @@
 "chat.context.compact.running" = "Compacting…";
 "personal.capabilities.github.install_button" = "Install from GitHub";
 "personal.capabilities.github.title" = "Install Skill from GitHub";
-"personal.capabilities.github.no_host" = "Connect a desktop Host to search and install skills from GitHub.";
 "personal.capabilities.github.active_host" = "Installing on Host: %@";
 "personal.capabilities.github.search_section" = "Search GitHub";
 "personal.capabilities.github.search_placeholder" = "Search GitHub skills (e.g. code review)";
@@ -2410,7 +2265,6 @@
 "model.chatgpt.reopen" = "Open";
 "model.chatgpt.invalid" = "Couldn’t verify the sign-in details from ChatGPT. Please sign in again.";
 "model.chatgpt.incomplete" = "ChatGPT authorization didn’t finish. Please sign in again.";
-"model.chatgpt.expired" = "Your ChatGPT session has expired. Sign in again under Connections.";
 "model.chatgpt.unavailable" = "This model is unavailable for the current ChatGPT account. Check your sign-in under Connections or choose another model.";
 "model.chatgpt.failed" = "Couldn’t complete the ChatGPT account request. Please try again later.";
 "model.chatgpt.refresh" = "Refresh models";
@@ -2459,8 +2313,6 @@
 "chat.execution.stage.delegating.group" = "Delegation";
 "chat.execution.stage.analyzing.group" = "Analysis";
 "chat.execution.stage.working.group" = "Actions";
-"chat.more_settings.permissions_and_data.hint" = "Manage global trust tiers, PII redaction, tool policies, and saved rules.";
-"chat.more_settings.global.header" = "Security & global settings";
 "chat.execution.stage.reading.active" = "Reading files…";
 "chat.execution.stage.reading.group" = "Reading";
 "chat.execution.stage.searching.active" = "Searching codebase…";
@@ -2606,7 +2458,6 @@
 "Clear" = "Clear";
 "Status" = "Status";
 "Icon" = "Icon";
-"Enter a number" = "Enter a number";
 "Update service unavailable" = "Update service unavailable";
 "%@, icon could not be rendered" = "%@, icon could not be rendered";
 "host.error.identity_changed" = "The connected host identity changed. Forget the existing host pairing before reconnecting.";
@@ -2617,30 +2468,6 @@
 "context.field.memory_record" = "Memory record";
 "context.field.skill_named" = "Skill: %@";
 "context.field.document_named" = "Document: %@";
-"context.suggestion.near_limit.title" = "Context near limit";
-"context.suggestion.near_limit.detail" = "Currently around %d/%d tokens. Compact first before continuing long-chain reasoning.";
-"context.suggestion.high_watermark.title" = "Context usage is high";
-"context.suggestion.high_watermark.detail" = "Currently around %d/%d tokens. Compact early to avoid truncation on upcoming requests.";
-"context.suggestion.active_messages.title" = "Active messages using high share";
-"context.suggestion.active_messages.detail" = "Active messages account for about %d%% of context (%d messages). Consider folding earlier turns.";
-"context.suggestion.session_memory.title" = "Session memory is long";
-"context.suggestion.session_memory.detail" = "Remove completed stages and duplicate constraints; keep facts, decisions, and open items.";
-"context.suggestion.uploaded_context.title" = "Uploaded skills/documents using high share";
-"context.suggestion.uploaded_context.detail" = "Enable only the items needed for the current task and disable the rest.";
-"context.suggestion.long_term_memory.title" = "Long-term memory can be trimmed";
-"context.suggestion.long_term_memory.detail" = "Keep only stable cross-session facts and avoid saving one-off goals to long-term memory.";
-"context.suggestion.user_preferences.title" = "User preferences can be simplified";
-"context.suggestion.user_preferences.detail" = "Keep a few stable output style rules; place temporary preferences in the current conversation.";
-"context.suggestion.mcp_servers.title" = "MCP descriptions are verbose";
-"context.suggestion.mcp_servers.detail" = "Shorten endpoint descriptions to keep only the key details needed for tool calls.";
-"context.suggestion.supplemental.title" = "Supplemental system context share is high";
-"context.suggestion.supplemental.detail" = "Supplemental context accounts for about %d%%. Narrow data source injection scope if needed.";
-"context.suggestion.archived_messages.title" = "Earlier messages folded";
-"context.suggestion.archived_messages.detail" = "%d earlier messages have been removed from model context while remaining in local history.";
-"context.suggestion.healthy.title" = "Context status is healthy";
-"context.suggestion.healthy.detail" = "No compaction needed right now; continue your current workflow.";
-"context.search.source.compact_snapshot" = "Compact snapshot";
-"context.search.source.archived_message" = "Folded message";
 "permission.error.denied" = "%@ permission was denied";
 "permission.error.request_failed" = "%@ permission request failed: %@";
 "health.workout.inactivity_reminder" = "You haven't worked out for %d days. Aim for at least 150 minutes of moderate aerobic activity per week to stay active.";
@@ -2718,7 +2545,6 @@
 "settings.navigation.about" = "About";
 "a2ui.table.search" = "Filter rows…";
 "a2ui.table.empty" = "No matching rows";
-"a2ui.chart.total" = "Total";
 
 "bot_context_title" = "Latest Bot context";
 "bot_context_trimmed" = "Condensed";
@@ -2909,3 +2735,13 @@
 "tools.sheet.edit_tool.title" = "Edit Custom Tool";
 "tools.action.edit" = "Edit";
 "tools.action.save" = "Save";
+"mcp.state.available" = "Connected";
+"mcp.state.sign_in" = "Sign-in needed";
+"mcp.state.unavailable" = "Can’t connect";
+"mcp.state.unknown" = "Not checked yet";
+"mcp.state.checking" = "Connecting…";
+"mcp.sign_in" = "Sign in";
+"mcp.sign_out" = "Sign out";
+"mcp.check_again" = "Check again";
+"mcp.finish_sign_in" = "Finish signing in on the page that opened.";
+"mcp.sign_in_on_computer" = "Sign in on the computer that runs Nola.";

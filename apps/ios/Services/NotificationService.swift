@@ -1,97 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// File Overview:
-// - Purpose: Implements NotificationService logic in the iOS service layer.
-// - Interfaces:
-//   - NotificationPolicy
-//   - NotificationPayload
-//   - NotificationRequest
-//   - NotificationServiceError
-//   - NotificationServiceProtocol
-//   - NotificationService
-//   - sendNotification
-// - APIs:
-//   - none
-//
 import Foundation
 import UserNotifications
-
-// Minimal, JSON-serializable types for notification subsystem.
-public struct NotificationPolicy: Codable {
-    public var method: String // e.g. "localNotification" | "eventKit"
-    public var throttleWindowMinutes: Int?
-    public var allowQuiet: Bool?
-    public init(method: String, throttleWindowMinutes: Int? = nil, allowQuiet: Bool? = nil) {
-        self.method = method
-        self.throttleWindowMinutes = throttleWindowMinutes
-        self.allowQuiet = allowQuiet
-    }
-}
-
-public struct NotificationPayload: Codable {
-    public var title: String
-    public var body: String?
-    public var category: String?
-    public var userInfo: [String: String]?
-}
-
-public struct NotificationRequest: Codable {
-    public var id: String
-    public var sourceRecordId: String?
-    public var dedupeKey: String?
-    public var priority: Double?
-    public var deliveryHint: String? // now | schedule | eventKit
-    public var scheduledAt: Date?
-    public var notificationPolicy: NotificationPolicy?
-    public var payload: NotificationPayload
-
-    public init(id: String = UUID().uuidString,
-                sourceRecordId: String? = nil,
-                dedupeKey: String? = nil,
-                priority: Double? = nil,
-                deliveryHint: String? = nil,
-                scheduledAt: Date? = nil,
-                notificationPolicy: NotificationPolicy? = nil,
-                payload: NotificationPayload) {
-        self.id = id
-        self.sourceRecordId = sourceRecordId
-        self.dedupeKey = dedupeKey
-        self.priority = priority
-        self.deliveryHint = deliveryHint
-        self.scheduledAt = scheduledAt
-        self.notificationPolicy = notificationPolicy
-        self.payload = payload
-    }
-}
 
 public enum NotificationServiceError: Error {
     case permissionDenied
     case schedulingFailed(Error)
     case storeError
 }
-
-/// Public protocol for the notification subsystem.
-/// NOTE: currently unused — retained as reference for a future orchestrator refactor.
-/// Delete once callers adopt UnifiedNotificationService exclusively.
-public protocol NotificationServiceProtocol {
-    /// Enqueue a notification request. Returns notification id persisted.
-    func enqueue(request: NotificationRequest) async throws -> String
-
-    func cancel(notificationId: String) async throws
-    func cancelByDedupeKey(_ dedupeKey: String) async throws
-    func reschedule(notificationId: String, at date: Date) async throws
-    func handleUserAction(notificationId: String, actionIdentifier: String)
-    func getHistory(for date: Date) async -> [String]
-}
-
-//
-//  NotificationService.swift
-//  Nola
-//
-//  Manages local notifications with priority, deduplication, and action buttons.
-//
-
-import Foundation
-import UserNotifications
 
 /// Notification service for sending and managing local notifications.
 public final class NotificationService {
@@ -181,11 +96,6 @@ public final class NotificationService {
         persistSentNotifications()
     }
 
-    private func removeAllSent() {
-        stateLock.withLock { sentNotifications.removeAll() }
-        persistSentNotifications()
-    }
-
     // MARK: - Permissions
 
     private func ensureAuthorization(_ center: UNUserNotificationCenter) async throws {
@@ -217,17 +127,7 @@ public final class NotificationService {
         return false
     }
     
-    /// Get all keys that have been merged into this key
-    public func getMergedKeys(for dedupeKey: String) -> [String] {
-        stateLock.withLock { notificationMergeMap[dedupeKey] ?? [dedupeKey] }
-    }
     
-    /// Merge multiple dedupeKeys into one (elevates priority)
-    public func mergeNotifications(_ keys: [String]) -> String {
-        let mainKey = keys.first ?? "unknown"
-        stateLock.withLock { notificationMergeMap[mainKey] = keys }
-        return mainKey
-    }
     
     // MARK: - Public Methods
     
@@ -364,19 +264,7 @@ public func sendNotification(for candidate: NotificationCandidate, priority: Pri
         logger.log(.info, "NotificationService", NSLocalizedString("autogen.NotificationService.ac4ec9aa", comment: "AUTOGEN"), metadata: ["key": key])
     }
     
-    /// Cancel all pending notifications
-    public func cancelAllNotifications() {
-        let center = UNUserNotificationCenter.current()
-        center.removeAllPendingNotificationRequests()
-        removeAllSent()
-        logger.log(.info, "NotificationService", NSLocalizedString("autogen.NotificationService.70ee1939", comment: "AUTOGEN"))
-    }
     
-    /// Clear notification history (for deduplication tracking)
-    public func clearHistory() {
-        removeAllSent()
-        logger.log(.info, "NotificationService", NSLocalizedString("autogen.NotificationService.ccb981dd", comment: "AUTOGEN"))
-    }
     
     /// Setup notification categories with action buttons
     public func setupNotificationCategories() async {
@@ -561,29 +449,4 @@ public func sendNotification(for candidate: NotificationCandidate, priority: Pri
 
 extension NotificationService {
     
-    /// Determine priority based on event properties
-    public static func determinePriority(for event: ProcessedEvent) -> Priority {
-        // High priority conditions
-        if event.priority >= 0.8 {
-            return .high
-        }
-        
-        // Check time sensitivity
-        if let date = event.date {
-            let days = Calendar.current.dateComponents([.day], from: Date(), to: date).day ?? 0
-            
-            // Within 24 hours = high priority
-            if days == 0 {
-                return .high
-            }
-            
-            // Within 3 days and high score = medium
-            if days <= 3 && event.priority >= 0.6 {
-                return .medium
-            }
-        }
-        
-        // Default to low for everything else
-        return .low
-    }
 }

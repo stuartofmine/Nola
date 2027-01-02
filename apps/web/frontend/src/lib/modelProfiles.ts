@@ -5,14 +5,13 @@ export type RemoteProfile = {
     enabled: boolean; selected: boolean; priority: number; order: number;
     endpoint: { id: string; name: string; baseURL: string; wireProtocol: string; enabled: boolean; order: number };
     capabilities: string[];
+    /** The size that applies: the person's own limit or what is known of the model. */
+    contextWindow?: number;
     executionCapabilities?: ModelExecutionCapabilities | null;
-    executionCapabilityStatus?: 'needs_confirmation' | 'text_only' | 'tools_enabled';
+    executionCapabilityStatus?: 'text_only' | 'tools_enabled';
     reasoning?: ReasoningConfiguration | null;
     parameters: Record<string, number | string | boolean | null>;
 };
-
-/** Unsaved values are never sent as a declaration without user confirmation. */
-export type RemoteProfileDraft = RemoteProfile & { executionCapabilityDraft?: ModelExecutionCapabilities };
 
 export type ModelExecutionCapabilities = {
     toolCalls: boolean;
@@ -113,20 +112,18 @@ export function reasoningValidationError(value: ReasoningConfiguration, protocol
 
 export function reasoningExecutionValidationError(value: ReasoningConfiguration | null | undefined,
     execution: ModelExecutionCapabilities | null | undefined): ModelValidationIssue | null {
-    if (execution == null) return { code: 'modelValidation.executionDeclaration' };
     const control = value?.control as string | undefined;
-    return control !== undefined && control !== 'automatic' && control !== 'unsupported' && !execution?.reasoning
+    return control !== undefined && control !== 'automatic' && control !== 'unsupported' && execution?.reasoning === false
         ? { code: 'modelValidation.executionReasoning' } : null;
 }
 
 export function executionParameterValidationError(profile: RemoteProfile): ModelValidationIssue | null {
-    if (profile.executionCapabilities == null) return { code: 'modelValidation.executionDeclaration' };
     const parameters = profile.parameters;
     if (profile.executionCapabilities?.samplingRequiresNoReasoning
         && (!profile.executionCapabilities.samplingParameters || !profile.executionCapabilities.reasoning
             || !['responses', 'siwc_responses', 'chat_completions'].includes(profile.endpoint.wireProtocol) || profile.reasoning?.control !== 'effort'
             || !profile.reasoning.efforts?.includes('none'))) return { code: 'modelValidation.executionSamplingReasoning' };
-    if (!profile.executionCapabilities?.samplingParameters
+    if (profile.executionCapabilities?.samplingParameters === false
         && ((parameters.temperature != null && Number(parameters.temperature) !== 0.7)
             || (parameters.topP != null && Number(parameters.topP) !== 0.9)
             || parameters.topK != null)) {
@@ -142,36 +139,24 @@ export function executionParameterValidationError(profile: RemoteProfile): Model
     return null;
 }
 
-export function metadataDraft(profile: RemoteProfileDraft): {
-    displayName: string;
-    enabled: boolean;
-    priority: number;
-    capabilities: string[];
-    executionCapabilities: ModelExecutionCapabilities;
-    executionCapabilitiesConfirmed: boolean;
-} {
+export function metadataDraft(profile: RemoteProfile) {
     return {
         displayName: profile.displayName,
-        enabled: profile.enabled,
         priority: profile.priority ?? 50,
         capabilities: [...(profile.capabilities ?? [])],
-        executionCapabilities: importExecutionCapabilities(profile.executionCapabilities ?? profile.executionCapabilityDraft),
-        executionCapabilitiesConfirmed: profile.executionCapabilities != null,
+        executionCapabilities: importExecutionCapabilities(profile.executionCapabilities) as ModelExecutionCapabilities,
     };
 }
 
-export function metadataChanges(profile: RemoteProfile, draft: ReturnType<typeof metadataDraft>) {
-    const original = metadataDraft(profile);
-    const changes: Record<string, unknown> = Object.fromEntries((['displayName', 'enabled', 'priority', 'capabilities'] as const)
-        .filter(key => key === 'capabilities'
-            ? JSON.stringify([...original.capabilities].sort()) !== JSON.stringify([...draft.capabilities].sort())
-            : original[key] !== draft[key])
-        .map(key => [key, draft[key]]));
-    if (draft.executionCapabilitiesConfirmed && (profile.executionCapabilities == null
-        || JSON.stringify(original.executionCapabilities) !== JSON.stringify(draft.executionCapabilities))) {
-        changes.executionCapabilities = { ...draft.executionCapabilities };
-    }
-    return changes;
+export function metadataChanges(profile: RemoteProfile, draft: ReturnType<typeof metadataDraft>): Partial<RemoteProfile> {
+    const original = metadataDraft(profile), sorted = (items: string[]) => JSON.stringify([...items].sort());
+    return {
+        ...(original.displayName !== draft.displayName ? { displayName: draft.displayName } : {}),
+        ...(original.priority !== draft.priority ? { priority: draft.priority } : {}),
+        ...(sorted(original.capabilities) !== sorted(draft.capabilities) ? { capabilities: [...draft.capabilities] } : {}),
+        ...(JSON.stringify(original.executionCapabilities) !== JSON.stringify(draft.executionCapabilities)
+            ? { executionCapabilities: { ...draft.executionCapabilities } } : {}),
+    };
 }
 
 export function reasoningDraft(value: ReasoningConfiguration | null | undefined): ReasoningConfiguration & { efforts: string[]; budgets: number[] } {

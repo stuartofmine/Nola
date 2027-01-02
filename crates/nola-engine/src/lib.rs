@@ -21,6 +21,7 @@ pub mod middleware;
 pub mod planning;
 pub mod policy;
 pub mod project_instructions;
+mod resume;
 pub mod runtime;
 pub mod subagents;
 pub mod tool_policy;
@@ -68,7 +69,7 @@ pub use planning::{
 };
 pub use policy::{
     approval_target_key_for_workspace, classify_approval_metadata,
-    approval_review_text, classify_approval_metadata_for_profile, dispatched_work_text, is_external_send, is_protected_workspace_meta_path,
+    approval_review_text, classify_approval_metadata_for_profile, dispatched_work_text, spoken_arguments, is_external_send, is_protected_workspace_meta_path,
     is_readonly_safe_shell_command, approval_review_args, is_sandbox_escalation_approval, is_sensitive_path,
     load_active_permission_grants, persist_permission_grant, sandbox_escalate_command_pattern, describe_resource_pattern, RuleCoverage,
     suggest_command_prefix, ApprovalMetadata, DurablePermissionGrant, EffectivePolicy,

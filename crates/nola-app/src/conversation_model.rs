@@ -9,7 +9,7 @@ use crate::json_args::{JsonValueExt, StorageErrExt};
 use crate::web_api::session_meta_key;
 use nola_modules::bots;
 use nola_store::{Store, StoreError};
-use nola_types::{ModelRouteConfig, Session};
+use nola_types::{ModelProtocol, ModelRouteConfig, Session};
 use serde_json::{json, Map, Value};
 use std::{borrow::Cow, collections::HashMap};
 
@@ -152,18 +152,25 @@ impl Selections {
     /// Omitted fields follow the live catalog; settings for other models stay dormant on a switch.
     /// True if the chat leaves thinking to the model, whatever its Bot prefers.
     pub(crate) fn apply_overrides(&mut self, store: &Store, route: &mut ModelRouteConfig, settings: Option<&Value>) -> bool {
+        self.apply_overrides_of(store, route, settings, None)
+    }
+
+    /// `profile` is the native name of the model, where the caller knows it.
+    fn apply_overrides_of(&mut self, store: &Store, route: &mut ModelRouteConfig, settings: Option<&Value>, profile: Option<&str>) -> bool {
         let Some(settings) = settings else { return false };
         let settings = settings_value(settings);
         let Some(rows) = settings[OVERRIDES].as_object() else { return false };
         if !rows.values().any(|row| row.as_object().is_some_and(|row| !row.is_empty())) { return false; }
-        let key = if route.connection_id.starts_with(CONFIGURED) && route.endpoint.is_empty() {
-            Cow::Borrowed(&route.connection_id)
-        } else {
-            let pair = (route.connection_id.clone(), route.model.clone());
-            let Some(id) = self.profiles(store, false).by_route.get(&pair) else { return false };
-            Cow::Owned(format!("{CONFIGURED}{id}"))
+        let key = match profile {
+            Some(id) => format!("{CONFIGURED}{id}"),
+            None if route.connection_id.starts_with(CONFIGURED) && route.endpoint.is_empty() => route.connection_id.clone(),
+            None => {
+                let pair = (route.connection_id.clone(), route.model.clone());
+                let Some(id) = self.profiles(store, false).by_route.get(&pair) else { return false };
+                format!("{CONFIGURED}{id}")
+            }
         };
-        let Some(row) = rows.get(key.as_str()) else { return false };
+        let Some(row) = rows.get(&key) else { return false };
         apply_values(route, row);
         let left_to_model = row[LEVEL_FIELDS[0]] == "automatic";
         if left_to_model { route.reasoning_effort = None; }
@@ -312,36 +319,52 @@ fn thinking_budgets(store: &Store, name: &str) -> Option<[u64; 3]> {
     serde_json::from_value(source["reasoning"]["budgets"].clone()).ok()
 }
 
-/// Show the chat's level under the names that the native pickers use. The Mac
-/// and the iPhone know a budget by its tokens, Android by its place among the three.
-fn show_level(store: &Store, fields: &mut Map<String, Value>, name: &str, level: &str) -> bool {
-    let budgets = thinking_budgets(store, name);
-    if budgets.is_some() && level == "none" { return false; }
-    let Some(rows) = fields.entry(OVERRIDES).or_insert_with(|| json!({})).as_object_mut() else { return false };
-    let Some(row) = rows.entry(name).or_insert_with(|| json!({})).as_object_mut() else { return false };
+/// Write a level under the names that the native pickers use. The Mac and the
+/// iPhone know a budget by its tokens, Android by its place among the three.
+pub(crate) fn write_level(row: &mut Map<String, Value>, level: &str, budgets: Option<[u64; 3]>) {
     let [exact, tier] = LEVEL_FIELDS;
     match budgets {
         Some(budgets) => {
-            let place = match level { "minimal" | "low" => 0, "medium" => 1, _ => 2 };
+            let place = level_place(level);
             row.insert(exact.into(), json!(budgets[place].to_string()));
-            row.insert(tier.into(), json!(["concise", "balanced", "detailed"][place]));
+            row.insert(tier.into(), json!(BUDGET_NAMES[place]));
         }
         None => {
             row.insert(exact.into(), json!(level));
             row.remove(tier);
         }
     }
+}
+
+pub(crate) const BUDGET_NAMES: [&str; 3] = ["concise", "balanced", "detailed"];
+
+/// A model with token budgets has three of them: a level is one of these places.
+pub(crate) fn level_place(level: &str) -> usize {
+    match level { "minimal" | "low" => 0, "medium" => 1, _ => 2 }
+}
+
+/// Show the level of the chat. A model with budgets has no name for "none", so its picker then stays as it is.
+fn show_level(store: &Store, fields: &mut Map<String, Value>, name: &str, level: &str) -> bool {
+    let budgets = thinking_budgets(store, name);
+    if budgets.is_some() && level == "none" { return false; }
+    let Some(rows) = fields.entry(OVERRIDES).or_insert_with(|| json!({})).as_object_mut() else { return false };
+    let Some(row) = rows.entry(name).or_insert_with(|| json!({})).as_object_mut() else { return false };
+    write_level(row, level, budgets);
     true
+}
+
+fn sent_level(store: &Store, name: &str, row: &Value) -> Option<Option<String>> {
+    read_level(row, || thinking_budgets(store, name))
 }
 
 /// What a client's settings for one model say about thinking. `None`: nothing.
 /// `Some(None)`: the model decides.
-fn sent_level(store: &Store, name: &str, row: &Value) -> Option<Option<String>> {
+pub(crate) fn read_level(row: &Value, budgets: impl FnOnce() -> Option<[u64; 3]>) -> Option<Option<String>> {
     LEVEL_FIELDS.iter().find(|key| row.get(**key).is_some())?;
     let Some(raw) = LEVEL_FIELDS.iter().find_map(|key| row[*key].as_str().map(str::trim).filter(|v| !v.is_empty())) else { return Some(None) };
     if matches!(raw, "automatic" | "auto") { return Some(None); }
     if let Ok(tokens) = raw.parse::<u64>() {
-        let budgets = thinking_budgets(store, name)?;
+        let budgets = budgets()?;
         return Some(Some(["low", "medium", "high"][budgets.iter().position(|budget| tokens <= *budget).unwrap_or(2)].to_owned()));
     }
     crate::runtime_state::normalize_reasoning_effort(Some(raw)).map(Some)
@@ -350,6 +373,10 @@ fn sent_level(store: &Store, name: &str, row: &Value) -> Option<Option<String>> 
 /// The level now belongs to the chat. Its settings only keep that the model decides.
 pub(crate) fn forget_level(settings: &mut Map<String, Value>, name: &str) {
     let Some(row) = settings.get_mut(OVERRIDES).and_then(|rows| rows.get_mut(name)).and_then(Value::as_object_mut) else { return };
+    clear_level(row);
+}
+
+pub(crate) fn clear_level(row: &mut Map<String, Value>) {
     for key in LEVEL_FIELDS { row.remove(key); }
 }
 
@@ -468,6 +495,9 @@ fn apply_values(route: &mut ModelRouteConfig, row: &Value) {
     if let Some(output @ 64..=1_000_000) = row["maxOutputTokens"].as_u64() {
         route.max_output_tokens = Some(output as usize);
     }
+    // A model can answer in several ways of talking to it. ChatGPT accounts have their own.
+    if let Some(protocol) = row["wireProtocol"].as_str().and_then(ModelProtocol::parse)
+        .filter(|chosen| ![route.protocol, *chosen].contains(&ModelProtocol::SiwcResponses)) { route.protocol = protocol; }
     // Older phones stored their editor's defaults with every chat. Those say nothing about a model that sets no value.
     let chosen = |key: &str, set: bool| row[key].as_f64().filter(|_| set || !same_value(&row[key], &client_default(key)));
     if let Some(value) = chosen("temperature", route.temperature.is_some()) { route.temperature = Some(value); }
@@ -513,7 +543,46 @@ pub(crate) fn stored_route(
     let (row, settings) = saved_selection(store, session).map_err(|e| e.to_string())?;
     let (source, model) = crate::model_control::routing::conversation_selection(row.as_deref(), &Value::Null);
     let mut route = crate::model_control::routing::chat_route(store, cfg, source, model)?;
-    let left_to_model = Selections::default().apply_overrides(store, &mut route, settings.as_ref());
+    apply_choices(store, &mut route, session, settings.as_ref(), None)?;
+    Ok(route)
+}
+
+/// The route of a model that a native client names. The key can be where only that client may read it; then the client
+/// hands it over. The address, the protocol and every setting are what Core holds for the model and for this chat.
+pub(crate) fn client_route(
+    store: &Store, cfg: &crate::config::AppliedConfig, session: Option<&Session>, asked: &Map<String, Value>,
+) -> Result<ModelRouteConfig, String> {
+    use crate::model_control::{chatgpt_plan, profiles, remote, routing};
+    let missing = || "model_not_configured".to_owned();
+    let name = asked.str_non_empty(&["profile_id"]).ok_or_else(missing)?;
+    let id = name.strip_prefix(CONFIGURED).unwrap_or(name);
+    let row = profiles::get(store, id).map_err(|(_, error)| error)?;
+    // The client read the key for this version of the model. Another version can have another address.
+    if asked.u64_any(&["profile_revision"]).is_some_and(|read| row["revision"].as_u64() != Some(read)) {
+        return Err("model_changed".into());
+    }
+    let mut route = if let Some((source, _)) = id.split_once('/').filter(|_| chatgpt_plan::is_plan_reference(id)) {
+        if row["enabled"] == false || row.is_null() { return Err(missing()); }
+        chatgpt_plan::route(store, source, id)?
+    } else {
+        let mut route = match profile_route(store, id) {
+            Some((connection, model)) => routing::chat_route(store, cfg, Some(&connection), Some(&model))?,
+            None => remote::native_route(store, cfg, &row)?,
+        };
+        if let Some(key) = asked.str_non_empty(&["api_key"]) { route.api_key = key.to_owned(); }
+        route
+    };
+    let settings = session.map(|session| store.get_kv(&format!("conv_settings:{}", session.id))).transpose().map_err(|e| e.to_string())?.flatten();
+    apply_choices(store, &mut route, session, settings.as_ref(), Some(id))?;
+    crate::config::ensure_fresh_route_credentials(store, &mut route);
+    Ok(route)
+}
+
+/// What a chat and its Bot set for the model. The same for every route.
+fn apply_choices(
+    store: &Store, route: &mut ModelRouteConfig, session: Option<&Session>, settings: Option<&Value>, profile: Option<&str>,
+) -> Result<(), String> {
+    let left_to_model = Selections::default().apply_overrides_of(store, route, settings, profile);
     if let Some(session) = session {
         let meta = store.get_kv(&session_meta_key(&session.id)).map_err(|e| e.to_string())?.unwrap_or_default();
         let level = own_level(&meta).map(str::to_owned).or_else(|| {
@@ -522,7 +591,7 @@ pub(crate) fn stored_route(
         });
         if level.is_some() { route.reasoning_effort = level; }
     }
-    Ok(route)
+    Ok(())
 }
 
 /// Whether a model that the person does not trust with private data may read what this run or page collects.
@@ -556,10 +625,9 @@ pub(crate) fn discloses_to_cloud(store: &Store, conversation: Option<&str>, mode
 }
 
 pub(crate) fn projected_settings(store: &Store, id: &str, meta: &Value, settings: Option<String>) -> Option<String> {
-    match store.get_session(id).ok().flatten() {
-        Some(session) => Selections::default().project_with(store, &session, meta, settings, |id, _| bot_model(store, id)),
-        None => settings,
-    }
+    let Some(session) = store.get_session(id).ok().flatten() else { return settings };
+    let settings = Selections::default().project_with(store, &session, meta, settings, |id, _| bot_model(store, id));
+    crate::conversation_knowledge::show(store.get_kv(&crate::conversation_knowledge::key(id)).ok().flatten().as_ref(), settings)
 }
 
 /// Turn the model named by a native edit into the row fields of `patch`.
@@ -593,6 +661,39 @@ pub(crate) fn native_edit(store: &Store, id: &str, requested: Option<&str>, patc
         }
     }
     Ok(keep)
+}
+
+fn model_parameters(store: &Store, name: &str) -> Value {
+    // A Mac keeps the settings of a model that it runs itself under its own name.
+    let id = name.strip_prefix(CONFIGURED).or_else(|| name.strip_prefix("local:")).unwrap_or(name);
+    store.get_module_record::<Value>("model", id).ok().flatten()
+        .and_then(|row| serde_json::from_str(row["parameters_json"].as_str()?).ok()).unwrap_or_default()
+}
+
+/// What a person wrote for a model, wherever it is used.
+pub(crate) fn model_words(store: &Store, name: &str) -> Option<String> {
+    model_parameters(store, name).str_non_empty(&["customSystemPrompt"]).map(|text| text.trim().to_owned())
+}
+
+/// What a person wrote for the model of this chat. The chat's own words come before those of the model.
+pub(crate) fn own_presentation(store: &Store, id: &str) -> Value {
+    let settings = store.get_kv(&format!("conv_settings:{id}")).ok().flatten().unwrap_or_default();
+    let settings = settings_value(&settings);
+    let empty = Map::new();
+    let fields = settings.as_object().unwrap_or(&empty);
+    let name = if fields.get("executionHostBinding").is_some_and(Value::is_object) { Some("execution-host".to_owned()) } else {
+        let meta = store.get_kv(&session_meta_key(id)).ok().flatten().unwrap_or_default();
+        let mut names = Selections::default();
+        store.get_session(id).ok().flatten()
+            .and_then(|session| names.selection(store, &session, &meta, fields, |id| bot_model(store, id)))
+            .or_else(|| names.default_name(store))
+    };
+    let Some(name) = name else { return Value::Null };
+    let model = model_parameters(store, &name);
+    let chat = &settings["clientModelPresentation"][&name];
+    ["customSystemPrompt", "responseStyle"].into_iter()
+        .filter_map(|field| Some((field.to_owned(), [chat, &model].into_iter().find(|row| row[field].is_string())?[field].clone())))
+        .collect::<Map<_, _>>().into()
 }
 
 pub(crate) fn drop_name(settings: &mut Map<String, Value>) { settings.remove(SELECTION); }
@@ -659,7 +760,22 @@ fn settle_levels(store: &Store) -> Result<(), StoreError> {
 /// Web nor a Core run understood it. Resolve those once.
 pub(crate) fn settle(store: &Store) -> Result<(), StoreError> {
     settle_models(store)?;
-    settle_levels(store)
+    settle_levels(store)?;
+    crate::conversation_knowledge::settle(store)?;
+    forget_phone_summaries(store)
+}
+
+/// Earlier phones had summaries of a chat or of the calendar written beside the chat. Nothing reads them any more.
+fn forget_phone_summaries(store: &Store) -> Result<(), StoreError> {
+    let mut old = Vec::new();
+    for prefix in ["aux_slot:", "aux_op:", "aux_source:", "aux_conv_sources:", "host_aux_op:"] {
+        old.extend(store.list_kv_prefix(prefix)?.into_iter().map(|(key, _)| key));
+    }
+    if old.is_empty() { return Ok(()); }
+    store.with_write_tx(|tx| {
+        for key in &old { tx.delete_kv(key)?; }
+        Ok(())
+    })
 }
 
 fn settle_models(store: &Store) -> Result<(), StoreError> {

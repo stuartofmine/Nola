@@ -758,6 +758,36 @@ def audit_permissions(quality: bool) -> list[str]:
     return failures
 
 
+def audit_model_choice(quality: bool) -> list[str]:
+    """The list beside the message field and the model switches read the same in every app."""
+    return audit_shared_words("model-choice.json", "modelChoice", r"choiceCopy|choiceWords|(?:AppleModelChoiceText|(?:remember)?ModelChoiceStrings)\([^()\n]*\)", quality)
+
+
+def audit_answering(quality: bool) -> list[str]:
+    """How Nola answers reads the same in the settings of every app."""
+    return audit_shared_words("answering.json", "answering", r"(?:AppleAnsweringText|(?:remember)?AnsweringStrings)\([^()\n]*\)", quality)
+
+
+def audit_shared_words(name: str, prefix: str, reader: str, quality: bool) -> list[str]:
+    source = f"shared/localization/{name}"
+    known: set[str] = set()
+    failures = audit_runtime_catalog(json.loads((ROOT / source).read_text(encoding="utf-8")), source, quality, known)
+    call = re.compile(rf'\b(?:{reader})\(\s*"(\w+)"')
+    # Some views give the reader a short name first.
+    named = re.compile(rf"\b(?:let|val)\s+(\w+)\s*=\s*(?:{reader})(?![\w(])")
+    for folder, glob in (("apps/macos", "*.swift"), ("apps/ios", "*.swift"),
+                         ("apps/android/app/src/main/java", "*.kt"), ("shared/apple", "*.swift")):
+        for path in (ROOT / folder).rglob(glob):
+            if any(part in {"build", ".build", "DerivedData"} for part in path.parts):
+                continue
+            text = path.read_text(encoding="utf-8")
+            used = call.findall(text)
+            for short in set(named.findall(text)):
+                used += re.findall(rf'\b{short}\(\s*"(\w+)"', text)
+            failures.extend(f"{source}: unregistered native key {key}" for key in used if f"{prefix}.{key}" not in known)
+    return failures
+
+
 def audit_relay_pairing(quality: bool) -> list[str]:
     """Distributed relay pairing labels stay synchronized across all 14 locales."""
     source = "shared/localization/relay-pairing.json"
@@ -903,7 +933,7 @@ def audit_windows(quality: bool = False) -> list[str]:
     return failures
 
 
-def audit_tool_names(catalog: dict, required: set[str], device_pairs: list[tuple[str, str]]) -> list[str]:
+def audit_tool_names(catalog: dict, required: set[str]) -> list[str]:
     labels = catalog["labels"]
     aliases = catalog["aliases"]
     failures = []
@@ -918,9 +948,6 @@ def audit_tool_names(catalog: dict, required: set[str], device_pairs: list[tuple
     for identifier in sorted(required):
         if aliases.get(identifier, identifier) not in labels:
             failures.append(f"tool names: unregistered display name for {identifier}")
-    for capability, name in device_pairs:
-        if aliases.get(capability, capability) != aliases.get(name, name):
-            failures.append(f"tool names: device capability {capability} and tool {name} differ")
     return failures
 
 
@@ -960,21 +987,24 @@ def audit_shipped_tool_names() -> list[str]:
             source = path.read_text(encoding="utf-8")
             for match in re.finditer(r'ToolSchema\s*\{[^}]*?name:\s*"([\w.-]+)"', source, re.DOTALL):
                 host_ids.add(match.group(1).lower().replace("-", "_"))
-    rooms_peers_path = ROOT / "crates/nola-modules/src/rooms_peers.rs"
-    if not rooms_peers_path.is_file():
-        return ["tool names: missing crates/nola-modules/src/rooms_peers.rs"]
-    rooms_peers = rooms_peers_path.read_text(encoding="utf-8")
+    # Offered in a model test and never run, so nobody sees its name.
+    host_ids.discard("nola_connection_check")
+    roles_path = ROOT / "crates/nola-modules/src/expert_roles.rs"
+    if not roles_path.is_file():
+        return ["tool names: missing crates/nola-modules/src/expert_roles.rs"]
     expert_tools: set[str] = set()
-    for tools_block in re.findall(r'"suggested_tools"\s*:\s*\[([^\]]*)\]', rooms_peers, re.DOTALL):
+    for tools_block in re.findall(r'&\[("[^\]]*")\]', roles_path.read_text(encoding="utf-8")):
         expert_tools.update(re.findall(r'"([\w.-]+)"', tools_block))
-    device = (ROOT / "apps/ios/Services/AgentCoreToolCatalog.swift").read_text(encoding="utf-8")
-    android = (ROOT / "apps/android/app/src/main/java/com/nola/core/AgentCoreToolPolicy.kt").read_text(encoding="utf-8")
-    android_ids = set(re.findall(r'\bcandidate\(\s*"([\w.-]+)"', android))
-    device_pairs = re.findall(r'\btool\(\s*id:\s*"([^"]+)",\s*name:\s*"([^"]+)"', device)
-    if not host_ids or not android_ids or not device_pairs or not expert_tools:
+    # What a phone does for a chat is named in Core, not in the apps.
+    device_ids = {
+        name
+        for path in ("crates/nola-app/src/device_bridge.rs", "crates/nola-types/src/conversation_access.rs")
+        for name in re.findall(r'"(device_[a-z_]+)"', (ROOT / path).read_text(encoding="utf-8"))
+        if name not in {"device_bridge", "device_tools"} and not name.startswith("device_tool_")
+    }
+    if not host_ids or not device_ids or not expert_tools:
         return ["tool names: shipped catalog contains no declarations"]
-    required = host_ids | expert_tools | android_ids | {tool for pair in device_pairs for tool in pair}
-    return audit_tool_names(catalog, required, device_pairs)
+    return audit_tool_names(catalog, host_ids | expert_tools | device_ids)
 
 
 def main() -> int:
@@ -999,6 +1029,8 @@ def main() -> int:
         failures.extend(audit_worker_pairing(args.quality))
         failures.extend(audit_relay_pairing(args.quality))
         failures.extend(audit_permissions(args.quality))
+        failures.extend(audit_model_choice(args.quality))
+        failures.extend(audit_answering(args.quality))
     if args.platform in {"all", "mac"}:
         failures.extend(
             audit_apple("mac", ROOT / "apps/macos", ROOT / "apps/macos", MAC_LOCALES, args.quality)

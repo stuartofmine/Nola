@@ -381,29 +381,6 @@ nonisolated enum MacStreamingPresentationTiming {
     static let revealStagger = 0.016
     static let maximumRevealBacklog = 0.16
 
-    static func revealStarts(
-        for ids: [UUID],
-        at now: Date,
-        after existingHorizon: Date? = nil
-    ) -> [UUID: Date] {
-        let uniqueIDs = ids.reduce(into: [UUID]()) { result, id in
-            if !result.contains(id) { result.append(id) }
-        }
-        guard !uniqueIDs.isEmpty else { return [:] }
-        let backlogEnd = now.addingTimeInterval(maximumRevealBacklog)
-        let requestedStart = max(existingHorizon ?? now, now)
-        let firstStart = min(requestedStart, backlogEnd)
-        let available = max(0, backlogEnd.timeIntervalSince(firstStart))
-        let step = uniqueIDs.count > 1
-            ? min(revealStagger, max(0.004, available / Double(uniqueIDs.count - 1)))
-            : 0
-        var starts: [UUID: Date] = [:]
-        for (index, id) in uniqueIDs.enumerated() {
-            starts[id] = firstStart.addingTimeInterval(Double(index) * step)
-        }
-        return starts
-    }
-
     static func stepMilliseconds(queuedSegments: Int) -> Int {
         _ = queuedSegments
         return semanticStepMilliseconds
@@ -991,32 +968,8 @@ nonisolated struct MacAssistantTrace: Identifiable, Codable, Hashable, Sendable 
         self.tool = tool
     }
 
-    var toolSymbol: String {
-        let value = "\(title) \(detail)".lowercased()
-        if value.contains("pty_screenshot") || value.contains("screenshot") || value.contains("capture terminal") || value.contains("截图") {
-            return "camera.viewfinder"
-        }
-        if value.contains("search") || value.contains("find") || value.contains("检索") || value.contains("搜索") {
-            return "magnifyingglass"
-        }
-        if value.contains("read") || value.contains("file") || value.contains("读取") || value.contains("文件") {
-            return "doc.text"
-        }
-        if value.contains("pty") || value.contains("shell") || value.contains("terminal") || value.contains("command") || value.contains("bash") {
-            return "terminal"
-        }
-        if value.contains("edit") || value.contains("write") || value.contains("patch")
-            || value.contains("编辑") || value.contains("写入") {
-            return "pencil.and.outline"
-        }
-        if value.contains("computer") {
-            return "camera.viewfinder"
-        }
-        if value.contains("browser") || value.contains("web") || value.contains("网页") {
-            return "globe"
-        }
-        return "wrench.and.screwdriver"
-    }
+    /// The icon of what the tool does, as Core classes it. Words in its arguments say nothing about that.
+    var toolSymbol: String { MacExecutionStage.from(capabilityID: capabilityID).symbolName }
 
     static func statusDetail(toolName: String, rawDetail: String, state: State) -> String {
         let trimmed = rawDetail.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1051,18 +1004,6 @@ nonisolated struct MacAssistantTrace: Identifiable, Codable, Hashable, Sendable 
         return String(line.prefix(maximumLength - 1)) + "…"
     }
 
-    static func filePaths(in value: String) -> [String] {
-        guard !value.isEmpty else { return [] }
-        let pattern = #"(?i)(?:\"|\b)(?:path|file|file_path|notebook_path|target_path)(?:\"|\b)\s*[:=]\s*[\"']?([^,}\n\"']+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let range = NSRange(value.startIndex..<value.endIndex, in: value)
-        let paths = regex.matches(in: value, range: range).compactMap { match -> String? in
-            guard match.numberOfRanges > 1,
-                  let pathRange = Range(match.range(at: 1), in: value) else { return nil }
-            return String(value[pathRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return Array(NSOrderedSet(array: paths).compactMap { $0 as? String }).prefix(12).map { $0 }
-    }
 }
 
 nonisolated enum MacToolTraceDisplayPolicy {
@@ -1274,8 +1215,9 @@ nonisolated enum MacToolTraceDisplayPolicy {
     }
 
     private static func isFileRead(_ trace: MacAssistantTrace) -> Bool {
-        let title = trace.title.lowercased()
-        return title.contains("read") || title.contains("cat") || title.contains("读取") || title.contains("阅读文件")
+        if MacExecutionStage.from(capabilityID: trace.capabilityID) == .reading { return true }
+        // Entries from before Core classed tools carry only a title.
+        return trace.tool == nil && (trace.title.contains("读取") || trace.title.contains("阅读文件"))
     }
 
     private static func safeFileOperationSummary(_ trace: MacAssistantTrace) -> String? {

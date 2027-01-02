@@ -159,9 +159,9 @@ final class AppleCoreChanges {
         cursor = page.cursor
         let live = page.live ?? [:]
         if AppleLiveChats.shared.chats != live { AppleLiveChats.shared.chats = live }
-        guard since != nil else { return true }
-        // A restored store starts a new sequence, so everything may differ.
-        let changed = page.reset ? AppleCoreTopic.allCases.map(\.rawValue) : page.topics
+        // A restored store starts a new sequence, so everything may differ. The first answer
+        // names what changed moments ago, perhaps after a page had begun to read.
+        let changed = since != nil && page.reset ? AppleCoreTopic.allCases.map(\.rawValue) : page.topics
         guard !changed.isEmpty else { return true }
         for topic in changed { counts[topic, default: 0] += 1 }
         for listener in listeners.values { listener.yield() }

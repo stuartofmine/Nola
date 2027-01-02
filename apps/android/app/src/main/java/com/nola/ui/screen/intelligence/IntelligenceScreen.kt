@@ -2,7 +2,9 @@ package com.nola.ui.screen.intelligence
 
 import com.nola.data.local.shownDescription
 import com.nola.data.local.shownName
+import android.content.Intent
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -287,6 +289,7 @@ fun IntelligenceScreen(
                         identity = { it.serverId }, name = { it.name }, enabled = { it.enabled }, detail = { it.url },
                         onAdd = addMcpServer,
                         onEdit = { _, s -> savedMcpServerId = s.serverId; savedMcpRevision = s.canonicalRevision; savedMcpEditorOpen = true },
+                        status = { if (it.enabled) McpState(it) },
                         onToggle = viewModel::setMcpEnabled,
                         onDelete = { idx, s -> pendingDeletion = CapabilityDeletion.Mcp(idx, s.name, s) },
                     )
@@ -330,8 +333,15 @@ fun IntelligenceScreen(
         )
     }
     mcpEditor?.let { active ->
+        val context = LocalContext.current
         McpEditorDialog(
             active,
+            // The state is about the saved server.
+            connection = if (active.index == null || !active.server.enabled) null else { ->
+                McpConnection(active.server, state.mcpContact, onCheck = { viewModel.checkMcp(active.server) },
+                    onSignIn = { viewModel.signInMcp(active.server) { context.startActivity(Intent(Intent.ACTION_VIEW, it)) } },
+                    onSignOut = { viewModel.signOutMcp(active.server) })
+            },
             revisionChanged = active.index != null && (active.server.canonicalRevision != savedMcpRevision || state.rejectedMcpDraft == (active.server.serverId to savedMcpRevision)),
             isSaving = state.isSaving, errorMessage = state.errorMessage,
             onDismiss = { savedMcpEditorOpen = false; savedMcpServerId = null; viewModel.clearError() },
@@ -495,6 +505,7 @@ private fun <T> LazyListScope.managedCapabilityLibrary(
     onEdit: (Int, T) -> Unit,
     onToggle: (T, Boolean) -> Unit,
     onDelete: (Int, T) -> Unit,
+    status: @Composable (T) -> Unit = {},
 ) {
     val skills = kind == CapabilitySection.SKILLS
     val addLabel = if (skills) R.string.chat_new_skill else R.string.chat_add_mcp_endpoint
@@ -562,7 +573,7 @@ private fun <T> LazyListScope.managedCapabilityLibrary(
                     canEdit = permission.canEditContent && !busy, canDelete = permission.canDelete, busy = busy,
                     modifier = Modifier.weight(1f).nolaGroupItem(columns > 1 || position == 0, columns > 1 || position == rows.lastIndex)
                         .testTag("intelligence.capabilities.row.$id"),
-                    onToggle = { onToggle(entry, it) }, onEdit = { onEdit(index, entry) }, onDelete = { onDelete(index, entry) },
+                    onToggle = { onToggle(entry, it) }, onEdit = { onEdit(index, entry) }, onDelete = { onDelete(index, entry) }, status = { status(entry) },
                 )
             }
             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
@@ -596,7 +607,7 @@ private fun AddSkillMenu(enabled: Boolean, onAdd: () -> Unit, onInstallFromGitHu
 private fun CapabilityTile(
     title: String, detail: String, icon: Int, enabled: Boolean,
     canReadContent: Boolean, canEdit: Boolean, canDelete: Boolean, busy: Boolean,
-    modifier: Modifier = Modifier, onToggle: (Boolean) -> Unit, onEdit: () -> Unit, onDelete: () -> Unit,
+    modifier: Modifier = Modifier, onToggle: (Boolean) -> Unit, onEdit: () -> Unit, onDelete: () -> Unit, status: @Composable () -> Unit = {},
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Row(modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -611,6 +622,7 @@ private fun CapabilityTile(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                status()
             }
         }
         NolaSwitch(enabled, onToggle, Modifier.semantics { contentDescription = title }, enabled = canEdit)
@@ -690,6 +702,7 @@ internal fun SkillEditorDialog(editor: SkillEditor, isSaving: Boolean, errorMess
 @Composable
 internal fun McpEditorDialog(
     editor: McpEditor, revisionChanged: Boolean, isSaving: Boolean, errorMessage: String?, onDismiss: () -> Unit, onSave: (String, String) -> Unit,
+    connection: (@Composable () -> Unit)? = null,
 ) {
     val editorKey = editor.server.resourceId ?: editor.index?.toString() ?: editor.server.serverId
     var name by rememberSaveable(editorKey) { mutableStateOf(editor.server.name) }
@@ -703,6 +716,7 @@ internal fun McpEditorDialog(
         editor.isEditable, isSaving, editor.isEditable && (name != editor.server.name || url != editor.server.url),
         !revisionChanged && name.isNotBlank() && isValidUrl, fullHeight = false, onDismiss = onDismiss, onSave = { onSave(name, normalizedUrl) },
     ) {
+        connection?.invoke()
         NolaTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("mcp.editor.name"), label = { Text(stringResource(R.string.scheduled_name)) }, singleLine = true, enabled = editor.isEditable && !isSaving)
         NolaTextField(url, { url = it }, Modifier.fillMaxWidth().testTag("mcp.editor.endpoint"), label = { Text(stringResource(R.string.chat_endpoint_url)) },
             placeholder = { Text(stringResource(R.string.chat_mcp_endpoint_placeholder)) },

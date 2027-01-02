@@ -38,6 +38,7 @@ use crate::loop_guard::{LoopGuard, LoopGuardVerdict};
 use crate::middleware::{ApprovalCallback, MiddlewareOutcome, ToolExecutionMiddleware};
 use crate::planning::is_plan_mode;
 use crate::policy::EffectivePolicy;
+use crate::resume::{reminder, settled, Resume};
 
 const MAX_PARALLEL_READ_TOOLS: usize = 12;
 const MAX_CONSECUTIVE_OUTPUT_LIMITS: usize = 5;
@@ -112,6 +113,8 @@ pub trait ModelCaller: Send + Sync {
         Ok(route)
     }
     fn discloses_externally(&self, _route: &ModelRouteConfig) -> bool { true }
+    /// Runs before every request. A task can take longer than a sign-in token is valid.
+    fn renew_credentials(&self, _store: &Store, _route: &mut ModelRouteConfig) {}
     fn call(&self, route: &ModelRouteConfig, req: &StructuredModelRequest, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta)) -> Result<NormalizedModelResponse, LlmError>;
     fn call_cancellable(&self, route: &ModelRouteConfig, req: &StructuredModelRequest, call_params: &CallParams, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta)) -> Result<NormalizedModelResponse, LlmError> {
         if call_params.cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) { return Err(LlmError::Cancelled); }
@@ -127,6 +130,7 @@ pub struct HttpModelCaller {
     client: LlmClient,
     verified_local: Option<fn(&ModelRouteConfig) -> bool>,
     fallbacks: Option<FallbackResolver>,
+    renew: Option<fn(&Store, &mut ModelRouteConfig)>,
     generation: GenerationParams,
     on_retry: Option<Arc<dyn Fn(RetryNotice) + Send + Sync>>,
 }
@@ -134,10 +138,11 @@ pub struct HttpModelCaller {
 impl HttpModelCaller {
     pub fn new(timeout_secs: u64) -> Result<Self, LlmError> { Ok(Self::from_client(LlmClient::new(timeout_secs)?)) }
     pub fn from_client(client: LlmClient) -> Self {
-        Self { client, verified_local: None, expert_resolver: None, fallbacks: None, generation: GenerationParams::default(), on_retry: None }
+        Self { client, verified_local: None, expert_resolver: None, fallbacks: None, renew: None, generation: GenerationParams::default(), on_retry: None }
     }
     pub fn with_expert_route_resolver(mut self, resolver: ExpertRouteResolver) -> Self { self.expert_resolver = Some(resolver); self }
     pub fn with_local_runtime_verifier(mut self, verify: fn(&ModelRouteConfig) -> bool) -> Self { self.verified_local = Some(verify); self }
+    pub fn with_credentials(mut self, renew: fn(&Store, &mut ModelRouteConfig)) -> Self { self.renew = Some(renew); self }
     pub fn with_fallbacks(mut self, fallbacks: Option<FallbackResolver>) -> Self { self.fallbacks = fallbacks; self }
     fn fallback_routes(&self, route: &ModelRouteConfig) -> Vec<ModelRouteConfig> { self.fallbacks.as_ref().map(|r| r(route)).unwrap_or_default() }
     pub fn with_generation(mut self, generation: GenerationParams) -> Self { self.generation = generation; self }
@@ -156,6 +161,9 @@ impl ModelCaller for HttpModelCaller {
     fn discloses_externally(&self, route: &ModelRouteConfig) -> bool {
         let Some(local) = self.verified_local else { return true };
         !(local(route) && self.fallback_routes(route).iter().all(local))
+    }
+    fn renew_credentials(&self, store: &Store, route: &mut ModelRouteConfig) {
+        if let Some(renew) = self.renew { renew(store, route); }
     }
     fn call(&self, route: &ModelRouteConfig, req: &StructuredModelRequest, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta)) -> Result<NormalizedModelResponse, LlmError> {
         let params = CallParams { generation: self.generation.clone(), fallbacks: self.fallback_routes(route), on_retry: self.on_retry.clone(), ..Default::default() };
@@ -889,9 +897,13 @@ pub fn with_model_disclosure(
 
 pub type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, StoreError>;
 
+/// What a run is told about the person and the chat. The number is the size of the model's window.
+pub type StandingContext = fn(&Store, &str, usize) -> Vec<FrozenSystemBlock>;
+
 pub struct AgentEngine {
     runtime: Option<Arc<crate::runtime::ConversationRuntime>>,
     bot_context: Option<BotContextResolver>,
+    standing_context: Option<StandingContext>,
     check_source: Option<SourceDeliveryCheck>,
     atif: Option<Arc<crate::atif::AtifRecorder>>,
     store: Store,
@@ -901,13 +913,14 @@ pub struct AgentEngine {
 
 impl AgentEngine {
     pub fn new(store: Store, registry: Arc<ToolRegistry>, caller: Arc<dyn ModelCaller>) -> Self {
-        Self { store, registry, caller, runtime: None, bot_context: None, check_source: None, atif: None }
+        Self { store, registry, caller, runtime: None, bot_context: None, standing_context: None, check_source: None, atif: None }
     }
     pub fn with_conversation_runtime(mut self, runtime: Arc<crate::runtime::ConversationRuntime>) -> Self {
         self.runtime = Some(runtime);
         self
     }
     pub fn with_bot_context(mut self, resolve: BotContextResolver) -> Self { self.bot_context = Some(resolve); self }
+    pub fn with_standing_context(mut self, resolve: StandingContext) -> Self { self.standing_context = Some(resolve); self }
     pub fn with_source_delivery_check(mut self, check: SourceDeliveryCheck) -> Self { self.check_source = Some(check); self }
     pub fn with_atif_recorder(mut self, recorder: Arc<crate::atif::AtifRecorder>) -> Self { self.atif = Some(recorder); self }
     pub fn registry(&self) -> &Arc<ToolRegistry> { &self.registry }
@@ -938,6 +951,17 @@ impl AgentEngine {
         // One place for conversations, subagents, goals, automations and rooms.
         if self.registry.get("read_file").is_some() {
             crate::project_instructions::refresh(&mut cfg.frozen_system_blocks, &ctx.workspace_root);
+        }
+        // A route that receives only the chat text gets no tools, so it hears nothing about them.
+        if !cfg.route.receives_only_chat_text() {
+            for block in self.registry.briefings(&ctx.clone().with_session_id(session_id.clone())) {
+                cfg.frozen_system_blocks.retain(|b| b.id != block.id);
+                cfg.frozen_system_blocks.push(block);
+            }
+        }
+        for block in self.standing_context.map(|resolve| resolve(&self.store, &session_id, configured_window(&cfg.route))).unwrap_or_default() {
+            // The client that sent the message may have said it for this turn.
+            if !cfg.frozen_system_blocks.iter().any(|b| b.id == block.id) { cfg.frozen_system_blocks.push(block); }
         }
         cfg.frozen_system_blocks.retain(|b| b.id != "host_calendar");
         cfg.frozen_system_blocks.push(FrozenSystemBlock {
@@ -1162,12 +1186,10 @@ impl AgentEngine {
         }
         if cfg.auto_recall_memory && !cfg.route.receives_only_chat_text() && !nola_store::conversation_access::blocked(&self.store, &session_id)?.contains("memory") {
             let recall_query = extract_context_aware_recall_query(user_prompt, &history);
-            if !recall_query.is_empty() {
-                let mem_budget = (budget.prompt_token_limit() / 25).clamp(256, 1_500);
-                let recalled = recall_scoped_memories(&self.store, &recall_query, &run_ctx.workspace_root, &session_id, 6, mem_budget, self.caller.discloses_externally(&cfg.route));
-                if !recalled.is_empty() {
-                    pending_reminders.push(RuntimeReminder { tag: "recalled_memory".into(), text: format!("Relevant persisted memories:\n{}", recalled.join("\n")) });
-                }
+            let mem_budget = (budget.prompt_token_limit() / 25).clamp(256, 1_500);
+            let recalled = recall_scoped_memories(&self.store, &recall_query, &run_ctx.workspace_root, &session_id, 6, mem_budget, self.caller.discloses_externally(&cfg.route));
+            if !recalled.is_empty() {
+                pending_reminders.push(RuntimeReminder { tag: "recalled_memory".into(), text: format!("Relevant persisted memories:\n{}", recalled.join("\n")) });
             }
         }
 
@@ -1380,24 +1402,34 @@ impl AgentEngine {
 
             // Only a length-limited text response continues the same paragraph.
             // A new user message, a tool boundary and schema replies keep their own rules.
-            let prior = accumulated_text_segments.last().map(String::as_str).filter(|previous| {
+            let prior = accumulated_text_segments.last().filter(|previous| {
                 consecutive_output_limits > 0 && cfg.json_schema.is_none()
                     && matches!(history.last(), Some(HistoryMessage::Assistant { content, tool_calls, .. })
-                        if tool_calls.is_empty() && content.ends_with(*previous))
-            });
+                        if tool_calls.is_empty() && content.ends_with(previous.as_str()))
+            }).cloned();
+            let prior = prior.as_deref();
             let continuing = prior.is_some();
+            // A reset takes the reply back to the last tool call. What came before the cut stays.
+            let reset_stream = |on_event: &mut dyn FnMut(AgentEvent)| {
+                on_event(AgentEvent::StreamReset);
+                if let Some(text) = prior { on_event(AgentEvent::TextDelta { delta: text.to_owned() }); }
+            };
             let spacing = if continuing { None } else { prior_step_trailing_newlines };
             let stream_reset_flag = Arc::new(AtomicBool::new(false));
             let (mut step_streamed_text, mut step_streamed_trailing_newlines, mut overflow_halvings) = (false, 0usize, 0usize);
             let (mut retried_output_clamp, mut retried_image_fallback, mut retried_sampling_fallback) = (false, false, false);
-            let (resp, replayed_prefix) = loop {
-                let mut replay = OutputReplay::new(prior);
+            let resp = loop {
+                let mut resume = Resume::new(prior);
                 let (mut partial_text, mut partial_reasoning) = (String::new(), String::new());
                 let (mut last_checkpoint, mut last_checkpoint_bytes, mut checkpoint_error) = (None::<std::time::Instant>, 0usize, None);
                 let attempt_cancel = Arc::new(AtomicBool::new(cfg.cancel.load(Ordering::SeqCst)));
                 let (sr_cb, phys) = (Arc::clone(&stream_reset_flag), Arc::clone(&restrict));
+                let (caller, credentials) = (Arc::clone(&self.caller), self.store.clone());
                 let call_params = CallParams {
-                    before_send: Some(Arc::new(move |route, r| phys(route, r).map_err(|e| LlmError::Wire(e.to_string())))),
+                    before_send: Some(Arc::new(move |route, r| {
+                        caller.renew_credentials(&credentials, route);
+                        phys(route, r).map_err(|e| LlmError::Wire(e.to_string()))
+                    })),
                     generation: GenerationParams::default(), fallbacks: Vec::new(),
                     cancel: Some(Arc::clone(&attempt_cancel)),
                     on_stream_reset: Some(Arc::new(move || sr_cb.store(true, Ordering::SeqCst))),
@@ -1422,18 +1454,18 @@ impl AgentEngine {
                     if checkpoint_error.is_some() { return; }
                     if stream_reset_flag.swap(false, Ordering::SeqCst) {
                         partial_text.clear(); partial_reasoning.clear(); last_checkpoint_bytes = 0;
-                        replay = OutputReplay::new(prior);
+                        resume = Resume::new(prior);
                         step_streamed_text = false; step_streamed_trailing_newlines = 0;
                         if last_checkpoint.take().is_some() {
                             if let Err(err) = checkpoint(&mut history, "", "") {
                                 checkpoint_error = Some(err); attempt_cancel.store(true, Ordering::SeqCst); return;
                             }
                         }
-                        on_event(AgentEvent::StreamReset);
+                        reset_stream(&mut on_event);
                     }
                     match delta {
                         ModelStreamDelta::Text(t) if !t.is_empty() => {
-                            let Some(t) = replay.next(t) else { return };
+                            let Some(t) = resume.next(&t) else { return };
                             partial_text.push_str(&t);
                             emit_step_text_delta(t, spacing, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
                         }
@@ -1460,22 +1492,21 @@ impl AgentEngine {
                 if response.is_ok() && stream_reset_flag.swap(false, Ordering::SeqCst) {
                     partial_text.clear(); partial_reasoning.clear(); step_streamed_text = false; step_streamed_trailing_newlines = 0;
                     if last_checkpoint.is_some() { checkpoint(&mut history, "", "")?; }
-                    on_event(AgentEvent::StreamReset);
+                    reset_stream(&mut on_event);
                 }
                 match response {
                     Ok(mut r) => {
+                        resume.whole(&mut r.content);
                         if r.stop_reason == ModelStopReason::OutputLimit {
-                            r.content.truncate(r.content.trim_end_matches(char::REPLACEMENT_CHARACTER).len());
+                            r.content.truncate(settled(&r.content, prior.is_none_or(|text| text.ends_with('\n'))));
                         }
-                        let overlap = prior.and_then(|previous| OutputReplay::overlap(previous, &r.content, true)).unwrap_or(0);
-                        r.content.drain(..overlap);
-                        // A real U+FFFD at a normal stop still belongs to the answer.
-                        if step_streamed_text && !replay.pending.is_empty() {
+                        // What was held back still belongs to an answer that ends by itself.
+                        if step_streamed_text && !resume.pending.is_empty() {
                             if let Some(tail) = r.content.strip_prefix(&partial_text) {
                                 emit_step_text_delta(tail.into(), spacing, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
                             }
                         }
-                        break (r, overlap > 0);
+                        break r;
                     }
                     Err(error) if overflow_halvings < MAX_DYNAMIC_OVERFLOW_HALVINGS && is_context_overflow_error(&error) => {
                         drop(checkpoint);
@@ -1494,7 +1525,7 @@ impl AgentEngine {
                                     calibrated_budget = calibrate_budget(budget, token_calibration);
                                 }
                                 request.max_output_tokens = safe_room; retried_output_clamp = true;
-                                if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
+                                if last_checkpoint.is_some() { reset_stream(&mut on_event); }
                                 step_streamed_text = false; step_streamed_trailing_newlines = 0;
                                 continue;
                             }
@@ -1526,7 +1557,7 @@ impl AgentEngine {
                             persister.save_with_partial(&self.store, &mut history, &partial_text, &partial_reasoning, continuing, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)?;
                             return Err(AgentError::Llm(error));
                         }
-                        if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
+                        if last_checkpoint.is_some() { reset_stream(&mut on_event); }
                         if let Some(before) = total_before.filter(|&b| b > last_after) {
                             self.emit_compacted(&session_id, before, last_after, total_micro, total_summary, Some("context_overflow_recovery"), &mut on_event);
                         }
@@ -1544,7 +1575,7 @@ impl AgentEngine {
                     }
                     Err(error) if !retried_image_fallback && active_route.capabilities.image_input && nola_llm::request_has_image_media(&request) && nola_llm::is_image_input_unsupported_error(&error) => {
                         active_route.capabilities.image_input = false;
-                        if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
+                        if last_checkpoint.is_some() { reset_stream(&mut on_event); }
                         checkpoint(&mut history, "", "")?;
                         request.history = history.clone();
                         restrict(&mut active_route, &mut request)?;
@@ -1557,7 +1588,7 @@ impl AgentEngine {
                         && nola_llm::is_sampling_parameter_unsupported_error(&error) => {
                         active_route.capabilities.sampling_parameters = false;
                         active_route.temperature = None; active_route.top_p = None; active_route.top_k = None;
-                        if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
+                        if last_checkpoint.is_some() { reset_stream(&mut on_event); }
                         checkpoint(&mut history, "", "")?;
                         step_streamed_text = false; step_streamed_trailing_newlines = 0; retried_sampling_fallback = true;
                     }
@@ -1624,27 +1655,22 @@ impl AgentEngine {
                 } else {
                     pending_reminders.push(RuntimeReminder {
                         tag: "output_limit".into(),
-                        text: if cfg.json_schema.is_none() && (continuing || !resp.content.trim().is_empty()) {
-                            if accumulated_text_segments.last().is_some_and(|part| OutputReplay::last_line(part).is_some()) {
-                                "Your previous reply was cut off. Resume that exact reply. Start by copying ONLY its last unfinished line verbatim from the start of the line (including indentation), then finish it and continue. The repeated prefix is removed automatically. Do not restart the answer, table or code block. Do not add any wrapper or preface. If a tool call was cut off, issue the complete call."
-                            } else {
-                                "Your previous reply was cut off. Its text is already visible. Resume at the next missing character, including any necessary spaces or line breaks. Do not restart the answer, table or code block. Do not add any wrapper or preface. If a tool call was cut off, issue the complete call."
-                            }
-                        } else {
-                            "Your previous response reached max_output_tokens and was truncated. Any partial tool call was safely discarded. Continue cleanly using smaller, focused edits."
-                        }.into(),
+                        text: match accumulated_text_segments.last() {
+                            Some(text) if cfg.json_schema.is_none() && (continuing || !resp.content.trim().is_empty()) => reminder(text),
+                            _ => "Your previous response reached max_output_tokens and was truncated. Any partial tool call was safely discarded. Continue cleanly using smaller, focused edits.".into(),
+                        },
                     });
                 }
                 save_state!();
-                if reached_limit { break; }
+                // What is there is kept, but nobody may take it for the whole answer.
+                if reached_limit { stop_reason = Some("output_limit".into()); break; }
                 continue;
             }
             consecutive_output_limits = 0;
 
             if resp.tool_calls.is_empty() {
-                // The last chunk can consist solely of the closing fence already
-                // shown. Retrying it as an empty answer restarts the entire block.
-                if !replayed_prefix && resp.content.trim().is_empty() {
+                // A cut reply that gets nothing more is complete. Asking again would start it anew.
+                if !continuing && resp.content.trim().is_empty() {
                     consecutive_empty_responses += 1;
                     if consecutive_empty_responses <= MAX_CONSECUTIVE_EMPTY_RESPONSES {
                         if matches!(history.last(), Some(HistoryMessage::Assistant { content, tool_calls, .. }) if content.trim().is_empty() && tool_calls.is_empty()) {
@@ -1661,10 +1687,9 @@ impl AgentEngine {
                 if cfg.json_schema.is_none() && !catalog.active_names().is_empty() && looks_like_leaked_tool_call_markup(&resp.content) {
                     consecutive_malformed_tool_calls += 1;
                     if consecutive_malformed_tool_calls <= MAX_CONSECUTIVE_MALFORMED_TOOL_CALLS {
-                        if accumulated_text_segments.last().is_some_and(|s| s == &resp.content) { accumulated_text_segments.pop(); }
-                        if matches!(history.last(), Some(HistoryMessage::Assistant { content, tool_calls, .. }) if tool_calls.is_empty() && content == &resp.content) { history.pop(); }
+                        withdraw_answer(&mut accumulated_text_segments, &mut history, &resp.content);
                         prior_step_trailing_newlines = prior_spacing;
-                        if step_streamed_text { on_event(AgentEvent::StreamReset); }
+                        if step_streamed_text { reset_stream(&mut on_event); }
                         pending_reminders.push(RuntimeReminder {
                             tag: "malformed_tool_call".into(),
                             text: "Your previous response emitted raw or malformed tool-call markup in plain text instead of a structured tool call, so no tool was executed. Retry by invoking the tool properly via the structured tool-calling interface (or provide your final answer without raw tool-call tags).".into(),
@@ -1680,13 +1705,8 @@ impl AgentEngine {
                     if let Some((_, notice)) = await_activity() {
                         // This provisional completion has no tool calls.
                         // Do not leave it in the transcript as a second final answer.
-                        if accumulated_text_segments.last().is_some_and(|s| s == &resp.content) {
-                            accumulated_text_segments.pop();
-                        }
-                        if matches!(history.last(), Some(HistoryMessage::Assistant { content, tool_calls, .. })
-                            if tool_calls.is_empty() && content == &resp.content) {
-                            history.pop();
-                        }
+                        let answer = if continuing { accumulated_text_segments.last().cloned().unwrap_or_default() } else { resp.content.clone() };
+                        withdraw_answer(&mut accumulated_text_segments, &mut history, &answer);
                         // A discarded answer must not add a blank paragraph
                         // before the next real delta on streaming clients.
                         prior_step_trailing_newlines = prior_spacing;
@@ -2023,37 +2043,63 @@ fn extract_context_aware_recall_query(prompt: &str, history: &[HistoryMessage]) 
 fn recall_scoped_memories(
     store: &Store, query: &str, workspace_root: &Path, session_id: &str, limit: usize, max_tokens: usize, exclude_sensitive: bool,
 ) -> Vec<String> {
-    use nola_types::memory::{score_memory_record, MemoryMetadata, MemorySensitivity, KIND_MEMORY_META};
+    use nola_types::memory::{score_memory_record, MemoryKind, MemoryMetadata, MemorySensitivity, KIND_MEMORY_META};
+    const PREFERENCES: usize = 8;
     let (ws_ns, session_ns) = (workspace_memory_namespace(workspace_root), format!("session:{session_id}"));
-    let candidates = store.memory_recall_candidates(&[], query, limit.saturating_mul(6).clamp(24, 120)).unwrap_or_default();
     let now = now_ms();
+    let usable = |item: &nola_types::MemoryItem, meta: &MemoryMetadata| {
+        item.namespace != "code_memory" && !item.namespace.starts_with("code_memory:")
+            && (!item.namespace.starts_with("ws:") || item.namespace == ws_ns)
+            && (!item.namespace.starts_with("session:") || item.namespace == session_ns)
+            && item.eligible_for_context_recall()
+            && !item.tags.iter().any(|t| t == "code_memory" || (t.starts_with("ws:") && t != &ws_ns))
+            && meta.scope.permits_recall(session_id, &ws_ns, workspace_root) && meta.is_active_at(now)
+            && meta.confidence >= 0.35 && !(exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive)
+    };
+    let (mut out, mut used) = (Vec::new(), 0usize);
+    let mut add = |item: &nola_types::MemoryItem, most: usize| {
+        let line = format!("- [memory_id={}] [{}] {}: {}", item.id, item.namespace, item.title, item.content);
+        let tok = estimate_text_tokens(&line) + 1;
+        if used.saturating_add(tok) > most { return false; }
+        used = used.saturating_add(tok);
+        out.push(line);
+        true
+    };
+
+    // What the person prefers holds for every request, also for one that shares no word with it.
+    let mut preferences = store.memory_window(400).unwrap_or_default();
+    preferences.retain(|(item, meta)| {
+        let meta = meta.clone().unwrap_or_default();
+        (item.namespace == "user_preferences" || meta.kind == MemoryKind::Preference) && usable(item, &meta)
+    });
+    preferences.sort_by_key(|(item, _)| std::cmp::Reverse(item.updated_at_ms));
+    let mut told = std::collections::HashSet::new();
+    for (item, _) in preferences.iter().take(PREFERENCES) {
+        if add(item, max_tokens / 2) { told.insert(item.id.as_str()); }
+    }
+
+    let candidates = if query.is_empty() { Vec::new() } else {
+        store.memory_recall_candidates(&[], query, limit.saturating_mul(6).clamp(24, 120)).unwrap_or_default()
+    };
     let mut ranked = Vec::new();
     for (item, rel) in candidates {
-        if item.namespace == "code_memory" || item.namespace.starts_with("code_memory:")
-            || (item.namespace.starts_with("ws:") && item.namespace != ws_ns)
-            || (item.namespace.starts_with("session:") && item.namespace != session_ns)
-            || !item.eligible_for_context_recall() || rel < 0.20
-            || item.tags.iter().any(|t| t == "code_memory" || (t.starts_with("ws:") && t != &ws_ns)) { continue; }
+        if rel < 0.20 || told.contains(item.id.as_str()) { continue; }
         let Ok(metadata) = store.get_module_record::<MemoryMetadata>(KIND_MEMORY_META, &item.id) else { continue; };
         let meta = metadata.unwrap_or_default();
-        if !meta.scope.permits_recall(session_id, &ws_ns, workspace_root) || !meta.is_active_at(now)
-            || meta.confidence < 0.35 || (exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive) { continue; }
+        if !usable(&item, &meta) { continue; }
         let boost = if item.namespace == ws_ns || item.namespace == session_ns { 1.15 } else { 1.0 };
         let score = score_memory_record(&item, &meta, rel, now) * boost;
         ranked.push((item, score));
     }
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.0.updated_at_ms.cmp(&a.0.updated_at_ms)));
-    let (mut out, mut used) = (Vec::new(), 0usize);
+    let mut found = 0;
     for (item, _) in ranked {
-        if out.len() >= limit { break; }
-        let line = format!("- [memory_id={}] [{}] {}: {}", item.id, item.namespace, item.title, item.content);
-        let tok = estimate_text_tokens(&line) + 1;
-        if used.saturating_add(tok) > max_tokens { continue; }
-        used = used.saturating_add(tok);
+        if found >= limit { break; }
+        if !add(&item, max_tokens) { continue; }
+        found += 1;
         let _ = store.update_module_record(KIND_MEMORY_META, &item.id, |m: &mut MemoryMetadata| {
             m.access_count = m.access_count.saturating_add(1); m.last_accessed_ms = Some(now); true
         });
-        out.push(line);
     }
     out
 }
@@ -2268,62 +2314,25 @@ fn emit_step_text_delta(delta: String, prior_trailing: Option<usize>, step_strea
     on_event(AgentEvent::TextDelta { delta });
 }
 
+/// Take the latest answer out of the reply and the history, without the part before a cut.
+fn withdraw_answer(parts: &mut Vec<String>, history: &mut Vec<HistoryMessage>, answer: &str) {
+    if let Some(part) = parts.last_mut().filter(|part| part.ends_with(answer)) {
+        part.truncate(part.len() - answer.len());
+        if part.is_empty() { parts.pop(); }
+    }
+    if let Some(HistoryMessage::Assistant { content, tool_calls, .. }) = history.last_mut() {
+        if tool_calls.is_empty() && content.ends_with(answer) {
+            content.truncate(content.len() - answer.len());
+            if content.is_empty() { history.pop(); }
+        }
+    }
+}
+
 fn append_reply(parts: &mut Vec<String>, delta: String, continuing: bool) {
     if let Some(last) = parts.last_mut().filter(|_| continuing) {
         last.push_str(&delta);
     } else {
         parts.push(delta);
-    }
-}
-
-// Some providers repeat the unfinished line or even the entire response
-// after hitting their output limit. Only hold bytes that could be a replay.
-// TODO: Verify the 256-token closing-fence case on both mobile runtimes.
-// Whitespace-only indentation and altered lines remain ambiguous. Preserve
-// unmatched bytes: guessing at spaces can silently change source code.
-// Test these with actual streamed code, tables and cancellation across a
-// continuation before extending the exact-match rule to other boundaries.
-struct OutputReplay<'a> {
-    previous: Option<&'a str>,
-    pending: String,
-}
-
-impl<'a> OutputReplay<'a> {
-    fn new(previous: Option<&'a str>) -> Self {
-        Self { previous, pending: String::new() }
-    }
-
-    fn last_line(previous: &str) -> Option<&str> {
-        let line = previous.rsplit('\n').next()?;
-        (line.len() <= 160 && !line.trim().is_empty()).then_some(line)
-    }
-
-    fn overlap(previous: &str, next: &str, finished: bool) -> Option<usize> {
-        let restart = (previous.len() <= 8_192 && previous.contains('\n')).then_some(previous);
-        for prefix in restart.into_iter().chain(Self::last_line(previous)) {
-            if next.starts_with(prefix) { return Some(prefix.len()); }
-            if !finished && prefix.starts_with(next) { return None; }
-        }
-        Some(0)
-    }
-
-    fn next(&mut self, mut text: String) -> Option<String> {
-        if let Some(previous) = self.previous {
-            self.pending.push_str(&text);
-            let count = Self::overlap(previous, &self.pending, false)?;
-            self.previous = None;
-            self.pending.drain(..count);
-            text = std::mem::take(&mut self.pending);
-        } else if !self.pending.is_empty() {
-            text.insert_str(0, &self.pending);
-            self.pending.clear();
-        }
-        // A token limit can split a multibyte character. Keep a trailing
-        // replacement pending until another delta or the actual finish reason.
-        if text.ends_with(char::REPLACEMENT_CHARACTER) {
-            self.pending = text.split_off(text.trim_end_matches(char::REPLACEMENT_CHARACTER).len());
-        }
-        (!text.is_empty()).then_some(text)
     }
 }
 

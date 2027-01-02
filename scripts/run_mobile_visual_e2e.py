@@ -184,16 +184,14 @@ def android_page(adb, copy, *keys, selected=None):
 
 
 def check_android_pairing_sheet(adb, out_dir: Path, mode: str, copy):
-    sheet = android_page(adb, copy, "models_host_direction", "models_web_host_setup_start", "models_host_scan",
+    sheet = android_page(adb, copy, "models_host_direction", "models_host_scan",
                          "models_host_photo", "models_web_host_paste_setup", "models_web_host_setup_title")
     fields = ("models_host_url", "models_access_token")
     if android_labels(sheet).intersection(copy[key] for key in fields):
         raise RuntimeError("Manual credentials were requested before choosing the connection method")
     adb_screencap(adb, out_dir / f"android_connect_host_{mode}.png")
     tap_android(adb, sheet, copy["models_web_host_setup_title"])
-    manual = android_page(adb, copy, *fields, "models_web_host_setup_lan", "models_save_and_verify")
-    if copy["models_web_host_setup_start"] in android_labels(manual):
-        raise RuntimeError("Manual entry still shows QR setup instructions above the credential fields")
+    android_page(adb, copy, *fields, "models_save_and_verify")
     adb_screencap(adb, out_dir / f"android_connect_manual_{mode}.png")
 
 

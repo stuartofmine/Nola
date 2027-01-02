@@ -10,7 +10,6 @@ enum MacAssistantFailurePresentationPolicy {
     static func hasPartialToolResults(deliveryState: MacChatMessage.DeliveryState?, traces: [MacAssistantTrace]) -> Bool {
         (deliveryState == .failed || deliveryState == .cancelled) && traces.contains { $0.kind == .tool && $0.state == .completed && !($0.result ?? "").isEmpty }
     }
-    static func highlightsResponse(deliveryState: MacChatMessage.DeliveryState?) -> Bool { deliveryState == .failed }
     static func showsFallbackCard(deliveryState: MacChatMessage.DeliveryState?, traces: [MacAssistantTrace]) -> Bool {
         deliveryState == .failed || deliveryState == .cancelled
     }

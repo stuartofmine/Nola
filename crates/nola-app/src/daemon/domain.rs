@@ -339,15 +339,15 @@ pub(crate) fn github_skills_search(store: &Store, query: &str, limit: Option<usi
 pub(crate) fn github_skills_install(
     store: &Store, suite: &ModulesSuite, source: &str, skill_path: Option<&str>, git_ref: Option<&str>, name: Option<&str>,
 ) -> SourceResult {
-    let _ = nola_modules::resolve_github_skill_install_spec(source, skill_path, git_ref, name, &suite.workspace_root.join(".nola/skills"))?;
     ensure_github_skill_network_allowed(store)?;
     Ok(json!({"ok": true, "installed": nola_modules::install_github_skill(suite, source, skill_path, git_ref, name)?}))
 }
 
-pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domain: &str, args: &Value) -> SourceResult {
+pub(crate) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domain: &str, args: &Value) -> SourceResult {
     let (op, payload) = extract_sub_command(args);
     match (domain, op) {
         // --- Model Domain ---
+        ("model", "list_profiles") if payload.bool_any(&["include_off"]) == Some(true) => crate::model_control::profiles::list_with_off(store),
         ("model", "list_profiles" | "list") => crate::model_control::profiles::list(store, op == "list"),
         ("model", "get" | "get_profile") => {
             let id = pick_str_non_empty(&[payload, args], &["id", "profile_id"]).ok_or(("invalid_argument", "missing id".into()))?;
@@ -378,6 +378,7 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
         ("model", "delete_connection") => crate::model_control::connections::delete(store, payload, args),
         ("model", "set_connection_capability_override") => crate::model_control::profiles::set_connection_capability_override(store, payload, args),
         ("model", "refresh_connection_catalog") => crate::model_control::connections::refresh(store, payload, args),
+        ("model", "set_availability") => crate::model_control::availability::set(store, payload, args),
         ("model", "configure_connection_models") => crate::model_control::profiles::configure(store, payload, args, true),
         ("model", "report_runtime") => {
             let input = payload.get("input").unwrap_or(payload);
@@ -595,18 +596,35 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
             let rows = effective_mcp_records(store, &suite.workspace_root).storage_err()?;
             if op == "get" {
                 let id = pick_str_non_empty(&[payload, args], &["id", "server_id"]).ok_or(("invalid_argument", "missing 'id'".into()))?;
-                return Ok(rows.iter().find(|r| r.config.id == id).map(mcp_snapshot).unwrap_or(Value::Null));
+                return Ok(rows.iter().find(|r| r.config.id == id).map(|row| mcp_snapshot(store, row)).unwrap_or(Value::Null));
             }
-            let servers: Vec<_> = rows.iter().map(mcp_snapshot).collect();
+            let servers: Vec<_> = rows.iter().map(|row| mcp_snapshot(store, row)).collect();
             Ok(json!({"kind": "mcp", "items": servers, "servers": servers}))
         }
         ("mcp", "create" | "configure" | "update" | "update_checked" | "upsert" | "delete_checked" | "delete") => {
             let input = payload.get("input").unwrap_or(payload);
-            crate::mcp_control::mutate(
+            let saved = crate::mcp_control::mutate(
                 store, suite, op, payload,
                 pick_str_non_empty(&[payload, input, args], &["id", "server_id"]),
                 pick_u64(&[payload, input, args], &["expected_revision", "__envelope_expected_revision"]),
-            )
+            )?;
+            crate::mcp_control::look_at_saved(store, suite, &saved);
+            Ok(saved)
+        }
+
+        // Checking and signing in go on in the background, because commands wait for each other here.
+        ("mcp", "check" | "sign_in" | "sign_in_address" | "sign_out") => {
+            let id = pick_str_non_empty(&[payload, args], &["id", "server_id"]).ok_or(("invalid_argument", "missing 'id'".into()))?;
+            match op {
+                "sign_in" | "sign_in_address" => {
+                    if op == "sign_in" { crate::mcp_control::start_sign_in(store, suite, id)?; }
+                    return Ok(json!({"id": id, "address": crate::mcp_control::sign_in_address(store, id, crate::mcp_control::COMMAND_WAIT)?}));
+                }
+                "check" => crate::mcp_control::start_check(store, suite, id)?,
+                _ => crate::mcp_control::sign_out(store, suite, id)?,
+            }
+            let rows = effective_mcp_records(store, &suite.workspace_root).storage_err()?;
+            Ok(rows.iter().find(|r| r.config.id == id).map(|row| mcp_snapshot(store, row)).unwrap_or(Value::Null))
         }
 
         // --- DataSource Domain ---
