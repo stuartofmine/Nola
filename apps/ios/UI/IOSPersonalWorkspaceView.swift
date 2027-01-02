@@ -1121,6 +1121,7 @@ struct IOSWorkspacePageSwitcher: View {
     var body: some View {
         NolaSlidingTabs(
             items: IOSWorkspacePage.allCases, selected: page, compact: true,
+            count: { $0 == .activity && page != .activity ? AppleNotices.shared.badge : 0 },
             title: { $0.title }, identifier: { "workspace." + $0.rawValue }
         ) { item in
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)

@@ -154,6 +154,7 @@ struct NolaSlidingTabs<Item: Hashable>: View {
     let selected: Item
     var compact = false
     var labelFont: Font = .subheadline
+    var count: (Item) -> Int = { _ in 0 }
     let title: (Item) -> String
     let identifier: (Item) -> String
     let select: (Item) -> Void
@@ -169,9 +170,11 @@ struct NolaSlidingTabs<Item: Hashable>: View {
                     guard !active else { return }
                     select(item)
                 } label: {
-                    Text(verbatim: title(item))
-                        .font(labelFont.weight(.semibold))
-                        .allowsTightening(true)
+                    HStack(spacing: DesignTokens.spacing_xs) {
+                        Text(verbatim: title(item)).font(labelFont.weight(.semibold)).allowsTightening(true)
+                        let number = count(item)
+                        if number > 0 { Text(verbatim: number > 99 ? "99+" : number.formatted()).font(.caption2.weight(.semibold)).monospacedDigit() }
+                    }
                         .foregroundStyle(active ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
                         .multilineTextAlignment(.center)
                         .lineLimit(compact ? 1 : nil)

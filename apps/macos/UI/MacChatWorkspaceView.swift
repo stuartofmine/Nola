@@ -1429,6 +1429,8 @@ struct MacChatWorkspaceView: View {
     @ViewBuilder
     private func peerTabContent(for tab: MacWorkspacePeerTab) -> some View {
         switch tab {
+        case .activity:
+            MacActivityCenterView()
         case .connections:
             MacConnectionsWorkspacePage(
                 navigation: connectionsNavigation,
@@ -1496,6 +1498,8 @@ struct MacChatWorkspaceView: View {
 
     private func openPeerRequest(_ request: MacWorkspacePeerRequest) {
         switch request {
+        case .activity:
+            openWorkspacePeerTab(.activity)
         case .connections(let section):
             openConnectionsPeerTab(section: section)
         case .deviceTasks:
@@ -1886,6 +1890,8 @@ struct MacChatWorkspaceView: View {
             pluginPages: mergedPluginPages, selectedPluginID: selectedPluginPage?.id, pluginBadges: pluginPageBadges,
             openPluginPage: openPluginPageSummary, togglePluginPagePinned: togglePluginPagePinned,
             refreshPluginPages: { pluginRefresh += 1 },
+            isActivitySelected: selectedSection == .chat && activePeerTab == .activity,
+            onOpenActivity: { openWorkspacePeerTab(.activity) },
             isConnectionsSelected: selectedSection == .chat && activePeerTab == .connections,
             onOpenConnections: { openWorkspacePeerTab(.connections) },
             onOpenHostChats: { openHostChats() },

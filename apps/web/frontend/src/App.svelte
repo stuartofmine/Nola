@@ -3,6 +3,7 @@
     import { followAccountLinks } from './lib/accountLink';
     import { subscribeChanges } from './lib/changes';
     import { followCorePreferences } from './lib/corePreferences';
+    import CountBadge from './components/CountBadge.svelte';
     import PrototypeIcon from './components/PrototypeIcon.svelte';
     import { conceptIcons } from './lib/conceptIcons';
     import MobileSections from './components/MobileSections.svelte';
@@ -38,6 +39,7 @@
         markCoreNotificationsRead,
         notificationActionKey,
         notificationPath,
+        newsCount,
         unreadNotificationCount,
         type CoreNotificationItem,
     } from './lib/notifications';
@@ -174,6 +176,7 @@
             });
             noticesUntil = news.until_ms;
             unreadNotificationCount.set(news.unread_count);
+            newsCount.set(news.badge);
             for (const id of news.withdrawn) {
                 withdrawNotification(id);
                 if (inAppBanner?.id === id) inAppBanner = null;
@@ -508,13 +511,6 @@
             {#if viewportWidth > 760}
                 <a href="/chat">{t($locale, 'chatInspector.list.conversations')}</a>
             {/if}
-            {#if $unreadNotificationCount > 0}
-                <a href="/activity" class="notif-unread" data-testid="notification-unread-badge"
-                    aria-label={`${t($locale, 'settings.notifications.inboxTitle')} · ${t($locale, 'settings.notifications.filterUnread')} ${$unreadNotificationCount}`}>
-                    <PrototypeIcon name={conceptIcons.notifications} size={19} />
-                    <span>{$unreadNotificationCount > 99 ? '99+' : $unreadNotificationCount}</span>
-                </a>
-            {/if}
             <VerifyNodesStatusIndicator />
         </div>
     </header>{/if}
@@ -541,7 +537,7 @@
 <nav class="mobile-primary-navigation" aria-label={t($locale, 'shell.primaryNavigation')}>
     <a href="/conversations" aria-label={t($locale, 'shell.conversations')} aria-current={inConversations ? 'page' : undefined}><PrototypeIcon name={conceptIcons.chats} size={19} /><span>{t($locale, 'shell.mobileConversations')}</span></a>
     <a href={lastWasModels ? modelsHref : computerHref} data-mobile-root="connections" aria-current={inConnections ? 'page' : undefined}><PrototypeIcon name={conceptIcons.connections} size={19} /><span>{t($locale, 'shell.mobileConnections')}</span></a>
-    <a href={workspaceHref} data-mobile-root="workspace" aria-current={inWorkspace ? 'page' : undefined}><PrototypeIcon name={conceptIcons.workspace} size={19} /><span>{t($locale, 'shell.mobileWorkspace')}</span></a>
+    <a href={workspaceHref} data-mobile-root="workspace" aria-current={inWorkspace ? 'page' : undefined}><PrototypeIcon name={conceptIcons.workspace} size={19} /><span>{t($locale, 'shell.mobileWorkspace')}</span><CountBadge count={$newsCount} alert /></a>
     <a href="/settings" aria-current={inSettings ? 'page' : undefined}><PrototypeIcon name={conceptIcons.settings} size={19} /><span>{t($locale, 'shell.settings')}</span></a>
 </nav>
 {/if}
@@ -614,7 +610,10 @@
             border: 1px solid transparent; border-radius: 24px; outline-offset: -2px;
             transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
         }
-        .mobile-primary-navigation span { max-width: 100%; text-wrap: balance; hyphens: auto; overflow-wrap: anywhere; }
+        /* The number sits on the corner of the icon. */
+        .mobile-primary-navigation a { position: relative; }
+        .mobile-primary-navigation a > :global(.count-badge) { position: absolute; inset: 1px auto auto 50%; margin-inline-start: 5px; }
+        .mobile-primary-navigation a > span { max-width: 100%; text-wrap: balance; hyphens: auto; overflow-wrap: anywhere; }
         .mobile-primary-navigation a[aria-current] {
             color: var(--content); font-weight: 650;
             background: var(--row-selected); box-shadow: none;
@@ -649,11 +648,6 @@
     .workspace-content.chat-route { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
     .workspace-content.chat-route > .page-transition-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .workspace-content.chat-route :global(.chat-shell) { flex: 1; height: auto; min-height: 0; }
-    .management-navigation .notif-unread { position: relative; justify-content: center; min-width: 40px; color: var(--content); }
-    .notif-unread span {
-        position: absolute; inset: 5px auto auto 52%; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px;
-        background: var(--accent); color: var(--on-accent); font-size: var(--text-micro); font-weight: 700; line-height: 1;
-    }
     .management-shell { display: flex; flex-direction: column; min-height: 100dvh; }
     .management-shell > main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
     .management-navigation { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: env(safe-area-inset-top, 0px) 16px 0; border-bottom: 1px solid var(--hairline); }

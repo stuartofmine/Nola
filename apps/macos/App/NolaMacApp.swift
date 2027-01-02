@@ -478,7 +478,6 @@ struct NolaMacApp: App {
         standardWindow("Long-term Memory", id: "memory-center") { MacMemoryCenterPage() }
         standardWindow("System Access", id: "capability-center") { MacCapabilityCenterView() }
         standardWindow("mac.window.automations", id: "automation-center") { MacAutomationCenterView() }
-        standardWindow("mac.window.activity", id: "activity-center") { MacActivityCenterView() }
         standardWindow("mac.window.model_center", id: "model-center") { MacModelCenterView(remoteHost: remoteHost, navigation: .shared) }
 
         WindowGroup("mac.window.workspace_changes", for: MacWorkspaceReviewRoute.self) { $route in
@@ -594,7 +593,7 @@ private struct NolaMacCommands: Commands {
             Button("mac.command.extensions") { MacMainChatNavigationHandoff.openSectionInMainWorkspace("extensions", openWindow: openWindow) }.keyboardShortcut("e", modifiers: [.command, .shift])
             Button("System Access") { openWindow(id: "capability-center") }
             Divider()
-            Button("mac.command.activity_center") { openWindow(id: "activity-center") }
+            Button("mac.command.activity_center") { MacMainChatNavigationHandoff.openActivityTabInMainWorkspace(openWindow: openWindow) }
             Divider()
             Button("mac.command.runtime_diagnostics") { openWindow(id: "diagnostics-center") }
             Button("mac.window.model_test") { openWindow(id: "model-test") }
@@ -1868,6 +1867,10 @@ extension MacMainChatNavigationHandoff {
             }
             NSApp.activate(ignoringOtherApps: true)
         }
+    }
+
+    static func openActivityTabInMainWorkspace(openWindow: OpenWindowAction? = nil) {
+        handoff(.activity, openWindow: openWindow)
     }
 
     static func openConnectionsTabInMainWorkspace(

@@ -46,15 +46,16 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun WorkbenchHeader(
     library: Boolean, switchSection: () -> Unit, refresh: () -> Unit, refreshEnabled: Boolean,
-    onOpenPlans: (() -> Unit)?, pending: Int = 0,
+    onOpenPlans: (() -> Unit)?,
 ) {
+    val news by coreNotices().badge.collectAsStateWithLifecycle()
     Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = nolaPageGutter())) {
         NolaRootPageTitle(stringResource(R.string.tab_workbench)) { ActivityActions(refresh, refreshEnabled, onOpenPlans) }
         NolaSlidingTabs(
             items = listOf(false, true), selected = library,
             title = { stringResource(if (it) R.string.tab_information else R.string.tab_activity) },
             tag = { if (it) "workbench.library" else "workbench.activity" },
-            count = { if (it) 0 else pending },
+            count = { if (library && !it) news else 0 },
             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
         ) { if (it != library) switchSection() }
     }

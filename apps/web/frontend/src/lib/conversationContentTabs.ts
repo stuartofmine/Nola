@@ -16,7 +16,7 @@ const pageTitles: Record<string, string> = {
     '/bots': 'botEditor.title',
     '/experts': 'rooms.manageExperts',
     '/models': 'shell.nav.models', '/model-test': 'modelTest.title', '/capabilities': 'shell.quickNav.expertsSkills',
-    '/activity': 'chatInspector.list.activity', '/data-sources': 'shell.information',
+    '/activity': 'shell.mobileActivity', '/data-sources': 'shell.information',
     '/settings': 'shell.settings', '/scheduled-actions': 'shell.nav.automation', '/automations': 'shell.nav.automation',
 };
 export function managementContentPath(href: string, origin: string): {path: string; titleKey: string} | null {

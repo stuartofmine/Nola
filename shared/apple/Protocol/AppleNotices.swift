@@ -46,6 +46,8 @@ final class AppleNotices {
     private static let wantedKey = "nola.notices.shown"
 
     private(set) var unread = 0
+    /// The number on the icon of the app and on the way to the Activity page.
+    private(set) var badge = 0
     private(set) var preferences: AppleNoticePreferences?
     /// A change was not saved.
     private(set) var failed = false
@@ -68,7 +70,6 @@ final class AppleNotices {
     @ObservationIgnored private var follower: Task<Void, Never>?
     @ObservationIgnored private var taking = false
     @ObservationIgnored private var again = false
-    @ObservationIgnored private var badge = 0
 
     private init() {}
 

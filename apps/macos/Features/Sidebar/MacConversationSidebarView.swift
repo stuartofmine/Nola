@@ -78,14 +78,7 @@ struct MacSidebarPluginPagesSection: View {
 
                                     Spacer(minLength: 4)
 
-                                    if badgeCount > 0 {
-                                        Text(verbatim: badgeCount > 99 ? "99+" : "\(badgeCount)")
-                                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(isSelected ? MacDesignColor.brand : (colorScheme == .dark ? Color.white.opacity(0.85) : Color("NolaTextSecondary")))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 1.5)
-                                            .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
-                                    }
+                                    MacSidebarCount(badgeCount, isSelected: isSelected)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                                 .padding(.horizontal, 11)
@@ -184,6 +177,8 @@ struct MacConversationSidebar: View {
     var openPluginPage: (MacPluginPageSummary) -> Void = { _ in }
     var togglePluginPagePinned: ((MacPluginPageSummary) -> Void)? = nil
     var refreshPluginPages: (() -> Void)? = nil
+    var isActivitySelected = false
+    var onOpenActivity: (() -> Void)? = nil
     var isConnectionsSelected: Bool = false
     var onOpenConnections: (() -> Void)? = nil
     var onOpenHostChats: (() -> Void)? = nil
@@ -688,36 +683,21 @@ struct MacConversationSidebar: View {
                 .frame(height: 1)
                 .padding(.horizontal, 12)
 
-            if let onOpenConnections {
-                Button(action: onOpenConnections) {
-                    HStack(spacing: 10) {
-                        Image("nola-host")
-                            .renderingMode(.template)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 15, height: 15)
-                            .frame(width: 18, alignment: .center)
-                        Text(AppleRelayText(locale)("connections.tabTitle"))
-                            .font(.system(size: 13.5, weight: isConnectionsSelected ? .semibold : .medium))
-                        Spacer()
-                    }
-                    .foregroundStyle(isConnectionsSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
-                    .padding(.horizontal, 13)
-                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                    .contentShape(Capsule(style: .continuous))
+            VStack(spacing: 2) {
+                if let onOpenActivity {
+                    MacSidebarUtilityRow(title: String(localized: "Activity"), concept: .activity, count: AppleNotices.shared.badge,
+                        isSelected: isActivitySelected, action: onOpenActivity)
+                        .accessibilityIdentifier("sidebar.activity")
                 }
-                .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: isConnectionsSelected))
-                .padding(.horizontal, 10)
-                .padding(.top, 6)
-                .accessibilityIdentifier("sidebar.connections")
-            }
-
-            MacWorkspaceSettingsRow(isSelected: false) {
-                if let onOpenSettings {
-                    onOpenSettings()
-                } else {
-                    openSettings()
+                if let onOpenConnections {
+                    MacSidebarUtilityRow(title: AppleRelayText(locale)("connections.tabTitle"), concept: .computers,
+                        isSelected: isConnectionsSelected, action: onOpenConnections)
+                        .accessibilityIdentifier("sidebar.connections")
                 }
+                MacSidebarUtilityRow(title: String(localized: "Settings"), concept: .settings) {
+                    if let onOpenSettings { onOpenSettings() } else { openSettings() }
+                }
+                .accessibilityIdentifier("workspace.settings")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)

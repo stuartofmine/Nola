@@ -100,6 +100,8 @@
     import ActionMenu from '../components/ActionMenu.svelte';
     import ConversationContentTabsView from '../components/ConversationContentTabs.svelte';
     import WorkspacePageTab from '../components/WorkspacePageTab.svelte';
+    import { newsCount } from '../lib/notifications';
+    import CountBadge from '../components/CountBadge.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import ChatEmptyState from '../components/chat/ChatEmptyState.svelte';
     import { sidebarNotices } from '../lib/sidebarNotices';
@@ -165,7 +167,7 @@
                 run: inChat(() => toggleInspectorRegion(region.id)) }))),
             { id: 'appearance', section: view, label: t($locale, 'shell.toggleAppearance'), icon: $darkAppearance ? 'sun' : 'moon', keywords: 'theme dark light', run: toggleAppearance },
             // Settings are listed one by one below.
-            ...[...workspaceDestinations, utilityDestinations.connections].map(({ path, icon, labelKey }) => ({ id: path, section: go, label: t($locale, labelKey), icon, keywords: path, run: () => openManagementTab(path) })),
+            ...[...workspaceDestinations, utilityDestinations.activity, utilityDestinations.connections].map(({ path, icon, labelKey }) => ({ id: path, section: go, label: t($locale, labelKey), icon, keywords: path, run: () => openManagementTab(path) })),
             // Connections already have a page of their own above.
             ...settingsCategories.filter(category => category !== 'connections').map(category => ({ id: `settings-${category}`, section: settings,
                 label: t($locale, `settings.category.${category}`), icon: settingsCategoryIcons[category], keywords: `settings ${category}`,
@@ -4779,6 +4781,14 @@
         {/if}
         <footer class="sidebar-footer">
             <button type="button" class="sidebar-action sidebar-footer-item"
+                class:active={selectedContentTab?.kind === 'page' && selectedContentTab.path.startsWith('/activity')}
+                title={t($locale, utilityDestinations.activity.labelKey)} data-testid="sidebar-activity"
+                onclick={() => openManagementTab(utilityDestinations.activity.path)}>
+                <PrototypeIcon name={utilityDestinations.activity.icon} size={16} />
+                <span>{t($locale, utilityDestinations.activity.labelKey)}</span>
+                <CountBadge count={$newsCount} />
+            </button>
+            <button type="button" class="sidebar-action sidebar-footer-item"
                 class:active={selectedContentTab?.kind === 'page' && isConnectionsPage(selectedContentTab.path)}
                 title={t($locale, 'settings.connections.tabTitle')} aria-label={t($locale, 'settings.connections.tabTitle')}
                 data-testid="sidebar-connections"
@@ -5434,6 +5444,7 @@
     .management-panel[hidden] { display: none; }
     .sidebar-footer { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--hairline); }
     .sidebar-footer-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--content); text-decoration: none; text-align: start; font: inherit; font-size: var(--text-panel); font-weight: 500; line-height: 1.4; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+    .sidebar-footer-item > :global(.count-badge) { margin-inline-start: auto; }
     .sidebar-footer-item :global(svg) { color: var(--content); transition: color 140ms ease; }
     .sidebar-footer-item.active :global(svg), .sidebar-footer-item.active:hover:not(:disabled) :global(svg) { color: var(--accent, var(--primary)); }
     .sidebar-footer-item:hover:not(:disabled) { background: var(--sidebar-hover-bg); border-color: transparent; color: var(--content); }

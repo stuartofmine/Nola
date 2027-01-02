@@ -140,6 +140,7 @@ struct IOSMainTabs: View {
                 .tag(NolaTab.connections)
             tabContent(.workspace)
                 .tabItem { Label(NolaTab.workspace.title, image: NolaTab.workspace.icon).accessibilityIdentifier("tab.workspace") }
+                .badge(AppleNotices.shared.badge)
                 .tag(NolaTab.workspace)
             tabContent(.settings)
                 .tabItem { Label(L10n.settings, image: NolaTab.settings.icon).accessibilityIdentifier("tab.settings") }

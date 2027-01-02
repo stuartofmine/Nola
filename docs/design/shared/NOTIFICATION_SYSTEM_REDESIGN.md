@@ -40,7 +40,7 @@ flowchart LR
 | Android | `apps/android/.../notifications/CoreNotices.kt` |
 | Web、Windows | `apps/web/frontend/src/lib/notifications.ts`、`App.svelte` |
 
-未读通知列在各端的“活动”页里，没有另外的通知中心。
+未读通知列在各端的“活动”页里，没有另外的通知中心。通往活动页的入口显示未读数：桌面端是侧栏的“活动”，手机端是“工作台”标签。这个数和应用图标上的角标相同，都是 `notifications_take` 返回的 `badge`。
 
 ---
 

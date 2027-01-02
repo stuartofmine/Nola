@@ -106,7 +106,6 @@ internal fun InformationOverview(
     onOpenConversation: ((String) -> Unit)? = null,
     viewModel: InformationOverviewViewModel = hiltViewModel(),
     onShowActivity: (() -> Unit)? = null,
-    pendingActivityCount: Int = 0,
 ) {
     val overview by viewModel.state.collectAsStateWithLifecycle()
     val pairing by viewModel.computerPairing.collectAsStateWithLifecycle(initialValue = null)
@@ -151,7 +150,7 @@ internal fun InformationOverview(
     ) {
         if (onShowActivity != null) com.nola.ui.screen.activity.WorkbenchHeader(
             library = true, switchSection = onShowActivity, refresh = viewModel::refresh, refreshEnabled = true,
-            onOpenPlans = { onOpen(2) }, pending = pendingActivityCount,
+            onOpenPlans = { onOpen(2) },
         ) else NolaRootPageTitle(
             stringResource(R.string.tab_information),
             Modifier.widthIn(max = 720.dp).padding(horizontal = gutter),

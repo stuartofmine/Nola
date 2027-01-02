@@ -10,7 +10,7 @@
     const page = workspacePageLocation();
     const hostedInWorkspace = Boolean(page.key);
     let width = $state(window.innerWidth);
-    const title = $derived(t($locale, !hostedInWorkspace && width <= 760 ? 'shell.mobileWorkspace' : 'chatInspector.list.activity'));
+    const title = $derived(t($locale, !hostedInWorkspace && width <= 760 ? 'shell.mobileWorkspace' : 'shell.mobileActivity'));
     const requestedOwner = $derived(activityOwner(page.read()));
     // The history of one automation.
     const task = $derived.by(() => {

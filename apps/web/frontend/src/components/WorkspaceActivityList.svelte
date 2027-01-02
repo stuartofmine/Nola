@@ -266,7 +266,7 @@
             : task ? 'activity.guide.background'
             : activeTab === 'attention' ? 'activity.emptyResponse'
             : activeTab === 'background' ? 'activity.guide.background' : 'chatInspector.noActivity'}
-        <section class="act-empty" aria-label={t($locale, 'chatInspector.list.activity')}>
+        <section class="act-empty" aria-label={t($locale, 'shell.mobileActivity')}>
             <InformationEmpty icon={searching ? 'search' : conceptIcons.activity} title={t($locale, titleKey)} detail={filtered ? undefined : t($locale, 'activity.guide.detail')}>
                 {#if !searching && !task && activeTab !== 'attention'}
                     <PageAction primary labelled icon={conceptIcons.automations} href="/automations" onclick={openAutomations} label={t($locale, 'activity.guide.automations')} />
@@ -313,7 +313,7 @@
     .activity-list.is-refreshing .act-glass-card { opacity: 0.65; transition: opacity var(--motion-fast) ease; }
     .act-task { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; min-height: 34px; padding: 0 11px; border-radius: 999px; font-size: var(--text-button); font-weight: 550; }
     .act-task > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .act-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .act-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px 12px; }
     .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
     .act-search-wrap { display: flex; position: relative; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); }
     .act-tabs + .act-search-wrap { flex-basis: 100%; }
@@ -371,5 +371,6 @@
     .detail-close-btn:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .explanation { white-space: pre-wrap; overflow-wrap: anywhere; }
     dialog { width: min(760px, calc(100vw - 24px)); }
+    @media (max-width: 760px) { .act-toolbar { row-gap: 12px; } }
     @media (pointer: coarse), (max-width: 760px) { .act-pill-btn, .act-read-all { min-height: 44px; } .act-read { width: 44px; height: 44px; } .detail-close-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
 </style>

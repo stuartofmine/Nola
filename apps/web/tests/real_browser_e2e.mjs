@@ -983,8 +983,19 @@ test('Real Chrome E2E for what came of a task, on its card and in its history', 
 
         // One row for each run, and one press for all that is new.
         await ready("document.querySelectorAll('.act-row.unread').length === 1");
+        // The sidebar says so from every page, and a phone on the tab that leads here.
+        const number = selector => `${query(selector)}?.textContent`;
+        await click('.primary-quick-nav a[href="/automations"]');
+        await ready(`${card('Weekly report')} && ${number('[data-testid=sidebar-activity] .count-badge')} === '1'`);
+        await click('[data-testid=sidebar-activity]');
+        await ready("document.querySelectorAll('.act-row.unread').length === 1");
+        await viewport(390, 844, true);
+        await cdp.navigate(baseUrl + '/data-sources');
+        await ready(`${number('[data-mobile-root=workspace] .count-badge')} === '1' && ${number('[data-mobile-section=activity] .count-badge')} === '1'`);
+        await click('[data-mobile-section=activity]');
         await click('.act-read-all');
-        await ready("!document.querySelector('.act-row.unread, .act-read-all, [data-testid=notification-unread-badge]')");
+        await ready("document.querySelector('.act-row') && !document.querySelector('.act-row.unread, .act-read-all, .count-badge')");
+        await viewport(1180, 813);
         await screenshot(cdp, 'activity-results');
     });
 });
@@ -5987,9 +5998,9 @@ test('Real Chrome E2E for explicit connection invitations, receipts and sign-out
         }).toString() + ')()'), 'The connection heading and back action must stay visible at phone width');
         await click(back);
         await ready("document.querySelector('#chat-composer')?.offsetHeight > 0");
-        // Activity still opens in a secondary tab. Retain the narrow close-button regression here.
+        // The model test still opens in a secondary tab. Retain the narrow close-button regression here.
         await viewport(1150, 860);
-        await cdp.navigate(baseUrl + '/activity');
+        await cdp.navigate(baseUrl + '/model-test');
         await ready("document.querySelector('.content-tab-strip .content-tab-pill.active .tab-close-btn')");
         await viewport(375, 820, true);
         await ready("innerWidth === 375");

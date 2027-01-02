@@ -34,12 +34,12 @@
     {:else}<div class="identity">{@render identity()}</div>{/if}
     {#if isDefault}<span class="default-badge">{t($locale, 'remote.default_active')}</span>
     {:else if connected && on && chat}<button type="button" class="use-default-btn" onclick={onDefault}>{t($locale, 'remote.set_default')}</button>{/if}
+    <label class="model-toggle"><input type="checkbox" role="switch" checked={on} disabled={!connected} aria-label={`${t($locale, 'remote.enable_model')}: ${name}`} onchange={event => onToggle(event.currentTarget.checked)} /></label>
     <ActionMenu label={`${t($locale, 'remote.more_actions')}: ${name}`}>
         {#if connected && on && chat}<a class="button" href={'/model-test?profile=' + encodeURIComponent(model.id)}>{t($locale, 'modelTest.title')}</a>{/if}
         {#if chat && !isDefault}<button type="button" disabled={!connected} onclick={onDefault}>{t($locale, 'remote.set_default')}</button>{/if}
         {@render children?.()}
     </ActionMenu>
-    <label class="model-toggle"><input type="checkbox" role="switch" checked={on} disabled={!connected} aria-label={`${t($locale, 'remote.enable_model')}: ${name}`} onchange={event => onToggle(event.currentTarget.checked)} /></label>
 </article>
 
 <style>

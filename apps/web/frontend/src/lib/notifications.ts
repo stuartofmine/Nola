@@ -2,6 +2,8 @@ import { writable } from 'svelte/store';
 import { api } from './api';
 
 export const unreadNotificationCount = writable(0);
+/** The number on the way to the Activity page: unread, and of a kind the person wants to hear. */
+export const newsCount = writable(0);
 
 export type CoreNotificationTier = 'critical' | 'actionable' | 'digest';
 
@@ -28,7 +30,7 @@ export interface CoreNotificationItem {
 
 export const notificationPath = (item: CoreNotificationItem) => !item.conversation_id ? '/activity'
     : `${item.opens === 'review' ? '/workspace-review' : '/chat'}?${new URLSearchParams({ conversation: item.conversation_id })}`;
-export const notificationActionKey = (item: CoreNotificationItem) => !item.conversation_id ? 'settings.notifications.inboxTitle'
+export const notificationActionKey = (item: CoreNotificationItem) => !item.conversation_id ? 'shell.mobileActivity'
     : item.opens === 'review' ? 'chatInspector.review' : 'settings.notifications.openConversation';
 
 export interface CoreNotificationPreferences {
@@ -50,6 +52,7 @@ export interface CoreNotificationNews {
     withdrawn: string[];
     until_ms: number;
     unread_count: number;
+    badge: number;
 }
 
 export async function takeCoreNotifications(asked: {

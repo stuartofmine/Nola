@@ -77,6 +77,9 @@ class CoreNotices @Inject constructor(@ApplicationContext private val context: C
     @Volatile private var shownChat: String? = null
     private val mutableUnread = MutableStateFlow(0)
     val unread = mutableUnread.asStateFlow()
+    private val mutableBadge = MutableStateFlow(0)
+    /** The number on the way to the Activity page: unread, and of a kind the person wants to hear. */
+    val badge = mutableBadge.asStateFlow()
 
     init {
         scope.launch {
@@ -119,6 +122,7 @@ class CoreNotices @Inject constructor(@ApplicationContext private val context: C
             news.getValue("withdrawn").jsonArray.forEach { manager.cancel(it.jsonPrimitive.content, NOTICE) }
             news.getValue("alerts").jsonArray.forEach { show(it.jsonObject) }
             mutableUnread.value = news.getValue("unread_count").jsonPrimitive.int
+            mutableBadge.value = news.getValue("badge").jsonPrimitive.int
             memory.edit { putLong("until_ms", news.getValue("until_ms").jsonPrimitive.long) }
         }
     }

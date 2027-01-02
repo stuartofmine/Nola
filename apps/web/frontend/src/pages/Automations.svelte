@@ -527,17 +527,17 @@
             {#if last && runWentWrong(last.status) && last.previewText}<p class="last-run-why" dir="auto">{last.previewText}</p>{/if}
             <div class="buttons">
                 {#if last}<span class="last-run" data-status={last.status}><span class="run-mark" aria-hidden="true">{#if last.status === 'completed'}<PrototypeIcon name="check-circle" size={15} />{:else if runWentWrong(last.status)}<PrototypeIcon name="warning" size={15} />{/if}</span>{last.statusText}<time datetime={last.createdAt}>{relativeTime(Date.parse(last.createdAt), $locale)}</time></span>{/if}
-                {#if latestSessionHref}<a href={latestSessionHref} data-testid={`automation-latest-session-${action.id}`}>{t($locale, 'modelTest.openConversation')}</a>{/if}
-                <ActionMenu label={`${t($locale, 'remote.more_actions')}: ${action.name}`}>
-                    <button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={event => openEditor(action, undefined, menuOpener(event.currentTarget))}>{t($locale, 'automation.edit')}</button>
-                    <a class="button" href={automationHistoryLink(action)}>{t($locale, 'automation.history')}</a>
-                    <button type="button" class="danger" aria-label={`${t($locale, 'automation.delete')}: ${action.name}`} disabled={busy} onclick={event => { menuOpener(event.currentTarget); void mutate(action, 'delete'); }}>{t($locale, 'automation.delete')}</button>
-                </ActionMenu>
+                {#if latestSessionHref}<a class="button" href={latestSessionHref} data-testid={`automation-latest-session-${action.id}`}>{t($locale, 'modelTest.openConversation')}</a>{/if}
                 {#if statusKind === 'pending'}
                     <button type="button" class="primary" disabled={busy || creating} onclick={event => openAuthorizeDialog(action, event.currentTarget)}>{t($locale, 'automation.authorize')}</button>
                 {:else}
                     <button type="button" class="run-now" disabled={busy || !capabilities.manualRun || !automationCanRun(action)} onclick={() => mutate(action, 'run')}>{t($locale, 'automation.runNow')}</button>
                 {/if}
+                <ActionMenu label={`${t($locale, 'remote.more_actions')}: ${action.name}`}>
+                    <button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={event => openEditor(action, undefined, menuOpener(event.currentTarget))}>{t($locale, 'automation.edit')}</button>
+                    <a class="button" href={automationHistoryLink(action)}>{t($locale, 'automation.history')}</a>
+                    <button type="button" class="danger" aria-label={`${t($locale, 'automation.delete')}: ${action.name}`} disabled={busy} onclick={event => { menuOpener(event.currentTarget); void mutate(action, 'delete'); }}>{t($locale, 'automation.delete')}</button>
+                </ActionMenu>
             </div>
         </article>
     {/each}
@@ -570,7 +570,7 @@
     .skill-picker { border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--panel); padding-inline: 12px; } .skill-picker summary { padding-block: 10px; font-weight: 500; font-variant-numeric: tabular-nums; }
     .skill-options { display: grid; gap: 4px; padding-bottom: 8px; } .skill-picker .skill-option { min-height: 40px; cursor: pointer; }
     .embedded-header > .page-actions { margin-inline-start: auto; }
-    .embedded-header { max-width: var(--page-width); padding-block: 0 12px; }
+    .embedded-header { max-width: var(--page-width); }
     .automation-content > aside { display: flex; align-items: center; gap: 9px; padding: 9px 14px; border: 1px solid var(--hairline); border-radius: 10px; background: color-mix(in srgb, var(--content) 3.5%, var(--surface)); color: var(--muted); font-size: var(--text-detail); line-height: 1.5; }
     .automation-content > aside::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--info); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 16%, transparent); }
     .hosted-empty { padding-top: 16px; }
@@ -597,14 +597,14 @@
     .automation-row > .buttons { padding-top: 4px; justify-content: flex-end; gap: 6px; }
     .last-run { display: inline-flex; align-items: center; gap: 6px; margin-inline-end: auto; font-size: var(--text-detail); font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
     .last-run time { font-weight: 400; color: var(--muted); } .run-mark { display: inline-flex; } .run-mark:empty { width: 7px; height: 7px; margin-inline: 4px; border-radius: 50%; background: currentColor; }
-    .last-run[data-status="completed"] { color: var(--success); } .last-run:is([data-status="failed"], [data-status="blocked"], [data-status="incomplete"]) { color: var(--warning); }
+    .last-run[data-status="completed"] { color: var(--success); } .last-run:is([data-status="failed"], [data-status="blocked"], [data-status="incomplete"]) { color: var(--danger); }
     .last-run[data-status="running"] { color: var(--accent); } .last-run[data-status="running"] .run-mark { animation: run-breath 1.6s ease-in-out infinite; } @keyframes run-breath { 50% { opacity: .35; } }
     .last-run-why { margin: 0; font-size: var(--text-detail); line-height: 1.5; color: var(--muted); }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a) { background: var(--control-bg); border-radius: var(--button-radius); color: var(--content); padding: 6px 10px; text-decoration: none; font-size: var(--text-button); }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     @media (max-width: 760px) {
-        .mac-search { max-width: none; }
+        .mac-search { max-width: none; } .filters { padding-block: 0; }
     }
-    /* The status moves under the title, so the schedule keeps the full line. */
-    @media (max-width: 520px) { .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex: 0 0 calc(100% - 46px); margin-inline-start: 46px; } }
+    /* The status moves under the title and the last run above the buttons, so each keeps its full line. */
+    @media (max-width: 520px) { .last-run { flex: 1 0 100%; } .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex: 0 0 calc(100% - 46px); margin-inline-start: 46px; } }
 </style>

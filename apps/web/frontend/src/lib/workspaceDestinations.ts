@@ -15,6 +15,7 @@ export const workspaceDestinations: readonly WorkspaceDestination[] = [
 ];
 /** Kept apart at the bottom of the sidebar. */
 export const utilityDestinations = {
+    activity: { path: '/activity', icon: conceptIcons.activity, labelKey: 'shell.mobileActivity' },
     connections: { path: '/connections', icon: conceptIcons.computers, labelKey: 'settings.connections.tabTitle', aliases: ['/device-collaboration'] },
     settings: { path: '/settings', icon: conceptIcons.settings, labelKey: 'shell.settings' },
 } as const satisfies Record<string, WorkspaceDestination>;

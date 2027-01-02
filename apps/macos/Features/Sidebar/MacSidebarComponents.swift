@@ -51,20 +51,53 @@ struct MacSidebarNavigationButtonBody<Label: View>: View {
     }
 }
 
-struct MacWorkspaceSettingsRow: View {
-    let isSelected: Bool
+/// A place at the foot of the sidebar.
+struct MacSidebarUtilityRow: View {
+    let title: String
+    let concept: NolaConcept
+    var count = 0
+    var isSelected = false
     let action: () -> Void
+
     var body: some View {
         Button(action: action) {
-            Label(String(localized: "Settings"), systemImage: "gearshape")
-                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
-                .padding(.horizontal, 13)
-                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                .contentShape(Capsule(style: .continuous))
+            HStack(spacing: 10) {
+                Image(concept.asset).renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 15, height: 15).frame(width: 18)
+                Text(verbatim: title).font(.system(size: 13.5, weight: isSelected ? .semibold : .medium)).lineLimit(1)
+                Spacer(minLength: 4)
+                MacSidebarCount(count, isSelected: isSelected)
+            }
+            .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
+            .padding(.horizontal, 13)
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: isSelected))
-        .accessibilityIdentifier("workspace.settings")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// How many things behind a row are new.
+struct MacSidebarCount: View {
+    let count: Int
+    let isSelected: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(_ count: Int, isSelected: Bool) {
+        self.count = count
+        self.isSelected = isSelected
+    }
+
+    var body: some View {
+        if count > 0 {
+            Text(verbatim: count > 99 ? "99+" : "\(count)")
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(isSelected ? MacDesignColor.brand : (colorScheme == .dark ? Color.white.opacity(0.85) : Color("NolaTextSecondary")))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+        }
     }
 }
 

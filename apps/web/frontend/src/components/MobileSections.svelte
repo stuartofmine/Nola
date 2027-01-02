@@ -1,6 +1,8 @@
 <script lang="ts">
     import { locale, t } from '../lib/i18n';
     import { conceptIcons } from '../lib/conceptIcons';
+    import { newsCount } from '../lib/notifications';
+    import CountBadge from './CountBadge.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     let { page, computer = '/connections', models = '/models?tab=api' }: {
@@ -27,6 +29,7 @@
             onclick={event => { if (page === item.page && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) event.preventDefault(); }}>
             <PrototypeIcon name={item.icon} size={17} />
             <span>{t($locale, item.label)}</span>
+            {#if item.page === 'activity' && page !== 'activity'}<CountBadge count={$newsCount} alert />{/if}
         </a>
     {/each}
 </nav>

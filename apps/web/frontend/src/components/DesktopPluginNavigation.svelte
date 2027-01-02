@@ -10,6 +10,7 @@
         pluginPageIcon,
         type DesktopPluginPage,
     } from '../lib/desktopPluginPages';
+    import CountBadge from './CountBadge.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     let {
@@ -86,9 +87,7 @@
                         <small>{page.package}</small>
                     {/if}
                 </span>
-                {#if badge > 0}
-                    <span class="plugin-badge" aria-label={String(badge)}>{badge > 99 ? '99+' : badge}</span>
-                {/if}
+                <CountBadge count={badge} />
             </a>
         {/each}
         {#if hasOverflow}
@@ -202,20 +201,5 @@
         display: block;
         color: var(--muted);
         font-size: var(--text-micro);
-    }
-    .plugin-badge {
-        flex: none;
-        min-width: 18px;
-        height: 18px;
-        padding: 0 5px;
-        border-radius: 999px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        font-size: var(--text-micro);
-        font-weight: 600;
-        line-height: 1;
-        background: var(--surface-subtle, var(--accent-subtle));
-        color: var(--content);
     }
 </style>

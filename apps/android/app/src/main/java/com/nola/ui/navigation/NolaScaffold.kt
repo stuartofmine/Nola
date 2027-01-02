@@ -28,6 +28,7 @@ import androidx.navigation.compose.*
 import com.nola.R
 import com.nola.data.local.OnCoreChange
 import com.nola.notifications.CoreNotices
+import com.nola.notifications.coreNotices
 import com.nola.ui.components.*
 import com.nola.ui.screen.scheduled.TaskWakeViewModel
 import com.nola.ui.screen.activity.*
@@ -80,8 +81,7 @@ fun NolaScaffold(
     val navController = rememberNavController()
     val dismissInput = rememberDismissNavigationInput()
     val activityViewModel: ActivityViewModel = hiltViewModel()
-    val activityState by activityViewModel.state.collectAsState()
-    val pendingActivityCount = activityState.pendingCount
+    val news by coreNotices().badge.collectAsState()
     LaunchedEffect(activityViewModel, welcomeSection) {
         if (welcomeSection == null) activityViewModel.resumeCurrent()
     }
@@ -139,15 +139,15 @@ fun NolaScaffold(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = { if (showBottomBar) NolaBottomNavigation(selectedTab, navigateToTab, activityPendingCount = pendingActivityCount) },
+            bottomBar = { if (showBottomBar) NolaBottomNavigation(selectedTab, navigateToTab, news) },
             contentWindowInsets = if (usesSideNavigation) WindowInsets(0) else ScaffoldDefaults.contentWindowInsets,
         ) { padding ->
             Row(Modifier.fillMaxSize().then(if (usesSideNavigation) Modifier else Modifier.padding(padding).consumeWindowInsets(padding))) {
-                if (usesSideNavigation) NolaWideNavigation(selectedTab, navigateToTab, navigationLayout == NolaNavigationLayout.ExpandedSide, pendingActivityCount)
+                if (usesSideNavigation) NolaWideNavigation(selectedTab, navigateToTab, navigationLayout == NolaNavigationLayout.ExpandedSide, news)
                 NolaNavigationHost(
                     navController = navController, activityViewModel = activityViewModel,
                     onShowActivity = { showRoot(NolaTab.Workbench) }, onShowLibrary = { showRoot(NolaTab.Information) },
-                    pendingActivityCount = pendingActivityCount, tappedNotice = tappedNotice, onNoticeOpened = onNoticeOpened,
+                    tappedNotice = tappedNotice, onNoticeOpened = onNoticeOpened,
                     onChatDetailChanged = { chatDetailVisible = it }, onSettingsDetailChanged = { settingsDetailVisible = it },
                     welcomeRoute = welcomeRoute, onFinishWelcomeSetup = onFinishWelcomeSetup,
                     compact = !usesSideNavigation,
@@ -162,7 +162,7 @@ fun NolaScaffold(
 }
 
 @Composable
-internal fun NolaBottomNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit, activityPendingCount: Int = 0) {
+internal fun NolaBottomNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit, news: Int = 0) {
     val haptics = rememberNolaHaptics()
     val largeLabels = LocalDensity.current.fontScale > 1.3f
     Column(Modifier.fillMaxWidth().background(NolaColors.glassBrush).navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -185,10 +185,10 @@ internal fun NolaBottomNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> U
                     Modifier.weight(1f).fillMaxHeight().nolaTactilePress(interactionSource, pressedScale = 0.93f)
                         .background(selection, CircleShape)
                         .selectable(selected, interactionSource, indication = null, role = Role.Tab) { if (!selected) haptics.selection(); onSelect(tab) }
-                        .semantics { contentDescription = tabLabel }.padding(horizontal = 2.dp, vertical = 2.dp),
+                        .semantics { contentDescription = if (tab == NolaTab.Workbench && news > 0) "$tabLabel, ${newsLabel(news)}" else tabLabel }.padding(horizontal = 2.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    NolaTabIcon(tab, null, tint, tab == NolaTab.Workbench && activityPendingCount > 0, Modifier.size(19.dp))
+                    NolaTabIcon(tab, null, tint, if (tab == NolaTab.Workbench) news else 0, Modifier.size(19.dp))
                     if (!largeLabels) Text(
                         tabLabel, maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
@@ -201,7 +201,7 @@ internal fun NolaBottomNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> U
 }
 
 @Composable
-private fun NolaWideNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit, expanded: Boolean, activityPendingCount: Int = 0) {
+private fun NolaWideNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit, expanded: Boolean, news: Int = 0) {
     val haptics = rememberNolaHaptics()
     val navigationWidth by animateDpAsState(if (expanded) 216.dp else 76.dp, tween(NolaMotion.base, easing = NolaMotion.emphasizedEasing), label = "sideNavigationWidth")
     Row(Modifier.fillMaxHeight()) {
@@ -228,7 +228,7 @@ private fun NolaWideNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit
                 }
                 Spacer(Modifier.height(14.dp))
                 SIDE_PRIMARY_TABS.forEach { tab ->
-                    NolaSideNavigationItem(tab, selectedTab == tab, expanded, tab == NolaTab.Workbench && activityPendingCount > 0) {
+                    NolaSideNavigationItem(tab, selectedTab == tab, expanded, if (tab == NolaTab.Workbench) news else 0) {
                         if (selectedTab != tab) haptics.selection(); onSelect(tab)
                     }
                 }
@@ -244,7 +244,7 @@ private fun NolaWideNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit
 }
 
 @Composable
-private fun NolaSideNavigationItem(tab: NolaTab, selected: Boolean, expanded: Boolean, showBadgeDot: Boolean = false, onClick: () -> Unit) {
+private fun NolaSideNavigationItem(tab: NolaTab, selected: Boolean, expanded: Boolean, news: Int = 0, onClick: () -> Unit) {
     val selectionBackground by animateColorAsState(if (selected) NolaColors.sideNavSelectionPill else Color.Transparent, tween(NolaMotion.fast), label = "sideNavigationBackground")
     val contentColor = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
     val pillShape = RoundedCornerShape(NolaRadius.pill)
@@ -256,7 +256,7 @@ private fun NolaSideNavigationItem(tab: NolaTab, selected: Boolean, expanded: Bo
             .heightIn(min = 48.dp).padding(horizontal = if (expanded) 14.dp else 0.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center,
     ) {
-        NolaTabIcon(tab, if (expanded) null else stringResource(tab.labelRes), contentColor, showBadgeDot)
+        NolaTabIcon(tab, if (expanded) null else stringResource(tab.labelRes), contentColor, news)
         AnimatedVisibility(expanded, enter = fadeIn(tween(NolaMotion.base, easing = NolaMotion.emphasizedEasing)), exit = fadeOut(tween(NolaMotion.fast))) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(14.dp))
@@ -267,8 +267,10 @@ private fun NolaSideNavigationItem(tab: NolaTab, selected: Boolean, expanded: Bo
     }
 }
 
+private fun newsLabel(news: Int) = if (news > 99) "99+" else news.toString()
+
 @Composable
-private fun NolaTabIcon(tab: NolaTab, contentDescription: String?, tint: Color? = null, showBadgeDot: Boolean = false, modifier: Modifier = Modifier) {
+private fun NolaTabIcon(tab: NolaTab, contentDescription: String?, tint: Color? = null, news: Int = 0, modifier: Modifier = Modifier) {
     val icon = when (tab) {
         NolaTab.Chat -> NolaConcepts.Chats
         NolaTab.Workbench -> NolaConcepts.Workspace
@@ -278,9 +280,8 @@ private fun NolaTabIcon(tab: NolaTab, contentDescription: String?, tint: Color? 
         NolaTab.Models -> NolaConcepts.Models
         NolaTab.Settings -> NolaConcepts.Settings
     }
-    Box(contentAlignment = Alignment.Center) {
+    BadgedBox({ if (news > 0) Badge(Modifier.testTag("navigation.activity.badge")) { Text(newsLabel(news)) } }) {
         Icon(icon, contentDescription, tint = tint ?: LocalContentColor.current, modifier = modifier)
-        if (showBadgeDot) Box(Modifier.align(Alignment.TopEnd).size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error).testTag("navigation.activity.badge"))
     }
 }
 
@@ -298,7 +299,7 @@ private fun rememberDismissNavigationInput(): () -> Unit {
 @Composable
 private fun NolaNavigationHost(
     navController: NavHostController, activityViewModel: ActivityViewModel,
-    onShowActivity: () -> Unit, onShowLibrary: () -> Unit, pendingActivityCount: Int,
+    onShowActivity: () -> Unit, onShowLibrary: () -> Unit,
     tappedNotice: android.content.Intent?, onNoticeOpened: () -> Unit,
     onChatDetailChanged: (Boolean) -> Unit, onSettingsDetailChanged: (Boolean) -> Unit = {},
     welcomeRoute: String?, onFinishWelcomeSetup: () -> Unit,
@@ -414,7 +415,7 @@ private fun NolaNavigationHost(
                 onOpen = { workspacePage = it; openSingleTop(WORKSPACE_ROUTE) },
                 onOpenHost = { openSingleTop(MODELS_HOST_ROUTE) },
                 onOpenConversation = { openChat(it) },
-                onShowActivity = onShowActivity, pendingActivityCount = pendingActivityCount,
+                onShowActivity = onShowActivity,
             )
         }
         composable(WORKSPACE_ROUTE) {

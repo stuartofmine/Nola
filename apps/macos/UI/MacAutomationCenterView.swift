@@ -356,7 +356,7 @@ struct MacAutomationCenterView: View {
                 }
             } else if let lastRun {
                 Label(lastRun.statusText, systemImage: lastRun.wentWrong ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                    .foregroundStyle(lastRun.wentWrong ? MacDesignColor.warning : lastRun.status == "completed" ? MacDesignColor.success : .secondary)
+                    .foregroundStyle(lastRun.wentWrong ? MacDesignColor.danger : lastRun.status == "completed" ? MacDesignColor.success : .secondary)
                 if let date = lastRun.date { AppleRelativeTime(date: date).foregroundStyle(.secondary) }
             }
             if let nextRun = store.nextRun(for: automation), automation.isEnabled, !isRunning {

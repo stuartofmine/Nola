@@ -57,20 +57,23 @@ final class MacConnectionsNavigation {
 }
 
 enum MacWorkspacePeerRequest: Sendable {
+    case activity
     case connections(MacConnectionsSection)
     case deviceTasks
     case automationConversation(id: String, title: String)
 }
 
 /// Browser-style peer tabs that open at the main conversation level inside the existing main window.
-/// Neither Connections, Cross-Device Tasks, nor Automation execution sessions spawn extra OS windows or pollute the sidebar.
+/// Neither Activity, Connections, Cross-Device Tasks, nor Automation execution sessions spawn extra OS windows or pollute the sidebar.
 enum MacWorkspacePeerTab: Identifiable, Hashable, Sendable {
+    case activity
     case connections
     case deviceTasks
     case automationConversation(id: String, title: String)
 
     var id: String {
         switch self {
+        case .activity: return "activity"
         case .connections: return "connections"
         case .deviceTasks: return "device-tasks"
         case .automationConversation(let cid, _): return "automation:\(cid)"
@@ -79,6 +82,7 @@ enum MacWorkspacePeerTab: Identifiable, Hashable, Sendable {
 
     var testIdentifier: String {
         switch self {
+        case .activity: return "activity"
         case .connections: return "connections"
         case .deviceTasks: return "device-tasks"
         case .automationConversation(let cid, _): return "automation.\(cid)"
@@ -87,6 +91,7 @@ enum MacWorkspacePeerTab: Identifiable, Hashable, Sendable {
 
     var symbol: String {
         switch self {
+        case .activity: return "waveform.path.ecg"
         case .connections: return "network"
         case .deviceTasks: return "point.3.connected.trianglepath.dotted"
         case .automationConversation: return "clock.arrow.circlepath"
@@ -95,6 +100,8 @@ enum MacWorkspacePeerTab: Identifiable, Hashable, Sendable {
 
     func localizedTitle(locale: Locale) -> String {
         switch self {
+        case .activity:
+            return String(localized: "Activity")
         case .connections:
             return AppleRelayText(locale)("connections.tabTitle")
         case .deviceTasks:

@@ -177,10 +177,8 @@ struct IOSActivityView: View {
     private var tabs: some View {
         NolaSlidingTabs(
             items: IOSActivityTab.allCases, selected: tab, labelFont: .footnote,
-            title: { option in
-                let waiting = option == .attention ? feed.section("attention").count : 0
-                return waiting > 0 ? "\(option.title) \(waiting.formatted())" : option.title
-            },
+            count: { $0 == .attention ? feed.section("attention").count : 0 },
+            title: { $0.title },
             identifier: { "activity.source.\($0.rawValue)" },
             select: { tab = $0; NolaHaptics.selection() }
         )
