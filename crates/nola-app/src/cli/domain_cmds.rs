@@ -556,22 +556,6 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
     }
 }
 
-pub(super) fn handle_modules_cmd(suite: &ModulesSuite, args: &[String]) -> Result<u8, String> {
-    let kind = args.first().map(String::as_str).unwrap_or("goal");
-    if kind == "skills" {
-        let skills = nola_modules::skills::discover_skills_detailed(
-            &suite.store,
-            &suite.workspace_root,
-            suite.user_home.as_deref(),
-        );
-        output::print_value(&skills);
-        return Ok(0);
-    }
-    let items: Vec<Value> = suite.list_records(kind).map_err(|e| e.to_string())?;
-    output::print_value(&items);
-    Ok(0)
-}
-
 /// Short-lived worker for the Mac scheduler. While a job is running we must
 /// continue admitting other minutes, with the same in-flight guards and store.
 #[cfg(target_os = "macos")]
@@ -658,7 +642,10 @@ pub(super) fn handle_scheduler_cmd(
             output::print_value(&items);
             Ok(if any_failed { 1 } else { 0 })
         }
-        Some("list") | None => handle_modules_cmd(suite, &["automation".to_string()]),
+        Some("list") | None => {
+            output::print_value(&suite.list_records::<Value>("automation").map_err(|e| e.to_string())?);
+            Ok(0)
+        }
         Some(other) => Err(format!("unknown scheduler subcommand '{other}'")),
     }
 }

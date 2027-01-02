@@ -187,11 +187,12 @@ nola --resume
 # Launch the local Web Host
 nola web --host 127.0.0.1 --port 5001
 
-# Install a Skill from GitHub or manage messaging channels
-nola skills install 'https://github.com/<owner>/<repo>/tree/<commit>/skills/<name>'
+# Manage messaging channels
 nola channel list
 nola channel approve telegram_local 012345
 ```
+
+To add a Skill from GitHub, ask Nola in a chat, open the Skills page of an app, or use `/skills install <owner>/<repo>` in the terminal.
 
 Inside the composer (CLI, Desktop, Web, and Mobile), use slash commands such as `/help`, `/model`, `/allow`, `/plan`, `/goal`, `/compact`, and `/edit`.
 

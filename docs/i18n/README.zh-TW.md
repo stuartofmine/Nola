@@ -145,8 +145,9 @@ nola config init && nola config check && nola config apply
 nola                                           # 啟動互動式終端對話
 nola --resume                                  # 恢復最近一次對話
 nola web --host 127.0.0.1 --port 5001          # 啟動本機 Web Host
-nola skills install 'https://github.com/<owner>/<repo>/tree/<commit>/skills/<name>'
 ```
+
+從 GitHub 新增 Skill：在對話中告訴 Nola、開啟應用程式的 Skill 頁面，或在終端中輸入 `/skills install <owner>/<repo>`。
 
 ### 3. 手機配對主機與已登入 Chrome 橋接
 

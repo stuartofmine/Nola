@@ -187,11 +187,12 @@ nola --resume
 # 启动本地 Web Host
 nola web --host 127.0.0.1 --port 5001
 
-# 从 GitHub 安装 Skill 或管理消息渠道
-nola skills install 'https://github.com/<owner>/<repo>/tree/<commit>/skills/<name>'
+# 管理消息渠道
 nola channel list
 nola channel approve telegram_local 012345
 ```
+
+从 GitHub 添加 Skill：在对话中告诉 Nola、打开应用的 Skill 页面，或在终端中输入 `/skills install <owner>/<repo>`。
 
 在各端输入框中均支持斜杠命令：`/help`、`/model`、`/allow`、`/plan`、`/goal`、`/compact`、`/edit`。
 

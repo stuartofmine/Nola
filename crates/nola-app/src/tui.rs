@@ -70,6 +70,7 @@ pub(crate) mod i18n;
 mod dispatch;
 mod markdown;
 pub(crate) mod reply_printer;
+mod skills;
 mod theme;
 use i18n::TuiLocale;
 use markdown::{render_markdown, wrap, Lines, LiveMarkdown};
@@ -3260,6 +3261,7 @@ impl TuiApp {
             "/goal" => self.cmd_goal(rest),
             "/sources" => self.cmd_sources(rest),
             "/mcp" => self.cmd_mcp(rest),
+            "/skills" => self.cmd_skills(rest),
             "/guide" => self.cmd_guide(rest),
             "/questions" => self.cmd_questions(),
             "/btw" => self.cmd_side_question(rest),
@@ -4141,11 +4143,17 @@ impl TuiApp {
             Ok(done) => (false, goal_line(&done, locale)),
             Err(error) => (true, format!("{}: {error}", goal.title)),
         };
-        if !self.interactive {
-            let (is_error, text) = work();
-            return if is_error { self.push_error(text) } else { self.push_system(text) };
-        }
-        self.push_system(locale.pick([
+        self.tell_when_done(work);
+    }
+
+    fn tell(&mut self, (is_error, text): (bool, String)) {
+        if is_error { self.push_error(text); } else { self.push_system(text); }
+    }
+
+    /// Work that takes a while does not hold up the terminal.
+    fn tell_when_done(&mut self, work: impl FnOnce() -> (bool, String) + Send + 'static) {
+        if !self.interactive { return self.tell(work()); }
+        self.push_system(self.locale.pick([
             "Working on it in the background. The result will appear here.", "正在后台处理，完成后会在这里告诉你。", "正在背景處理，完成後會在這裡告訴你。",
             "バックグラウンドで作業中です。結果はここに表示されます。", "백그라운드에서 작업 중입니다. 결과는 여기에 표시됩니다.",
             "Läuft im Hintergrund. Das Ergebnis erscheint hier.", "Trabajando en segundo plano. El resultado aparecerá aquí.",
@@ -7695,7 +7703,7 @@ fn approval_review(tool_name: &str, args: &Value) -> String {
         "write_file" => marked("+", args.str_any(&["content", "text"]).unwrap_or_default()),
         "delete_file" | "move_file" | "web_search" => String::new(),
         "apply_patch" => args.str_any(&["patch", "input"]).unwrap_or_default().to_string(),
-        _ => nola_engine::dispatched_work_text(tool_name, args, true).unwrap_or_else(|| serde_json::to_string_pretty(args).unwrap_or_default()),
+        _ => nola_engine::dispatched_work_text(tool_name, args, true).or_else(|| nola_engine::spoken_arguments(tool_name, args)).unwrap_or_default(),
     };
     strip_untrusted_terminal_escapes(&PrivacyRedactor::redact_text(&raw)).into_owned()
 }

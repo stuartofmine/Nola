@@ -1905,6 +1905,24 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
     // 8. `/skills`
     let m = pty.send_command("/skills");
     pty.wait_for("pty-demo-skill", m, t);
+    for (typed, said) in [
+        ("off PTY-demo-skill", "Turned off pty-demo-skill."), ("", "pty-demo-skill — Off"),
+        ("on pty-demo-skill", "Turned on pty-demo-skill."), ("remove pty-demo-skill", "/skills off pty-demo-skill"),
+        ("remove code-review", "/skills off code-review"), ("off nowhere", "no Skill named nowhere"), ("find", "install <repository>"),
+    ] {
+        let m = pty.send_command(&format!("/skills {typed}"));
+        pty.wait_for(said, m, t);
+    }
+    if std::env::var("NOLA_LIVE_TOOL_E2E").as_deref() == Ok("1") {
+        let slow = Duration::from_secs(60);
+        for (typed, said) in [
+            ("find org:anthropics", "• anthropics/skills — ★"), ("install anthropics/skills skills/internal-comms", "Added internal-comms."),
+            ("remove internal-comms", "Removed internal-comms."),
+        ] {
+            let m = pty.send_command(&format!("/skills {typed}"));
+            pty.wait_for(said, m, slow);
+        }
+    }
 
     // 9. `/tools` lists tools, and `/tools <words>` those that match
     let m = pty.send_command("/tools");
