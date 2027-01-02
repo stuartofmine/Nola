@@ -50,6 +50,11 @@ internal class ModelChoiceStrings(locale: Locale) : CatalogStrings(locale, "mode
 /** Reply style and custom instructions, for all chats and for one. */
 internal class AnsweringStrings(locale: Locale) : CatalogStrings(locale, "answering", "answering")
 
+/** When Nola tells the person something, in the settings and as the channels of the system. */
+internal class NoticeStrings(locale: Locale) : CatalogStrings(locale, "notices", "notice") {
+    constructor(context: Context) : this(context.resources.configuration.locales[0])
+}
+
 internal class WorkerPairingStrings(locale: Locale) : CatalogStrings(locale, "worker-pairing", "verifyRuntime") {
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 
@@ -106,6 +111,12 @@ internal fun rememberWorkerPairingStrings(): WorkerPairingStrings {
 internal fun rememberBotEditorStrings(): BotEditorStrings {
     val locale = LocalConfiguration.current.locales[0]
     return remember(locale) { BotEditorStrings(locale) }
+}
+
+@Composable
+internal fun rememberNoticeStrings(): NoticeStrings {
+    val locale = LocalConfiguration.current.locales[0]
+    return remember(locale) { NoticeStrings(locale) }
 }
 
 @Composable

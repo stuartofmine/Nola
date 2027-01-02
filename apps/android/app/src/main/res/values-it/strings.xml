@@ -270,7 +270,6 @@
     <string name="models_local_unsupported_model">Impossibile caricare il modello. Il file potrebbe essere danneggiato oppure il modello è troppo grande o troppo recente per questo dispositivo.</string>
     <string name="settings_title">Impostazioni</string>
     <string name="settings_notification_permissions">Permessi notifiche</string>
-    <string name="settings_notification_permissions_allowed">Consentito da Android</string>
     <string name="settings_notification_permissions_blocked">Bloccato nelle Impostazioni di Android</string>
     <string name="settings_data_management">Gestione dati</string>
     <string name="settings_local_data_size">Dimensione dati locali</string>
@@ -287,11 +286,7 @@
     <string name="settings_client_uuid">UUID client</string>
     <string name="settings_generating">Generazione in corso...</string>
     <string name="settings_client_uuid_copied">UUID client copiato</string>
-    <string name="notifications_title">Centro Notifiche</string>
     <string name="scheduled_title">Automazioni</string>
-    <string name="scheduled_channel_desc">Risultati delle azioni pianificate locali</string>
-    <string name="scheduled_notification_completed">Azione pianificata completata</string>
-    <string name="scheduled_notification_failed">Azione pianificata non riuscita</string>
     <string name="scheduled_no_automations">Ancora nessuna automazione</string>
     <string name="scheduled_no_automations_message">Scegli cosa fare e quando, o dillo a Nola in chat.</string>
     <string name="scheduled_recent_results">Risultati recenti</string>
@@ -1211,8 +1206,6 @@
     <string name="personal_intelligence_kind_procedure">Procedura</string>
     <string name="personal_intelligence_kind_decision">Decisione</string>
     <string name="personal_intelligence_kind_other">Altro</string>
-    <string name="notifications_cooldown_seconds">%1$ds</string>
-    <string name="notifications_rate_limit_per_minute">%1$d / min</string>
     <string name="chat_artifact_text_truncated">\\n\\n… [troncato a 128 KB]</string>
     <string name="custom_tools_invalid_json_schema">Schema JSON non valido</string>
     <string name="chat_draft_missing_attachments">Impossibile ripristinare alcuni allegati. Allegali di nuovo.</string>
@@ -1465,17 +1458,6 @@
     <string name="models_connections_api_cta">Aggiungi modello API</string>
     <string name="models_connections_api_hide">Nascondi configurazione</string>
     <string name="chat_model_unavailable">Il modello selezionato non è disponibile. Scegli un altro modello per continuare. La cronologia della chat è preservata.</string>
-    <string name="notifications_policy_hint">Si applica solo ad approvazioni, branch pronti per il merge, errori e automazioni esplicite; statistiche sulla salute e calendari delle festività non vengono mai inviati.</string>
-    <string name="notifications_policy_critical_title">Critico (approvazioni, domande, bloccato)</string>
-    <string name="notifications_policy_critical_sub">Avvisi sonori quando sei lontano dalla conversazione</string>
-    <string name="notifications_policy_actionable_title">Azionabile (branch pronti per il merge, errori)</string>
-    <string name="notifications_policy_actionable_sub">Banner silenzioso compresso per attività</string>
-    <string name="notifications_policy_digest_title">Riepilogo (attività lunghe e automazioni)</string>
-    <string name="notifications_policy_digest_sub">Solo feed attività per impostazione predefinita, nessun avviso</string>
-    <string name="notifications_policy_quiet_hours_title">Ore di quiete</string>
-    <string name="notifications_policy_quiet_hours_sub">Solo banner critici silenziosi</string>
-    <string name="notifications_policy_cooldown_label">Tempo di attesa per conversazione</string>
-    <string name="notifications_policy_rate_limit_label">Limite di frequenza globale</string>
     <string name="models_execution_image_generation">Generazione di immagini</string>
     <string name="models_execution_video_generation">Generazione video</string>
     <string name="models_subagent_routing_image_label">Modello di immagine predefinito</string>

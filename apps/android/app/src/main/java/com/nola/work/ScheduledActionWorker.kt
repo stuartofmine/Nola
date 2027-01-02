@@ -3,7 +3,6 @@ package com.nola.work
 import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.*
-import com.nola.R
 import com.nola.agent.trace.AgentTraceEvent
 import com.nola.core.*
 import com.nola.data.local.*
@@ -11,7 +10,7 @@ import com.nola.data.local.db.entity.*
 import com.nola.data.repository.*
 import com.nola.domain.model.*
 import com.nola.domain.projection.CanonicalConversationProjector
-import com.nola.notifications.LocalNotificationService
+import com.nola.notifications.CoreNotices
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.util.UUID
@@ -24,8 +23,7 @@ import kotlinx.serialization.json.*
 @OptIn(ExperimentalSerializationApi::class)
 class ScheduledActionWorker @AssistedInject constructor(
     @Assisted context: Context, @Assisted workerParams: WorkerParameters,
-    private val scheduledActionRepo: ScheduledActionRepository, private val notificationRepo: NotificationRepository,
-    private val localNotificationService: LocalNotificationService, private val actionSources: ScheduledActionSources,
+    private val scheduledActionRepo: ScheduledActionRepository, private val notices: CoreNotices, private val actionSources: ScheduledActionSources,
     private val agentTurnService: AndroidAgentTurnService, private val agentTraceRepository: AgentTraceRepository,
     private val scheduler: ScheduledActionScheduler, private val applicationRuntime: AndroidApplicationRuntime,
     private val conversationRepo: ConversationRepository,
@@ -42,6 +40,7 @@ class ScheduledActionWorker @AssistedInject constructor(
         val outcomes = actions.filter { it.enabled }.map { a ->
             executeCanonicalRun(a, providedId?.takeIf { actionId == a.id } ?: "${a.id}:$scheduledAt", scheduledAt)
         }
+        notices.take()
         workResultForScheduledOutcomes(outcomes, runAttemptCount)
     } catch (c: CancellationException) { throw c }
     catch (e: Exception) {
@@ -56,7 +55,7 @@ class ScheduledActionWorker @AssistedInject constructor(
         }
         val observation = applicationRuntime.observeAutomationExecution(run.id)
         applicationRuntime.reconcileAutomationExecution(run.id)?.let {
-            return@coroutineScope publishReceipt(action, occurrenceID, run.id, it, observation.bool("notification_delivered") == true)
+            return@coroutineScope publishReceipt(action, occurrenceID, run.id, it)
         }
         // A turn already carries out this run. Its result is read when it ends.
         if (observation["binding"] is JsonObject) return@coroutineScope ScheduledActionOutcome.Deferred
@@ -72,11 +71,11 @@ class ScheduledActionWorker @AssistedInject constructor(
         try {
             executeAction(action, occurrenceID, scheduledAt, definition.spec, lease, observation)
             val committed = applicationRuntime.reconcileAutomationExecution(run.id)
-            if (committed == null) ScheduledActionOutcome.Deferred else publishReceipt(action, occurrenceID, run.id, committed, false)
+            if (committed == null) ScheduledActionOutcome.Deferred else publishReceipt(action, occurrenceID, run.id, committed)
         } catch (c: CancellationException) { throw c }
         catch (e: Exception) {
             // The turn took the run over and then failed. Core has its result.
-            applicationRuntime.reconcileAutomationExecution(run.id)?.let { return@coroutineScope publishReceipt(action, occurrenceID, run.id, it, false) }
+            applicationRuntime.reconcileAutomationExecution(run.id)?.let { return@coroutineScope publishReceipt(action, occurrenceID, run.id, it) }
             val reason = e.message ?: e.javaClass.simpleName
             val final = isPermanentScheduledError(e) || runAttemptCount >= MAX_RETRY_ATTEMPTS
             applicationRuntime.releaseAutomationRun(lease, reason, retry = !final)
@@ -87,11 +86,6 @@ class ScheduledActionWorker @AssistedInject constructor(
                 }
             }
             if (final) {
-                try {
-                    notifyResult(action, reason, succeeded = false, notificationID = "failed:$occurrenceID")
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (_: Exception) { }
                 if (action.enabled && !shouldAutoDisableAfterReceipt(action.scheduleFrequency)) {
                     try {
                         scheduler.scheduleNext(action)
@@ -104,7 +98,7 @@ class ScheduledActionWorker @AssistedInject constructor(
         }
     }
 
-    private suspend fun publishReceipt(action: ScheduledActionEntity, occurrenceID: String, occurrenceId: String, receipt: JsonObject, delivered: Boolean): ScheduledActionOutcome {
+    private suspend fun publishReceipt(action: ScheduledActionEntity, occurrenceID: String, occurrenceId: String, receipt: JsonObject): ScheduledActionOutcome {
         val terminal = receipt.getValue("terminal").jsonObject
         val identity = terminal.getValue("identity").jsonObject
         val binding = receipt.getValue("binding").jsonObject
@@ -120,11 +114,6 @@ class ScheduledActionWorker @AssistedInject constructor(
             scheduledActionRepo.getResult(scheduledExecutionResultId(occurrenceID)), action, occurrenceID, kind, text, session,
             terminal.getValue("completed_at_ms").jsonPrimitive.long,
         ))
-        if (!delivered) {
-            val nid = receipt.getValue("notification_id").jsonPrimitive.content
-            notifyResult(action, text.ifBlank { kind }, outcome == ScheduledActionOutcome.Success, nid)
-            applicationRuntime.acknowledgeAutomationNotification(occurrenceId, nid)
-        }
         val defRev = binding.getValue("definition_revision").jsonPrimitive.long
         if (shouldAutoDisableAfterReceipt(action.scheduleFrequency)) scheduledActionRepo.disableCompletedOccurrence(action, defRev)
         else if (applicationRuntime.loadAutomationDefinition(action.id)?.revision == defRev) scheduler.scheduleNext(action)
@@ -166,13 +155,6 @@ class ScheduledActionWorker @AssistedInject constructor(
                 ))
             }
         }
-    }
-
-    private suspend fun notifyResult(action: ScheduledActionEntity, detail: String, succeeded: Boolean, notificationID: String) {
-        val title = applicationContext.getString(if (succeeded) R.string.scheduled_notification_completed else R.string.scheduled_notification_failed)
-        val body = "${action.name}: ${detail.take(160)}"
-        notificationRepo.add(NotificationEntity(id = notificationID, title = title, body = body, source = "scheduled", notificationType = "scheduled_action", dedupeKey = notificationID))
-        localNotificationService.showScheduledActionResult(title, body, notificationID.hashCode(), urgent = !succeeded)
     }
 
     companion object {

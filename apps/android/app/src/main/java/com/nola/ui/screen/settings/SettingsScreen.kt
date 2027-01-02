@@ -428,7 +428,7 @@ internal fun SettingsContent(
                     )
                 }
                 AnsweringSection()
-                SettingsNotificationsCard(onNotifications, { openNotificationSettings(context) }, notificationsAllowed)
+                SettingsNotificationsCard(onNotifications, notificationsAllowed)
                 SettingsSubagentRoutingCard()
             }
 
@@ -655,7 +655,6 @@ private fun SettingsPage(
                 val title = when (section) {
                     "general" -> R.string.settings_general
                     "about" -> R.string.settings_about
-                    "notifications" -> R.string.notifications_title
                     else -> R.string.settings_title
                 }
                 if (section == "privacy") rememberPermissionStrings()("title") else stringResource(title)
@@ -786,18 +785,13 @@ private fun SettingsSubagentRoutingCard(modelsViewModel: ModelsViewModel = hiltV
 }
 
 internal const val SETTINGS_NOTIFICATION_CENTER_TEST_TAG = "settings_notification_center"
-internal const val SETTINGS_NOTIFICATION_PERMISSION_TEST_TAG = "settings_notification_permission"
 
 @Composable
-internal fun SettingsNotificationsCard(onNotifications: () -> Unit, onNotificationSettings: () -> Unit, notificationsAllowed: Boolean) {
+internal fun SettingsNotificationsCard(onNotifications: () -> Unit, allowed: Boolean) {
     NolaGroup {
-        SettingsNavRow(stringResource(R.string.notifications_title), icon = NolaConcepts.Notifications, modifier = Modifier.testTag(SETTINGS_NOTIFICATION_CENTER_TEST_TAG), onClick = onNotifications)
-        NolaGroupDivider(inset = 50.dp)
         SettingsNavRow(
-            stringResource(R.string.settings_notification_permissions),
-            description = stringResource(if (notificationsAllowed) R.string.settings_notification_permissions_allowed else R.string.settings_notification_permissions_blocked),
-            icon = NolaConcepts.Permissions,
-            modifier = Modifier.testTag(SETTINGS_NOTIFICATION_PERMISSION_TEST_TAG), onClick = onNotificationSettings,
+            rememberNoticeStrings()("title"), if (allowed) null else stringResource(R.string.settings_notification_permissions_blocked),
+            modifier = Modifier.testTag(SETTINGS_NOTIFICATION_CENTER_TEST_TAG), onClick = onNotifications,
         )
     }
 }

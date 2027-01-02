@@ -1,89 +1,92 @@
 package com.nola.ui.screen.notifications
 
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import com.nola.data.local.OnCoreChange
-import com.nola.ui.components.*
-import androidx.compose.foundation.background
+import android.Manifest
+import android.app.Activity
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.nola.R
+import com.nola.data.local.OnCoreChange
+import com.nola.notifications.CoreNotices
+import com.nola.ui.components.*
+import com.nola.ui.screen.settings.openNotificationSettings
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NotificationCenterScreen(
-    onBack: () -> Unit = {},
-    viewModel: NotificationCenterViewModel = hiltViewModel(),
-) {
+fun NotificationCenterScreen(onBack: () -> Unit = {}, viewModel: NotificationCenterViewModel = hiltViewModel()) {
     BackHandler(onBack = onBack)
     OnCoreChange("notifications") { viewModel.follow() }
     val uiState by viewModel.uiState.collectAsState()
     val prefs = uiState.prefs
+    val words = rememberNoticeStrings()
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(CoreNotices.allowed(context)) }
+    LifecycleResumeEffect(Unit) { allowed = CoreNotices.allowed(context); onPauseOrDispose {} }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        allowed = CoreNotices.allowed(context)
+        // Android no longer shows its question once the person refused twice.
+        val final = (context as? Activity)?.let { !ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.POST_NOTIFICATIONS) } ?: true
+        if (!granted && final) openNotificationSettings(context)
+    }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), horizontalAlignment = Alignment.CenterHorizontally) {
-        NolaTopAppBar(stringResource(R.string.notifications_title), Modifier.widthIn(max = 720.dp), onBack = onBack) {
+        NolaTopAppBar(words("title"), Modifier.widthIn(max = 720.dp), onBack = onBack) {
             if (uiState.isLoading) CircularProgressIndicator(Modifier.padding(end = NolaSpacing.md).size(18.dp), strokeWidth = 2.dp)
         }
         NolaPage(topPadding = 0.dp) {
             if (uiState.hasError) Row(Modifier.padding(start = NolaSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(if (uiState.hasLoaded) R.string.chat_save_failed else R.string.settings_load_failed), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text(if (uiState.hasLoaded) words("failed") else stringResource(R.string.settings_load_failed), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 if (!uiState.hasLoaded) TextButton(onClick = viewModel::loadPreferences) { Text(stringResource(R.string.common_retry)) }
             }
             NolaGroup {
-                NolaToggleRow(
-                    label = stringResource(R.string.notifications_policy_critical_title), detail = stringResource(R.string.notifications_policy_critical_sub), checked = prefs.tiers.critical, enabled = uiState.hasLoaded,
-                    onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("tiers", buildJsonObject { put("critical", checked) }) }) },
-                )
-                NolaGroupDivider()
-                NolaToggleRow(
-                    label = stringResource(R.string.notifications_policy_actionable_title), detail = stringResource(R.string.notifications_policy_actionable_sub), checked = prefs.tiers.actionable, enabled = uiState.hasLoaded,
-                    onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("tiers", buildJsonObject { put("actionable", checked) }) }) },
-                )
-                NolaGroupDivider()
-                NolaToggleRow(
-                    label = stringResource(R.string.notifications_policy_digest_title), detail = stringResource(R.string.notifications_policy_digest_sub), checked = prefs.tiers.digest, enabled = uiState.hasLoaded,
-                    onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("tiers", buildJsonObject { put("digest", checked) }) }) },
-                )
+                NolaToggleRow(words("device"), allowed, {
+                    if (!allowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else openNotificationSettings(context)
+                }, detail = words("deviceHint"))
             }
-            Text(stringResource(R.string.notifications_policy_hint), Modifier.padding(horizontal = NolaSpacing.xs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            NolaGroup(words("when")) {
+                listOf(Triple("critical", "needs", prefs.tiers.critical), Triple("actionable", "results", prefs.tiers.actionable), Triple("digest", "finished", prefs.tiers.digest)).forEachIndexed { index, (tier, name, on) ->
+                    if (index > 0) NolaGroupDivider()
+                    NolaToggleRow(words(name), on, { viewModel.patch("tiers") { put(tier, it) } }, detail = words("${name}Hint"), enabled = uiState.hasLoaded)
+                }
+            }
+            Text(words("listHint"), Modifier.padding(horizontal = NolaSpacing.lg), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             NolaGroup {
-                NolaToggleRow(
-                    label = stringResource(R.string.notifications_policy_quiet_hours_title), detail = "${"%02d".format(prefs.quiet_hours.start_hour)}:00 – ${"%02d".format(prefs.quiet_hours.end_hour)}:00 · ${stringResource(R.string.notifications_policy_quiet_hours_sub)}", checked = prefs.quiet_hours.enabled, enabled = uiState.hasLoaded,
-                    onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("quiet_hours", buildJsonObject { put("enabled", checked) }) }) },
-                )
-                NolaGroupDivider()
-                PolicyValueRow(stringResource(R.string.notifications_policy_cooldown_label), stringResource(R.string.notifications_cooldown_seconds, prefs.cooldown_secs))
-                NolaGroupDivider()
-                PolicyValueRow(stringResource(R.string.notifications_policy_rate_limit_label), stringResource(R.string.notifications_rate_limit_per_minute, prefs.max_alerts_per_minute))
+                val quiet = prefs.quiet_hours
+                NolaToggleRow(words("quiet"), quiet.enabled, { viewModel.patch("quiet_hours") { put("enabled", it) } }, detail = words("quietHint"), enabled = uiState.hasLoaded)
+                if (quiet.enabled) listOf(Triple("start_hour", "quietFrom", quiet.start_hour), Triple("end_hour", "quietTo", quiet.end_hour)).forEach { (field, name, hour) ->
+                    NolaGroupDivider()
+                    NolaChoiceRow(words(name), hour, HOURS, { viewModel.patch("quiet_hours") { put(field, it) } })
+                }
             }
         }
     }
 }
 
-@Composable
-private fun PolicyValueRow(label: String, value: String) = Row(
-    Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg), verticalAlignment = Alignment.CenterVertically,
-) {
-    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-    Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
+private val HOURS = (0..23).map { it to "%02d:00".format(it) }

@@ -27,6 +27,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.*
 import com.nola.R
 import com.nola.data.local.OnCoreChange
+import com.nola.notifications.CoreNotices
 import com.nola.ui.components.*
 import com.nola.ui.screen.scheduled.AutomationFollowViewModel
 import com.nola.ui.screen.activity.*
@@ -73,6 +74,7 @@ internal fun nolaNavigationLayout(widthDp: Float): NolaNavigationLayout = when {
 fun NolaScaffold(
     modifier: Modifier = Modifier,
     welcomeSection: ConnectionSection? = null,
+    tappedNotice: android.content.Intent? = null, onNoticeOpened: () -> Unit = {},
     onFinishWelcomeSetup: () -> Unit = {},
 ) {
     val navController = rememberNavController()
@@ -85,7 +87,7 @@ fun NolaScaffold(
     }
     if (welcomeSection == null) {
         val automations: AutomationFollowViewModel = hiltViewModel()
-        OnCoreChange("activity") { activityViewModel.follow() }
+        OnCoreChange("activity", "notifications") { activityViewModel.follow() }
         OnCoreChange("automations") { automations.follow() }
     }
     var chatDetailVisible by rememberSaveable { mutableStateOf(false) }
@@ -145,7 +147,7 @@ fun NolaScaffold(
                 NolaNavigationHost(
                     navController = navController, activityViewModel = activityViewModel,
                     onShowActivity = { showRoot(NolaTab.Workbench) }, onShowLibrary = { showRoot(NolaTab.Information) },
-                    pendingActivityCount = pendingActivityCount,
+                    pendingActivityCount = pendingActivityCount, tappedNotice = tappedNotice, onNoticeOpened = onNoticeOpened,
                     onChatDetailChanged = { chatDetailVisible = it }, onSettingsDetailChanged = { settingsDetailVisible = it },
                     welcomeRoute = welcomeRoute, onFinishWelcomeSetup = onFinishWelcomeSetup,
                     compact = !usesSideNavigation,
@@ -297,6 +299,7 @@ private fun rememberDismissNavigationInput(): () -> Unit {
 private fun NolaNavigationHost(
     navController: NavHostController, activityViewModel: ActivityViewModel,
     onShowActivity: () -> Unit, onShowLibrary: () -> Unit, pendingActivityCount: Int,
+    tappedNotice: android.content.Intent?, onNoticeOpened: () -> Unit,
     onChatDetailChanged: (Boolean) -> Unit, onSettingsDetailChanged: (Boolean) -> Unit = {},
     welcomeRoute: String?, onFinishWelcomeSetup: () -> Unit,
     compact: Boolean, modifier: Modifier = Modifier,
@@ -326,6 +329,14 @@ private fun NolaNavigationHost(
     fun openSingleTop(route: String) {
         dismissInput()
         navController.navigate(route) { launchSingleTop = true }
+    }
+
+    val notices = com.nola.notifications.coreNotices()
+    LaunchedEffect(tappedNotice) {
+        val intent = tappedNotice ?: return@LaunchedEffect
+        intent.getStringExtra(CoreNotices.EXTRA_NOTICE)?.let(notices::opened)
+        intent.getStringExtra(CoreNotices.EXTRA_CHAT)?.let { openChat(it) }
+        onNoticeOpened()
     }
 
     automationHistoryId?.let { id ->

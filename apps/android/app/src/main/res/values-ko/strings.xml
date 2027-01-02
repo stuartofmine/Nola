@@ -270,7 +270,6 @@
     <string name="models_local_unsupported_model">모델을 불러올 수 없습니다. 파일이 손상되었거나, 이 기기에 비해 모델이 너무 크거나 너무 최신일 수 있습니다.</string>
     <string name="settings_title">설정</string>
     <string name="settings_notification_permissions">알림 권한</string>
-    <string name="settings_notification_permissions_allowed">Android에서 허용됨</string>
     <string name="settings_notification_permissions_blocked">Android 설정에서 차단됨</string>
     <string name="settings_data_management">데이터 관리</string>
     <string name="settings_local_data_size">로컬 데이터 크기</string>
@@ -287,11 +286,7 @@
     <string name="settings_client_uuid">클라이언트 UUID</string>
     <string name="settings_generating">생성 중...</string>
     <string name="settings_client_uuid_copied">클라이언트 UUID가 복사되었습니다</string>
-    <string name="notifications_title">알림 센터</string>
     <string name="scheduled_title">자동화</string>
-    <string name="scheduled_channel_desc">로컬 예약 작업 실행 결과</string>
-    <string name="scheduled_notification_completed">예약 작업 완료됨</string>
-    <string name="scheduled_notification_failed">예약 작업 실패</string>
     <string name="scheduled_no_automations">아직 자동화가 없습니다</string>
     <string name="scheduled_no_automations_message">할 일과 실행 시간을 설정하거나 채팅에서 Nola에게 알려 주세요.</string>
     <string name="scheduled_recent_results">최근 결과</string>
@@ -1214,8 +1209,6 @@
     <string name="personal_intelligence_kind_procedure">절차</string>
     <string name="personal_intelligence_kind_decision">결정</string>
     <string name="personal_intelligence_kind_other">기타</string>
-    <string name="notifications_cooldown_seconds">%1$d초</string>
-    <string name="notifications_rate_limit_per_minute">%1$d회/분</string>
     <string name="chat_artifact_text_truncated">\n\n… [128 KB에서 잘림]</string>
     <string name="custom_tools_invalid_json_schema">잘못된 JSON 스키마입니다</string>
     <string name="chat_draft_missing_attachments">일부 첨부파일을 복원할 수 없습니다. 다시 첨부해 주세요.</string>
@@ -1469,17 +1462,6 @@
     <string name="models_connections_api_cta">API 모델 추가</string>
     <string name="models_connections_api_hide">설정 접기</string>
     <string name="chat_model_unavailable">선택한 모델을 사용할 수 없습니다. 다른 모델을 선택해 계속하세요. 대화 기록은 유지됩니다.</string>
-    <string name="notifications_policy_hint">승인, 병합 대기 브랜치, 실패 및 명시적 자동화에만 적용되며 건강 통계와 공휴일은 알림을 보내지 않습니다.</string>
-    <string name="notifications_policy_critical_title">긴급(승인, 질문, 차단)</string>
-    <string name="notifications_policy_critical_sub">다른 화면일 때 소리와 함께 알림</string>
-    <string name="notifications_policy_actionable_title">작업 가능(병합 대기, 실패)</string>
-    <string name="notifications_policy_actionable_sub">무음 배너·작업별 병합</string>
-    <string name="notifications_policy_digest_title">요약(장시간 작업·자동화)</string>
-    <string name="notifications_policy_digest_sub">기본값은 활동 피드 전용</string>
-    <string name="notifications_policy_quiet_hours_title">방해 금지 시간</string>
-    <string name="notifications_policy_quiet_hours_sub">긴급 알림만 무음 배너</string>
-    <string name="notifications_policy_cooldown_label">대화별 쿨다운</string>
-    <string name="notifications_policy_rate_limit_label">전역 속도 제한</string>
     <string name="models_execution_image_generation">이미지 생성</string>
     <string name="models_execution_video_generation">동영상 생성</string>
     <string name="models_subagent_routing_image_label">기본 이미지 생성 모델</string>

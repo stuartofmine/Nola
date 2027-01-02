@@ -45,20 +45,3 @@ data class ExecutionResultEntity(
     val backendResultId: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
-
-@Entity(
-    tableName = "notifications",
-    indices = [Index("isRead"), Index("createdAt")]
-)
-data class NotificationEntity(
-    @PrimaryKey val id: String,
-    val title: String,
-    val body: String? = null,
-    val source: String = "system",
-    val notificationType: String = "message",
-    val dedupeKey: String? = null,
-    val payloadJson: String = "{}",
-    val isRead: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis(),
-    val readAt: Long? = null
-)

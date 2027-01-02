@@ -861,12 +861,6 @@ class AndroidApplicationRuntime(
             put("observed_at_ms", System.currentTimeMillis())
         }
     }
-    fun acknowledgeAutomationNotification(occurrenceId: String, notificationId: String) {
-        val ack = exec("ack_automation_notification") {
-            put("occurrence_id", occurrenceId); put("notification_id", notificationId); put("delivered_at_ms", System.currentTimeMillis())
-        }
-        check(ack.jsonPrimitive.content == "true") { "Automation notification receipt was not acknowledged" }
-    }
     fun loadAutomationRun(id: String): CanonicalAutomationRun? =
         execAutomationRun("load") { put("id", id) }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalAutomationRun()
 

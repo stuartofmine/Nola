@@ -270,7 +270,6 @@
     <string name="models_local_unsupported_model">मॉडल लोड नहीं हो सका। फ़ाइल ख़राब हो सकती है, या मॉडल इस डिवाइस के लिए बहुत बड़ा या बहुत नया है।</string>
     <string name="settings_title">सेटिंग्स</string>
     <string name="settings_notification_permissions">सूचना अनुमतियां</string>
-    <string name="settings_notification_permissions_allowed">Android द्वारा अनुमत</string>
     <string name="settings_notification_permissions_blocked">Android सेटिंग्स में ब्लॉक किया गया</string>
     <string name="settings_data_management">डेटा प्रबंधन</string>
     <string name="settings_local_data_size">लोकल डेटा आकार</string>
@@ -287,11 +286,7 @@
     <string name="settings_client_uuid">क्लाइंट UUID</string>
     <string name="settings_generating">जनरेट हो रहा है...</string>
     <string name="settings_client_uuid_copied">क्लाइंट UUID कॉपी किया गया</string>
-    <string name="notifications_title">सूचना केंद्र</string>
     <string name="scheduled_title">ऑटोमेशन</string>
-    <string name="scheduled_channel_desc">स्थानीय निर्धारित क्रियाओं के परिणाम</string>
-    <string name="scheduled_notification_completed">शेड्यूल की गई कार्रवाई पूर्ण हुई</string>
-    <string name="scheduled_notification_failed">शेड्यूल की गई कार्रवाई विफल रही</string>
     <string name="scheduled_no_automations">अभी तक कोई ऑटोमेशन नहीं</string>
     <string name="scheduled_no_automations_message">चुनें कि क्या और कब करना है, या चैट में Nola को बताएँ।</string>
     <string name="scheduled_recent_results">हाल के परिणाम</string>
@@ -1211,8 +1206,6 @@
     <string name="personal_intelligence_kind_procedure">प्रक्रिया</string>
     <string name="personal_intelligence_kind_decision">निर्णय</string>
     <string name="personal_intelligence_kind_other">अन्य</string>
-    <string name="notifications_cooldown_seconds">%1$d सेकंड</string>
-    <string name="notifications_rate_limit_per_minute">%1$d / मिनट</string>
     <string name="chat_artifact_text_truncated">\\n\\n… [128 KB पर छोटा किया गया]</string>
     <string name="custom_tools_invalid_json_schema">अमान्य JSON स्कीमा</string>
     <string name="chat_draft_missing_attachments">कुछ अटैचमेंट पुनर्स्थापित नहीं हो सके। कृपया उन्हें फिर से संलग्न करें।</string>
@@ -1465,17 +1458,6 @@
     <string name="models_connections_api_cta">API मॉडल जोड़ें</string>
     <string name="models_connections_api_hide">सेटअप छिपाएं</string>
     <string name="chat_model_unavailable">चयनित मॉडल उपलब्ध नहीं है। जारी रखने के लिए कोई अन्य मॉडल चुनें। आपका चैट इतिहास सुरक्षित है।</string>
-    <string name="notifications_policy_hint">केवल अनुमोदन, मर्ज के लिए तैयार ब्रांच, विफलताओं और स्पष्ट ऑटोमेशन पर लागू होता है; स्वास्थ्य आँकड़े और अवकाश कैलेंडर कभी पुश नहीं किए जाते।</string>
-    <string name="notifications_policy_critical_title">गंभीर (अनुमोदन, प्रश्न, अवरुद्ध)</string>
-    <string name="notifications_policy_critical_sub">बातचीत से दूर होने पर ध्वनि के साथ अलर्ट</string>
-    <string name="notifications_policy_actionable_title">कार्रवाई योग्य (मर्ज के लिए तैयार शाखाएं, विफलताएं)</string>
-    <string name="notifications_policy_actionable_sub">प्रति कार्य साइलेंट बैनर संक्षिप्त किया गया</string>
-    <string name="notifications_policy_digest_title">सारांश (लंबे कार्य और ऑटोमेशन)</string>
-    <string name="notifications_policy_digest_sub">डिफ़ॉल्ट रूप से केवल गतिविधि फ़ीड, कोई अलर्ट नहीं</string>
-    <string name="notifications_policy_quiet_hours_title">शांत समय</string>
-    <string name="notifications_policy_quiet_hours_sub">केवल साइलेंट महत्वपूर्ण बैनर</string>
-    <string name="notifications_policy_cooldown_label">प्रति-बातचीत कूलडाउन</string>
-    <string name="notifications_policy_rate_limit_label">वैश्विक दर सीमा</string>
     <string name="models_execution_image_generation">इमेज जनरेशन</string>
     <string name="models_execution_video_generation">वीडियो जनरेशन</string>
     <string name="models_subagent_routing_image_label">डिफ़ॉल्ट छवि मॉडल</string>

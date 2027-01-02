@@ -219,7 +219,6 @@
     <string name="models_local_unsupported_model">モデルを読み込めませんでした。ファイルが壊れているか、このデバイスには大きすぎるか新しすぎる可能性があります。</string>
     <string name="settings_title">設定</string>
     <string name="settings_notification_permissions">通知の権限</string>
-    <string name="settings_notification_permissions_allowed">Android で許可済み</string>
     <string name="settings_notification_permissions_blocked">Android の設定でブロックされています</string>
     <string name="settings_data_management">データ管理</string>
     <string name="settings_local_data_size">ローカルデータサイズ</string>
@@ -233,11 +232,7 @@
     <string name="settings_client_uuid">クライアント UUID</string>
     <string name="settings_generating">生成中...</string>
     <string name="settings_client_uuid_copied">クライアント UUID をコピーしました</string>
-    <string name="notifications_title">通知センター</string>
     <string name="scheduled_title">オートメーション</string>
-    <string name="scheduled_channel_desc">ローカルのスケジュールアクション結果</string>
-    <string name="scheduled_notification_completed">スケジュールアクションが完了しました</string>
-    <string name="scheduled_notification_failed">スケジュールアクションに失敗しました</string>
     <string name="scheduled_no_automations">自動化はまだありません</string>
     <string name="scheduled_no_automations_message">実行する内容と日時を設定するか、チャットで Nola に伝えましょう。</string>
     <string name="scheduled_recent_results">最近の結果</string>
@@ -1225,8 +1220,6 @@
     <string name="personal_intelligence_kind_procedure">手順</string>
     <string name="personal_intelligence_kind_decision">決定</string>
     <string name="personal_intelligence_kind_other">その他</string>
-    <string name="notifications_cooldown_seconds">%1$d秒</string>
-    <string name="notifications_rate_limit_per_minute">%1$d 回/分</string>
     <string name="chat_artifact_text_truncated">\n\n… [128 KB で省略]</string>
     <string name="custom_tools_invalid_json_schema">無効な JSON スキーマです</string>
     <string name="chat_draft_missing_attachments">一部の添付ファイルを復元できませんでした。もう一度添付してください。</string>
@@ -1480,17 +1473,6 @@
     <string name="models_connections_api_cta">API モデルを追加</string>
     <string name="models_connections_api_hide">設定を閉じる</string>
     <string name="chat_model_unavailable">選択したモデルは利用できません。別のモデルを選んで続けてください。チャット履歴は保持されています。</string>
-    <string name="notifications_policy_hint">承認待ち・マージ可能ブランチ・失敗・明示的オートメーションのみ対象。健康データや祝日は通知しません。</string>
-    <string name="notifications_policy_critical_title">緊急（承認・質問・ブロック）</string>
-    <string name="notifications_policy_critical_sub">非表示の会話では音付きで通知</string>
-    <string name="notifications_policy_actionable_title">要確認（マージ待ち・失敗）</string>
-    <string name="notifications_policy_actionable_sub">サイレント通知・タスク単位で統合</string>
-    <string name="notifications_policy_digest_title">要約（長時間タスク・自動化）</string>
-    <string name="notifications_policy_digest_sub">既定はアクティビティ表示のみ</string>
-    <string name="notifications_policy_quiet_hours_title">おやすみ時間</string>
-    <string name="notifications_policy_quiet_hours_sub">緊急のみサイレント表示</string>
-    <string name="notifications_policy_cooldown_label">会話ごとのクールダウン</string>
-    <string name="notifications_policy_rate_limit_label">全体の上限</string>
     <string name="models_execution_image_generation">画像生成</string>
     <string name="models_execution_video_generation">動画生成</string>
     <string name="models_subagent_routing_image_label">既定の画像生成モデル</string>

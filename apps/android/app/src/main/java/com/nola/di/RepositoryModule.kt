@@ -4,8 +4,6 @@ import com.nola.data.repository.ConversationRepository
 import com.nola.data.repository.ConversationRepositoryImpl
 import com.nola.data.repository.ModelRepository
 import com.nola.data.repository.ModelRepositoryImpl
-import com.nola.data.repository.NotificationRepository
-import com.nola.data.repository.NotificationRepositoryImpl
 import com.nola.data.repository.ScheduledActionRepository
 import com.nola.data.repository.ScheduledActionRepositoryImpl
 import dagger.Binds
@@ -26,7 +24,4 @@ abstract class RepositoryModule {
 
     @Binds @Singleton
     abstract fun bindScheduledActionRepo(impl: ScheduledActionRepositoryImpl): ScheduledActionRepository
-
-    @Binds @Singleton
-    abstract fun bindNotificationRepo(impl: NotificationRepositoryImpl): NotificationRepository
 }

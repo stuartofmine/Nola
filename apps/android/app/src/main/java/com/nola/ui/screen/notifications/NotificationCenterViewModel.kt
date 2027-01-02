@@ -14,11 +14,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import javax.inject.Inject
 
 @Serializable
@@ -33,17 +34,11 @@ data class CoreQuietHoursPrefs(
     val enabled: Boolean = false,
     val start_hour: Int = 22,
     val end_hour: Int = 8,
-    val allow_critical: Boolean = true,
 )
 
 @Serializable
 data class CoreNotificationPrefs(
-    val enabled: Boolean = true,
     val tiers: CoreTierPrefs = CoreTierPrefs(),
-    val sound_for_critical: Boolean = true,
-    val long_task_threshold_secs: Int = 15,
-    val cooldown_secs: Int = 60,
-    val max_alerts_per_minute: Int = 2,
     val quiet_hours: CoreQuietHoursPrefs = CoreQuietHoursPrefs(),
 )
 
@@ -113,7 +108,7 @@ class NotificationCenterViewModel @Inject constructor(
         }
     }
 
-    fun patchPreferences(patch: JsonObject) {
+    fun patch(part: String, change: JsonObjectBuilder.() -> Unit) {
         val generation = ++patchGeneration
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, hasError = false) }
@@ -122,7 +117,7 @@ class NotificationCenterViewModel @Inject constructor(
                     runtime.execute(
                         buildJsonObject {
                             put("type", "notifications_preferences_patch")
-                            put("patch", patch)
+                            put("patch", buildJsonObject { putJsonObject(part, change) })
                         }
                     )
                 }

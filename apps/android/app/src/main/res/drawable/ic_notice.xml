@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark of the app as an outline. Android draws the icon of a notification from its shape only. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="56"
+    android:viewportHeight="56">
+    <group android:translateX="-26" android:translateY="-26">
+        <path
+            android:pathData="M54,32 C66.2,32 76,41.8 76,54 C76,66.2 66.2,76 54,76 C41.8,76 32,66.2 32,54 C32,41.8 41.8,32 54,32Z"
+            android:strokeWidth="4"
+            android:strokeColor="#FFFFFF" />
+        <path
+            android:pathData="M42,49 L49,60 L57,43 L63,61 L68,50"
+            android:strokeWidth="4"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeColor="#FFFFFF" />
+    </group>
+</vector>

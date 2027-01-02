@@ -219,7 +219,6 @@
     <string name="models_local_unsupported_model">Не удалось загрузить модель. Возможно, файл повреждён либо модель слишком большая или слишком новая для этого устройства.</string>
     <string name="settings_title">Настройки</string>
     <string name="settings_notification_permissions">Разрешения на уведомления</string>
-    <string name="settings_notification_permissions_allowed">Разрешены Android</string>
     <string name="settings_notification_permissions_blocked">Заблокированы в настройках Android</string>
     <string name="settings_data_management">Управление данными</string>
     <string name="settings_local_data_size">Размер локальных данных</string>
@@ -233,11 +232,7 @@
     <string name="settings_client_uuid">UUID клиента</string>
     <string name="settings_generating">Генерация...</string>
     <string name="settings_client_uuid_copied">UUID клиента скопирован</string>
-    <string name="notifications_title">Центр уведомлений</string>
     <string name="scheduled_title">Автоматизация</string>
-    <string name="scheduled_channel_desc">Результаты локальных запланированных действий</string>
-    <string name="scheduled_notification_completed">Запланированное действие выполнено</string>
-    <string name="scheduled_notification_failed">Запланированное действие завершилось ошибкой</string>
     <string name="scheduled_no_automations">Автоматизаций пока нет</string>
     <string name="scheduled_no_automations_message">Укажите задачу и время запуска или напишите об этом Nola в чате.</string>
     <string name="scheduled_recent_results">Недавние результаты</string>
@@ -1223,8 +1218,6 @@
     <string name="personal_intelligence_kind_procedure">Процедура</string>
     <string name="personal_intelligence_kind_decision">Решение</string>
     <string name="personal_intelligence_kind_other">Другое</string>
-    <string name="notifications_cooldown_seconds">%1$d с</string>
-    <string name="notifications_rate_limit_per_minute">%1$d / мин</string>
     <string name="chat_artifact_text_truncated">\n\n… [обрезано до 128 КБ]</string>
     <string name="custom_tools_invalid_json_schema">Недопустимая JSON-схема</string>
     <string name="chat_draft_missing_attachments">Некоторые вложения не удалось восстановить. Прикрепите их снова.</string>
@@ -1478,17 +1471,6 @@
     <string name="models_connections_api_cta">Добавить API-модель</string>
     <string name="models_connections_api_hide">Скрыть настройку</string>
     <string name="chat_model_unavailable">Выбранная модель недоступна. Выберите другую, чтобы продолжить. История чата сохранена.</string>
-    <string name="notifications_policy_hint">Только для подтверждений, готовых веток, сбоев и автоматизаций; здоровье и праздники никогда не отправляются.</string>
-    <string name="notifications_policy_critical_title">Критические (подтверждения, вопросы)</string>
-    <string name="notifications_policy_critical_sub">Звуковое уведомление вне диалога</string>
-    <string name="notifications_policy_actionable_title">Требуют действий (ветки, сбои)</string>
-    <string name="notifications_policy_actionable_sub">Беззвучный баннер с группировкой</string>
-    <string name="notifications_policy_digest_title">Сводка (долгие задачи)</string>
-    <string name="notifications_policy_digest_sub">По умолчанию только в ленте активности</string>
-    <string name="notifications_policy_quiet_hours_title">Тихие часы</string>
-    <string name="notifications_policy_quiet_hours_sub">Только беззвучные критические</string>
-    <string name="notifications_policy_cooldown_label">Пауза на диалог</string>
-    <string name="notifications_policy_rate_limit_label">Общий лимит</string>
     <string name="models_execution_image_generation">Генерация изображений</string>
     <string name="models_execution_video_generation">Генерация видео</string>
     <string name="models_subagent_routing_image_label">Модель изображений по умолчанию</string>

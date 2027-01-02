@@ -37,6 +37,7 @@ import com.nola.data.local.OnCoreChange
 import com.nola.domain.model.ConversationTitlePresentationPolicy
 import com.nola.ui.components.*
 import com.nola.ui.screen.chat.formatTaskExecutionTarget
+import com.nola.notifications.coreNotices
 import com.nola.ui.theme.NolaIcons
 import java.text.DateFormat
 import java.util.Date
@@ -61,7 +62,12 @@ internal fun WorkbenchHeader(
 
 @Composable
 private fun ActivityActions(refresh: () -> Unit, refreshEnabled: Boolean, onOpenPlans: (() -> Unit)?) {
+    val notices = coreNotices()
+    val unread by notices.unread.collectAsStateWithLifecycle()
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (unread > 0) IconButton(onClick = notices::readAll, modifier = Modifier.size(48.dp).testTag("activity.readAll")) {
+            Icon(painterResource(R.drawable.nola_check_circle), rememberNoticeStrings()("readAll"), Modifier.size(19.dp))
+        }
         IconButton(onClick = refresh, enabled = refreshEnabled, modifier = Modifier.size(48.dp)) {
             Icon(NolaIcons.Refresh, stringResource(R.string.common_refresh), Modifier.size(19.dp))
         }
@@ -95,7 +101,7 @@ internal fun ActivityScreen(
         viewModel.resume(source, needsResponse, "", section)
         onPauseOrDispose { }
     }
-    OnCoreChange("activity", "automations", "goals") { viewModel.follow() }
+    OnCoreChange("activity", "automations", "goals", "notifications") { viewModel.follow() }
     val fallbackTitle = stringResource(R.string.conversation_untitled)
     val sections = remember(state.entries) { state.entries.groupBy { it.section } }
     val allAttentionEntries = sections["attention"].orEmpty()

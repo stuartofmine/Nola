@@ -278,7 +278,6 @@
 
     <string name="settings_title">Settings</string>
     <string name="settings_notification_permissions">Notification permissions</string>
-    <string name="settings_notification_permissions_allowed">Allowed by Android</string>
     <string name="settings_notification_permissions_blocked">Blocked in Android Settings</string>
     <string name="settings_data_management">Data Management</string>
     <string name="settings_local_data_size">Local Data Size</string>
@@ -296,12 +295,8 @@
     <string name="settings_generating">Generating...</string>
     <string name="settings_client_uuid_copied">Client UUID copied</string>
 
-    <string name="notifications_title">Notification Center</string>
 
     <string name="scheduled_title">Automations</string>
-    <string name="scheduled_channel_desc">Results from local scheduled actions</string>
-    <string name="scheduled_notification_completed">Scheduled action completed</string>
-    <string name="scheduled_notification_failed">Scheduled action failed</string>
     <string name="scheduled_no_automations">No automations yet</string>
     <string name="scheduled_no_automations_message">Choose what to do and when, or tell Nola in chat.</string>
     <string name="scheduled_recent_results">Recent Results</string>
@@ -1234,8 +1229,6 @@
     <string name="personal_intelligence_kind_procedure">Procedure</string>
     <string name="personal_intelligence_kind_decision">Decision</string>
     <string name="personal_intelligence_kind_other">Other</string>
-    <string name="notifications_cooldown_seconds">%1$ds</string>
-    <string name="notifications_rate_limit_per_minute">%1$d / min</string>
     <string name="chat_artifact_text_truncated">\n\n… [truncated at 128 KB]</string>
     <string name="custom_tools_invalid_json_schema">Invalid JSON schema</string>
     <string name="chat_draft_missing_attachments">Some attachments could not be restored. Please attach them again.</string>
@@ -1489,17 +1482,6 @@
     <string name="models_connections_api_cta">Add API Model</string>
     <string name="models_connections_api_hide">Hide Setup</string>
     <string name="chat_model_unavailable">The selected model is unavailable. Choose another model to continue. Your chat history is preserved.</string>
-    <string name="notifications_policy_hint">Applies only to approvals, merge-ready branches, failures, and explicit automations; health stats and holiday calendars are never pushed.</string>
-    <string name="notifications_policy_critical_title">Critical (approvals, questions, blocked)</string>
-    <string name="notifications_policy_critical_sub">Alerts with sound when away from conversation</string>
-    <string name="notifications_policy_actionable_title">Actionable (merge-ready branches, failures)</string>
-    <string name="notifications_policy_actionable_sub">Silent banner collapsed per task</string>
-    <string name="notifications_policy_digest_title">Digest (long tasks &amp; automations)</string>
-    <string name="notifications_policy_digest_sub">Activity feed only by default, no alert</string>
-    <string name="notifications_policy_quiet_hours_title">Quiet hours</string>
-    <string name="notifications_policy_quiet_hours_sub">Silent critical banners only</string>
-    <string name="notifications_policy_cooldown_label">Per-conversation cooldown</string>
-    <string name="notifications_policy_rate_limit_label">Global rate limit</string>
     <string name="models_execution_image_generation">Image generation</string>
     <string name="models_execution_video_generation">Video generation</string>
     <string name="models_subagent_routing_image_label">Default image model</string>

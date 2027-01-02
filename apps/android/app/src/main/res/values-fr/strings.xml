@@ -219,7 +219,6 @@
     <string name="models_local_unsupported_model">Impossible de charger le modèle. Le fichier est peut-être endommagé, ou le modèle est trop volumineux ou trop récent pour cet appareil.</string>
     <string name="settings_title">Réglages</string>
     <string name="settings_notification_permissions">Autorisations de notification</string>
-    <string name="settings_notification_permissions_allowed">Autorisées par Android</string>
     <string name="settings_notification_permissions_blocked">Bloquées dans les réglages Android</string>
     <string name="settings_data_management">Gestion des données</string>
     <string name="settings_local_data_size">Taille des données locales</string>
@@ -233,11 +232,7 @@
     <string name="settings_client_uuid">UUID client</string>
     <string name="settings_generating">Génération...</string>
     <string name="settings_client_uuid_copied">UUID client copié</string>
-    <string name="notifications_title">Centre de notifications</string>
     <string name="scheduled_title">Automatisations</string>
-    <string name="scheduled_channel_desc">Résultats des actions planifiées locales</string>
-    <string name="scheduled_notification_completed">Action planifiée terminée</string>
-    <string name="scheduled_notification_failed">Échec de l’action planifiée</string>
     <string name="scheduled_no_automations">Aucune automatisation pour l’instant</string>
     <string name="scheduled_no_automations_message">Choisissez la tâche et son horaire, ou décrivez-les à Nola dans le chat.</string>
     <string name="scheduled_recent_results">Résultats récents</string>
@@ -1223,8 +1218,6 @@
     <string name="personal_intelligence_kind_procedure">Procédure</string>
     <string name="personal_intelligence_kind_decision">Décision</string>
     <string name="personal_intelligence_kind_other">Autre</string>
-    <string name="notifications_cooldown_seconds">%1$d s</string>
-    <string name="notifications_rate_limit_per_minute">%1$d / min</string>
     <string name="chat_artifact_text_truncated">\n\n… [tronqué à 128 Ko]</string>
     <string name="custom_tools_invalid_json_schema">Schéma JSON invalide</string>
     <string name="chat_draft_missing_attachments">Certaines pièces jointes n\'ont pas pu être restaurées. Veuillez les joindre à nouveau.</string>
@@ -1478,17 +1471,6 @@
     <string name="models_connections_api_cta">Ajouter un modèle API</string>
     <string name="models_connections_api_hide">Masquer la configuration</string>
     <string name="chat_model_unavailable">Le modèle sélectionné est indisponible. Choisissez-en un autre pour continuer. Votre historique est conservé.</string>
-    <string name="notifications_policy_hint">Uniquement pour approbations, branches prêtes, échecs et automatisations ; santé et jours fériés ne sont jamais poussés.</string>
-    <string name="notifications_policy_critical_title">Critique (approbations, questions)</string>
-    <string name="notifications_policy_critical_sub">Alerte sonore hors conversation</string>
-    <string name="notifications_policy_actionable_title">Actionnable (branches prêtes, échecs)</string>
-    <string name="notifications_policy_actionable_sub">Bannière silencieuse regroupée</string>
-    <string name="notifications_policy_digest_title">Résumé (tâches longues)</string>
-    <string name="notifications_policy_digest_sub">Flux d’activité uniquement par défaut</string>
-    <string name="notifications_policy_quiet_hours_title">Heures calmes</string>
-    <string name="notifications_policy_quiet_hours_sub">Bannières critiques silencieuses uniquement</string>
-    <string name="notifications_policy_cooldown_label">Délai par conversation</string>
-    <string name="notifications_policy_rate_limit_label">Limite globale</string>
     <string name="models_execution_image_generation">Génération d\'images</string>
     <string name="models_execution_video_generation">Génération vidéo</string>
     <string name="models_subagent_routing_image_label">Modèle d’image par défaut</string>

@@ -270,7 +270,6 @@
     <string name="models_local_unsupported_model">無法載入此模型。檔案可能已損毀，或模型對此裝置來說太大或太新。</string>
     <string name="settings_title">設定</string>
     <string name="settings_notification_permissions">通知權限</string>
-    <string name="settings_notification_permissions_allowed">Android 已允許</string>
     <string name="settings_notification_permissions_blocked">已在 Android 設定中封鎖</string>
     <string name="settings_data_management">資料管理</string>
     <string name="settings_local_data_size">本機資料大小</string>
@@ -287,11 +286,7 @@
     <string name="settings_client_uuid">用戶端 UUID</string>
     <string name="settings_generating">產生中...</string>
     <string name="settings_client_uuid_copied">已複製用戶端 UUID</string>
-    <string name="notifications_title">通知中心</string>
     <string name="scheduled_title">自動化中心</string>
-    <string name="scheduled_channel_desc">本機排程動作的執行結果</string>
-    <string name="scheduled_notification_completed">排程動作已完成</string>
-    <string name="scheduled_notification_failed">排程動作失敗</string>
     <string name="scheduled_no_automations">尚無自動化</string>
     <string name="scheduled_no_automations_message">設定要做的事和執行時間，也可以在對話中告訴 Nola。</string>
     <string name="scheduled_recent_results">最近結果</string>
@@ -1214,8 +1209,6 @@
     <string name="personal_intelligence_kind_procedure">流程</string>
     <string name="personal_intelligence_kind_decision">決策</string>
     <string name="personal_intelligence_kind_other">其他</string>
-    <string name="notifications_cooldown_seconds">%1$d 秒</string>
-    <string name="notifications_rate_limit_per_minute">%1$d 次/分鐘</string>
     <string name="chat_artifact_text_truncated">\n\n… [已截斷至 128 KB]</string>
     <string name="custom_tools_invalid_json_schema">無效的 JSON Schema</string>
     <string name="chat_draft_missing_attachments">部分附件無法恢復，請重新加入。</string>
@@ -1469,17 +1462,6 @@
     <string name="models_connections_api_cta">新增 API 模型</string>
     <string name="models_connections_api_hide">收合設定</string>
     <string name="chat_model_unavailable">此對話的模型已無法使用。請選擇其他模型繼續，對話記錄已保留。</string>
-    <string name="notifications_policy_hint">僅針對代理核准、分支合併、任務失敗與明確自動化生效；健康統計、步數、節日與系統行事曆永不推送。</string>
-    <string name="notifications_policy_critical_title">緊急（核准、提問、阻塞）</string>
-    <string name="notifications_policy_critical_sub">非目前聚焦對話時彈窗並響鈴</string>
-    <string name="notifications_policy_actionable_title">可操作（分支待合併、失敗）</string>
-    <string name="notifications_policy_actionable_sub">靜音橫幅，按任務原地覆蓋合併</string>
-    <string name="notifications_policy_digest_title">一般摘要（長任務／自動化）</string>
-    <string name="notifications_policy_digest_sub">預設僅寫入活動結果視圖，不彈窗</string>
-    <string name="notifications_policy_quiet_hours_title">靜默時段</string>
-    <string name="notifications_policy_quiet_hours_sub">僅保留緊急靜音橫幅</string>
-    <string name="notifications_policy_cooldown_label">同對話冷卻</string>
-    <string name="notifications_policy_rate_limit_label">全域速率上限</string>
     <string name="models_execution_image_generation">圖像生成</string>
     <string name="models_execution_video_generation">影片生成</string>
     <string name="models_subagent_routing_image_label">預設繪圖模型</string>

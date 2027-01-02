@@ -270,7 +270,6 @@
     <string name="models_local_unsupported_model">Não foi possível carregar o modelo. O arquivo pode estar danificado, ou o modelo é grande demais ou novo demais para este dispositivo.</string>
     <string name="settings_title">Configurações</string>
     <string name="settings_notification_permissions">Permissões de notificação</string>
-    <string name="settings_notification_permissions_allowed">Permitido pelo Android</string>
     <string name="settings_notification_permissions_blocked">Bloqueado nas Configurações do Android</string>
     <string name="settings_data_management">Gerenciamento de Dados</string>
     <string name="settings_local_data_size">Tamanho dos dados locais</string>
@@ -287,11 +286,7 @@
     <string name="settings_client_uuid">UUID do cliente</string>
     <string name="settings_generating">Gerando...</string>
     <string name="settings_client_uuid_copied">UUID do cliente copiado</string>
-    <string name="notifications_title">Central de Notificações</string>
     <string name="scheduled_title">Automações</string>
-    <string name="scheduled_channel_desc">Resultados de ações agendadas locais</string>
-    <string name="scheduled_notification_completed">Ação agendada concluída</string>
-    <string name="scheduled_notification_failed">Falha na ação agendada</string>
     <string name="scheduled_no_automations">Nenhuma automação ainda</string>
     <string name="scheduled_no_automations_message">Escolha o que fazer e quando, ou peça ao Nola no chat.</string>
     <string name="scheduled_recent_results">Resultados Recentes</string>
@@ -1211,8 +1206,6 @@
     <string name="personal_intelligence_kind_procedure">Procedimento</string>
     <string name="personal_intelligence_kind_decision">Decisão</string>
     <string name="personal_intelligence_kind_other">Outro</string>
-    <string name="notifications_cooldown_seconds">%1$ds</string>
-    <string name="notifications_rate_limit_per_minute">%1$d / min</string>
     <string name="chat_artifact_text_truncated">\\n\\n… [truncado em 128 KB]</string>
     <string name="custom_tools_invalid_json_schema">Esquema JSON inválido</string>
     <string name="chat_draft_missing_attachments">Alguns anexos não puderam ser restaurados. Anexe-os novamente.</string>
@@ -1465,17 +1458,6 @@
     <string name="models_connections_api_cta">Adicionar Modelo de API</string>
     <string name="models_connections_api_hide">Ocultar configuração</string>
     <string name="chat_model_unavailable">O modelo selecionado está indisponível. Escolha outro modelo para continuar. Seu histórico de chat foi preservado.</string>
-    <string name="notifications_policy_hint">Aplica-se apenas a aprovações, branches prontas para merge, falhas e automações explícitas; estatísticas de saúde e calendários de feriados nunca são enviados.</string>
-    <string name="notifications_policy_critical_title">Crítico (aprovações, perguntas, bloqueios)</string>
-    <string name="notifications_policy_critical_sub">Alertas sonoros quando estiver fora da conversa</string>
-    <string name="notifications_policy_actionable_title">Acionável (branches prontos para merge, falhas)</string>
-    <string name="notifications_policy_actionable_sub">Banner silencioso recolhido por tarefa</string>
-    <string name="notifications_policy_digest_title">Resumo (tarefas longas e automações)</string>
-    <string name="notifications_policy_digest_sub">Apenas feed de atividades por padrão, sem alerta</string>
-    <string name="notifications_policy_quiet_hours_title">Horário silencioso</string>
-    <string name="notifications_policy_quiet_hours_sub">Apenas banners críticos silenciosos</string>
-    <string name="notifications_policy_cooldown_label">Intervalo por conversa</string>
-    <string name="notifications_policy_rate_limit_label">Limite de taxa global</string>
     <string name="models_execution_image_generation">Geração de imagens</string>
     <string name="models_execution_video_generation">Geração de vídeo</string>
     <string name="models_subagent_routing_image_label">Modelo de imagem padrão</string>

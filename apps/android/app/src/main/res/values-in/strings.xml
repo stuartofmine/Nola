@@ -270,7 +270,6 @@
     <string name="models_local_unsupported_model">Model tidak dapat dimuat. File mungkin rusak, atau model terlalu besar atau terlalu baru untuk perangkat ini.</string>
     <string name="settings_title">Pengaturan</string>
     <string name="settings_notification_permissions">Izin notifikasi</string>
-    <string name="settings_notification_permissions_allowed">Diizinkan oleh Android</string>
     <string name="settings_notification_permissions_blocked">Diblokir di Pengaturan Android</string>
     <string name="settings_data_management">Manajemen Data</string>
     <string name="settings_local_data_size">Ukuran Data Lokal</string>
@@ -287,11 +286,7 @@
     <string name="settings_client_uuid">UUID Klien</string>
     <string name="settings_generating">Menghasilkan...</string>
     <string name="settings_client_uuid_copied">UUID klien disalin</string>
-    <string name="notifications_title">Pusat Notifikasi</string>
     <string name="scheduled_title">Otomatisasi</string>
-    <string name="scheduled_channel_desc">Hasil dari tindakan terjadwal lokal</string>
-    <string name="scheduled_notification_completed">Tindakan terjadwal selesai</string>
-    <string name="scheduled_notification_failed">Tindakan terjadwal gagal</string>
     <string name="scheduled_no_automations">Belum ada otomasi</string>
     <string name="scheduled_no_automations_message">Pilih apa yang harus dilakukan dan kapan, atau beri tahu Nola di chat.</string>
     <string name="scheduled_recent_results">Hasil Terbaru</string>
@@ -1211,8 +1206,6 @@
     <string name="personal_intelligence_kind_procedure">Prosedur</string>
     <string name="personal_intelligence_kind_decision">Keputusan</string>
     <string name="personal_intelligence_kind_other">Lainnya</string>
-    <string name="notifications_cooldown_seconds">%1$ddtk</string>
-    <string name="notifications_rate_limit_per_minute">%1$d / mnt</string>
     <string name="chat_artifact_text_truncated">\\n\\n… [dipotong pada 128 KB]</string>
     <string name="custom_tools_invalid_json_schema">Skema JSON tidak valid</string>
     <string name="chat_draft_missing_attachments">Beberapa lampiran tidak dapat dipulihkan. Silakan lampirkan kembali.</string>
@@ -1465,17 +1458,6 @@
     <string name="models_connections_api_cta">Tambah Model API</string>
     <string name="models_connections_api_hide">Sembunyikan Pengaturan</string>
     <string name="chat_model_unavailable">Model yang dipilih tidak tersedia. Pilih model lain untuk melanjutkan. Riwayat obrolan Anda tetap tersimpan.</string>
-    <string name="notifications_policy_hint">Hanya berlaku untuk persetujuan, branch yang siap digabungkan, kegagalan, dan otomatisasi eksplisit; statistik kesehatan dan kalender hari libur tidak pernah dikirim.</string>
-    <string name="notifications_policy_critical_title">Kritis (persetujuan, pertanyaan, diblokir)</string>
-    <string name="notifications_policy_critical_sub">Peringatan dengan suara saat sedang tidak membuka percakapan</string>
-    <string name="notifications_policy_actionable_title">Dapat ditindaklanjuti (cabang siap digabung, kegagalan)</string>
-    <string name="notifications_policy_actionable_sub">Spanduk senyap diciutkan per tugas</string>
-    <string name="notifications_policy_digest_title">Ringkasan (tugas panjang &amp; otomatisasi)</string>
-    <string name="notifications_policy_digest_sub">Hanya feed aktivitas secara default, tanpa peringatan</string>
-    <string name="notifications_policy_quiet_hours_title">Jam tenang</string>
-    <string name="notifications_policy_quiet_hours_sub">Hanya spanduk kritis senyap</string>
-    <string name="notifications_policy_cooldown_label">Jeda per percakapan</string>
-    <string name="notifications_policy_rate_limit_label">Batas laju global</string>
     <string name="models_execution_image_generation">Pembuatan gambar</string>
     <string name="models_execution_video_generation">Pembuatan video</string>
     <string name="models_subagent_routing_image_label">Model gambar default</string>

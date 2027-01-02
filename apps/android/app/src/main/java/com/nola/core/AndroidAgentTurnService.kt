@@ -63,6 +63,7 @@ class AndroidAgentTurnService @Inject constructor(
     private val deviceModelStore: DeviceModelStore,
     internal val dataTools: AndroidConversationDataTools,
     private val applicationRuntime: AndroidApplicationRuntime, private val automations: ScheduledActionRepository,
+    private val notices: com.nola.notifications.CoreNotices,
     @ApplicationContext context: Context,
 ) {
     internal val permissionBroker = AndroidAgentPermissionBroker(context)
@@ -87,7 +88,7 @@ class AndroidAgentTurnService @Inject constructor(
         return AndroidAgentTurnHandle(
             request.canonicalTurn.conversationId,
             flow {
-                emitAll(started.events)
+                notices.during { emitAll(started.events) }
                 // The turn may have written an automation while the app is in the background.
                 try {
                     automations.sync()

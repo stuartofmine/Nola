@@ -1,5 +1,6 @@
 package com.nola
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -30,6 +31,7 @@ import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.datastore.AppearancePreference
 import com.nola.data.local.datastore.FontScalePreference
 import com.nola.data.local.datastore.PreferenceDataStore
+import com.nola.notifications.CoreNotices
 import com.nola.ui.adaptive.LocalFoldableWindowState
 import com.nola.ui.adaptive.rememberFoldableWindowState
 import com.nola.ui.components.NolaActionButton
@@ -61,6 +63,7 @@ class MainActivity : ComponentActivity() {
 
     private enum class Startup { Opening, Ready, Unavailable }
     private var startup by mutableStateOf(Startup.Opening)
+    private var tappedNotice by mutableStateOf<Intent?>(null)
 
     // Resolve the same Hilt singleton used by the screens. Native loading,
     // database open and receipt recovery must finish off the UI thread before
@@ -83,8 +86,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.hasExtra(CoreNotices.EXTRA_NOTICE)) tappedNotice = intent
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Coming back from the list of recent apps gives the same intent once more.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) onNewIntent(intent)
         enableEdgeToEdge()
         prepareRuntime()
         setContent {
@@ -134,7 +144,7 @@ class MainActivity : ComponentActivity() {
                             animationSpec = nolaTween(NolaMotion.base), label = "first-setup",
                         ) { ready ->
                             if (ready) {
-                                NolaScaffold(Modifier.fillMaxSize(), welcomeSection) { welcomeSection = null }
+                                NolaScaffold(Modifier.fillMaxSize(), welcomeSection, tappedNotice, { tappedNotice = null }) { welcomeSection = null }
                             } else {
                                 OnboardingScreen(pendingSection = welcomeSection, onChooseDestination = { welcomeSection = it })
                             }

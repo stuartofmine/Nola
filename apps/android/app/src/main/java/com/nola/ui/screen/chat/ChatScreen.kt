@@ -358,6 +358,11 @@ internal fun ChatScreen(
         }
     }
     LaunchedEffect(showConversations, dualPane) { onDetailVisibilityChanged(!showConversations && !dualPane) }
+    val notices = com.nola.notifications.coreNotices()
+    DisposableEffect(notices, state.conversationId, showConversations, dualPane) {
+        notices.show(state.conversationId.takeIf { !showConversations || dualPane })
+        onDispose { notices.show(null) }
+    }
     val continuity = viewModel.continuity
     val handoff = rememberConversationLock(
         continuity, state.conversationId, !showConversations || dualPane, state.executionHostBinding != null, viewModel::startedHere,
