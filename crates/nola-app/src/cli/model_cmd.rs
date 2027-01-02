@@ -26,7 +26,17 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String],
             }));
             Ok(0)
         }
-        Some("list") | None => { output::print_value(&redacted_llm_json(&load_active_config(store))); Ok(0) }
+        Some("list") | None => {
+            let cfg = load_active_config(store);
+            if output::for_programs() || args.iter().any(|arg| arg == "--json") { output::print_value(&redacted_llm_json(&cfg)); return Ok(0); }
+            let rows: Vec<Vec<String>> = cfg.llm.connections.iter().flat_map(|connection| connection.models.iter().map(|model| {
+                vec![model.id.clone(), model.context_window.map_or_else(|| "-".into(), nola_types::context_size), connection.id.clone(), connection.endpoint.clone()]
+            })).collect();
+            if rows.is_empty() { println!("{}", output::say("No models yet. Connect one with: nola config")); return Ok(0); }
+            output::table(&["MODEL", "CONTEXT", "CONNECTION", "ADDRESS"], &rows);
+            if let Some(chosen) = &cfg.llm.default_model { println!("\n{}", output::say_with("Default model: {model}", &[("{model}", &chosen.model)])); }
+            Ok(0)
+        }
         Some("connections") => {
             let llm = redacted_llm_json(&load_active_config(store));
             output::print_value(&json!({"connections": llm.get("connections").cloned().unwrap_or_else(|| json!([]))}));

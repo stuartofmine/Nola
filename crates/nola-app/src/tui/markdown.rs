@@ -7,13 +7,16 @@ use std::rc::Rc;
 use nola_types::markdown::{live_markdown, readable_emphasis, EMPHASIS_JOINER};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use super::{char_display_width, consume_csi, render_rounded_box, sanitize_display_text, str_display_width, wrap_ansi_hard};
+use super::{char_display_width, consume_csi, sanitize_display_text, str_display_width, wrap_ansi_hard};
 
 const RESET: &str = "\x1b[0m";
 const BORDER: &str = "\x1b[38;5;240m";
 const MARKER: &str = "\x1b[38;5;110m";
-const CODE: &str = "\x1b[48;5;237;38;5;222m";
+const CODE: &str = "\x1b[48;5;237m\x1b[38;5;253m";
+const PANEL: &str = "\x1b[48;5;236m";
 const MIN_COLUMN: usize = 8;
+/// Columns between two columns of a table.
+const GAP: usize = 3;
 
 pub(super) type Lines = Rc<[String]>;
 
@@ -28,7 +31,7 @@ struct Block {
 
 pub(super) fn render_markdown(source: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
-    for block in blocks(source, "", false, width) {
+    for block in blocks(source, "", false, width).into_iter().filter(|block| !block.lines.is_empty()) {
         if block.gap && !lines.is_empty() { lines.push(String::new()); }
         lines.extend(block.lines);
     }
@@ -80,7 +83,7 @@ impl LiveMarkdown {
     }
 
     fn with_gap(&self, mut block: Block) -> Lines {
-        if block.gap && !self.settled.is_empty() { block.lines.insert(0, String::new()); }
+        if block.gap && !self.settled.is_empty() && !block.lines.is_empty() { block.lines.insert(0, String::new()); }
         Rc::from(block.lines)
     }
 }
@@ -169,7 +172,12 @@ impl<'a, I: Iterator<Item = (Event<'a>, usize)>> Writer<'a, I> {
                 for (event, _) in self.events.by_ref() {
                     match event { Event::Text(text) => code.push_str(&text), _ => break }
                 }
-                code_box(&lang, &code.replace(EMPHASIS_JOINER, ""), width)
+                // A terminal has no controls. It shows what an interface says.
+                if matches!(lang.to_ascii_lowercase().as_str(), "nola-ui" | "a2ui") {
+                    let said = nola_modules::a2ui_text::source_as_markdown(&code);
+                    return if said.is_empty() { Vec::new() } else { render_markdown(&said, width) };
+                }
+                code_panel(&lang, &code.replace(EMPHASIS_JOINER, ""), width)
             }
             Tag::BlockQuote(_) => {
                 let lines = self.children(width.saturating_sub(2), "\x1b[38;5;248m");
@@ -242,7 +250,18 @@ impl<'a, I: Iterator<Item = (Event<'a>, usize)>> Writer<'a, I> {
             }
             let Some((event, _)) = self.events.next() else { break };
             match event {
-                Event::Text(text) => out.extend(text.chars().filter(|c| *c != EMPHASIS_JOINER)),
+                Event::Text(text) => {
+                    let mut drawn = false;
+                    for c in text.chars().filter(|c| *c != EMPHASIS_JOINER) {
+                        // The bars of a chart have the color of the app.
+                        if matches!(c, '━' | '▁'..='█') != drawn {
+                            drawn = !drawn;
+                            if drawn { out.push_str(MARKER); } else { out.push_str(RESET); out.push_str(&styles.concat()); }
+                        }
+                        out.push(c);
+                    }
+                    if drawn { out.push_str(RESET); out.push_str(&styles.concat()); }
+                }
                 Event::Code(code) => out.push_str(&format!("{CODE}{}{RESET}{}", code.replace(EMPHASIS_JOINER, ""), styles.concat())),
                 Event::InlineMath(tex) => out.push_str(&format!("\x1b[3m{}{RESET}{}", tex_text(&tex), styles.concat())),
                 Event::DisplayMath(tex) => {
@@ -260,7 +279,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, usize)>> Writer<'a, I> {
                         Tag::Emphasis => "\x1b[3m",
                         Tag::Strong => "\x1b[1m",
                         Tag::Strikethrough => "\x1b[9m",
-                        Tag::Link { .. } | Tag::Image { .. } => "\x1b[4;36m",
+                        Tag::Link { .. } | Tag::Image { .. } => "\x1b[4;38;5;110m",
                         _ => "",
                     };
                     out.push_str(style);
@@ -292,7 +311,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, usize)>> Writer<'a, I> {
                 Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
                 Event::Start(Tag::TableCell) => {
                     let head = rows.len() == 1;
-                    let text = self.inline(if head { "\x1b[1m" } else { "" });
+                    let text = self.inline(if head { "\x1b[38;5;246m" } else { "" });
                     self.events.next();
                     if let Some(row) = rows.last_mut() { row.push(text); }
                 }
@@ -315,36 +334,36 @@ fn render_table(rows: &[Vec<String>], aligns: &[Alignment], width: usize) -> Vec
     let mut widths: Vec<usize> = (0..columns)
         .map(|at| rows.iter().flat_map(|row| cell(row, at).lines().map(str_display_width).max()).max().unwrap_or(0).max(1))
         .collect();
-    let available = width.saturating_sub(3 * columns + 1);
-    while widths.iter().sum::<usize>() > available {
+    let gaps = GAP * (columns - 1);
+    while widths.iter().sum::<usize>() + gaps > width {
         let Some((at, widest)) = widths.iter().copied().enumerate().max_by_key(|(_, w)| *w) else { break };
         if widest <= MIN_COLUMN { return render_records(rows, width); }
         widths[at] -= 1;
     }
 
-    let rule = |left: &str, middle: &str, right: &str| {
-        let cells: Vec<String> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
-        format!("{BORDER}{left}{}{right}{RESET}", cells.join(middle))
-    };
-    let mut out = vec![rule("╭", "┬", "╮")];
+    let rule = format!("{BORDER}{}{RESET}", "─".repeat(widths.iter().sum::<usize>() + gaps));
     let body: Vec<Vec<Vec<String>>> = rows.iter()
         .map(|row| widths.iter().enumerate().map(|(at, w)| wrap(&cell(row, at), *w)).collect())
         .collect();
     let tall = body.iter().skip(1).any(|row| row.iter().any(|cell| cell.len() > 1));
-    for (index, row) in body.iter().enumerate() {
-        if index == 1 || (index > 1 && tall) { out.push(rule("├", "┼", "┤")); }
+    // A table without names for its columns starts with its first row.
+    let first = usize::from(rows[0].iter().all(|cell| str_display_width(cell) == 0));
+    let mut out = Vec::new();
+    for (index, row) in body.iter().enumerate().skip(first) {
+        if index > first && (index == 1 || tall) { out.push(rule.clone()); }
         for line in 0..row.iter().map(Vec::len).max().unwrap_or(1) {
-            let mut text = format!("{BORDER}│{RESET}");
+            let mut text = String::new();
             for (at, cell) in row.iter().enumerate() {
                 let content = cell.get(line).map_or("", String::as_str);
                 let space = widths[at].saturating_sub(str_display_width(content));
                 let before = match aligns.get(at) { Some(Alignment::Right) => space, Some(Alignment::Center) => space / 2, _ => 0 };
-                text.push_str(&format!(" {}{content}{} {BORDER}│{RESET}", " ".repeat(before), " ".repeat(space - before)));
+                if at > 0 { text.push_str(&" ".repeat(GAP)); }
+                text.push_str(&format!("{}{content}", " ".repeat(before)));
+                if at + 1 < columns { text.push_str(&" ".repeat(space - before)); }
             }
             out.push(text);
         }
     }
-    out.push(rule("╰", "┴", "╯"));
     out
 }
 
@@ -362,14 +381,15 @@ fn render_records(rows: &[Vec<String>], width: usize) -> Vec<String> {
     out
 }
 
-fn code_box(lang: &str, code: &str, width: usize) -> Vec<String> {
-    let inner = width.saturating_sub(4).max(16);
+/// Code stands on its own background. Without a frame it can be copied as it is.
+fn code_panel(lang: &str, code: &str, width: usize) -> Vec<String> {
     let mut state = CodeState::Plain;
-    let mut lines: Vec<String> = code.trim_end_matches('\n').split('\n')
-        .flat_map(|line| wrap_ansi_hard(&highlight(lang, line, &mut state), inner))
-        .collect();
-    if lines.is_empty() { lines.push(String::new()); }
-    render_rounded_box(BORDER, if lang.is_empty() { "code" } else { lang }, &lines, None, width)
+    let code = code.trim_end_matches('\n').split('\n').flat_map(|line| wrap_ansi_hard(&highlight(lang, line, &mut state), width.saturating_sub(4).max(16)));
+    let name = (!lang.is_empty()).then(|| format!("\x1b[38;5;245m{}", sanitize_display_text(lang)));
+    name.into_iter().chain(code).map(|line| {
+        let room = width.saturating_sub(2 + str_display_width(&line));
+        format!("{PANEL}  {}{}{RESET}", line.replace(RESET, &format!("{RESET}{PANEL}")), " ".repeat(room))
+    }).collect()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -384,7 +404,7 @@ fn highlight(lang: &str, line: &str, state: &mut CodeState) -> String {
     let line = sanitize_display_text(line);
     let lang = lang.to_ascii_lowercase();
     if matches!(lang.as_str(), "diff" | "patch") {
-        let style = if line.starts_with("+++") || line.starts_with("---") { "\x1b[1;36m" }
+        let style = if line.starts_with("+++") || line.starts_with("---") { "\x1b[1;38;5;110m" }
             else if line.starts_with("@@") { "\x1b[38;5;141m" }
             else if line.starts_with('+') { "\x1b[38;5;114m" }
             else if line.starts_with('-') { "\x1b[38;5;203m" }

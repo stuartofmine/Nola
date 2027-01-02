@@ -323,11 +323,6 @@ fn resolve_session_id_prefix(store: &Store, raw_id: &str) -> Result<nola_types::
 }
 
 pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[String], json_mode: bool) -> Result<u8, String> {
-    fn pad_display(text: &str, width: usize) -> String {
-        let truncated = crate::tui::truncate_with_ellipsis(text, width);
-        let w = crate::tui::str_display_width(&truncated);
-        format!("{truncated}{}", " ".repeat(width.saturating_sub(w)))
-    }
 
     match args.first().map(String::as_str).filter(|first| !first.starts_with('-')) {
         Some("list") | None => {
@@ -438,39 +433,20 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                         "Noch keine Chats.", "Aún no hay chats.", "Aucune discussion pour l’instant.", "Чатов пока нет.", "Ainda não há sessões registradas.", "لا توجد جلسات مسجلة بعد.", "Ancora nessuna sessione registrata.", "अभी तक कोई सत्र रिकॉर्ड नहीं किया गया है।", "Belum ada sesi yang tercatat."])
                 });
             } else {
-                // A pipe keeps the English table that scripts already read.
-                let tty = io::stdout().is_terminal();
-                let locale = if tty { locale } else { TuiLocale::En };
+                let tty = !output::for_programs();
                 let dim = |text: String| if tty { format!("\x1b[2m{text}\x1b[0m") } else { text };
-                let head: Vec<&str> = locale.pick([
-                    "ID\tUPDATED\tMSGS\tMODEL\tWORKSPACE\tTITLE", "ID\t更新\t消息\t模型\t目录\t标题", "ID\t更新\t訊息\t模型\t目錄\t標題",
-                    "ID\t更新\t件数\tモデル\tフォルダー\tタイトル", "ID\t수정\t메시지\t모델\t폴더\t제목", "ID\tGEÄNDERT\tNACHR.\tMODELL\tORDNER\tTITEL",
-                    "ID\tCAMBIO\tMSJS\tMODELO\tCARPETA\tTÍTULO", "ID\tMODIFIÉ\tMSGS\tMODÈLE\tDOSSIER\tTITRE", "ID\tИЗМЕНЁН\tСООБЩ.\tМОДЕЛЬ\tПАПКА\tНАЗВАНИЕ", "ID\tATUALIZADA\tMSGS\tMODELO\tWORKSPACE\tTÍTULO", "ID\tمحدّث\tالرسائل\tالنموذج\tمساحة العمل\tالعنوان", "ID\tAGGIORNATA\tMSG\tMODELLO\tWORKSPACE\tTITOLO", "ID\tअपडेट किया गया\tसंदेश\tमॉडल\tवर्कस्पेस\tशीर्षक", "ID\tDIPERBARUI\tPESAN\tMODEL\tWORKSPACE\tJUDUL",
-                ]).split('\t').collect();
-                let count_width = crate::tui::str_display_width(head[2]).max(4);
-                let count = |text: &str| format!("{}{text}", " ".repeat(count_width.saturating_sub(crate::tui::str_display_width(text))));
-                let header = format!("{}  {}  {}  {}  {}  {}", pad_display(head[0], 10), pad_display(head[1], 12), count(head[2]),
-                    pad_display(head[3], 22), pad_display(head[4], 16), head[5]);
-                println!("{}", if tty { format!("\x1b[1m{header}\x1b[0m") } else { header });
-                println!("{}", dim(if tty { "─" } else { "-" }.repeat(94)));
-                for s in &sessions {
-                    let messages = crate::tui::session_message_count(store, &s.id);
-                    let short_id = pad_display(&s.id.chars().take(8).collect::<String>(), 10);
-                    let ws = Path::new(&s.workspace_root).file_name().and_then(|n| n.to_str()).unwrap_or(&s.workspace_root);
-                    let live = live.get(&s.id).filter(|_| tty)
-                        .map(|chat| format!("  \x1b[38;5;{}m● {}\x1b[0m", if chat.waiting { 215 } else { 75 }, chat.text)).unwrap_or_default();
-                    println!("{}  {}  {}  {}  {}{live}",
-                        if tty { format!("\x1b[36m{short_id}\x1b[0m") } else { short_id },
-                        dim(pad_display(&crate::tui::format_relative_time(s.updated_at_ms, now_ms(), locale), 12)),
-                        count(&messages.to_string()),
-                        dim(format!("{}  {}", pad_display(s.model_id.as_deref().unwrap_or("-"), 22), pad_display(ws, 16))),
-                        s.title.replace('\n', " "));
-                }
+                let shown_locale = if tty { locale } else { TuiLocale::En };
+                output::table(&["ID", "UPDATED", "MSGS", "MODEL", "WORKSPACE", "TITLE"], &sessions.iter().map(|s| {
+                    let folder = Path::new(&s.workspace_root).file_name().and_then(|n| n.to_str()).unwrap_or(&s.workspace_root);
+                    let live = live.get(&s.id).filter(|_| tty).map(|chat| format!("● {} · ", chat.text)).unwrap_or_default();
+                    vec![s.id.chars().take(8).collect(), crate::tui::format_relative_time(s.updated_at_ms, now_ms(), shown_locale), crate::tui::session_message_count(store, &s.id).to_string(),
+                        s.model_id.clone().unwrap_or_else(|| "-".into()), folder.to_owned(), format!("{live}{}", s.title)]
+                }).collect::<Vec<_>>());
                 if tty {
                     if total_matched > sessions.len() {
                         println!("{}", dim(format!("… {} / {total_matched} · nola sessions --all", sessions.len())));
                     }
-                    println!("{}", dim("nola --session <id> · nola sessions show <id> · nola sessions -q <text>".into()));
+                    println!("\n{}", dim("nola --session <id> · nola sessions show <id> · nola sessions -q <text>".into()));
                 }
             }
             Ok(0)

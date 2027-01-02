@@ -210,6 +210,14 @@ pub(super) fn command_for(system: &str, command: &str) { println!("\n{}\n  {comm
 pub(super) fn text(value: &Value, missing: &str) -> String { value.as_str().unwrap_or(missing).to_owned() }
 
 const WORDS: &[[&str; 14]] = &[
+    ["UPDATED", "更新", "更新", "更新", "수정", "GEÄNDERT", "CAMBIO", "MODIFIÉ", "ИЗМЕНЁН", "ATUALIZADA", "محدّث", "AGGIORNATA", "अपडेट किया गया", "DIPERBARUI"],
+    ["MSGS", "消息", "訊息", "件数", "메시지", "NACHR.", "MSJS", "MSGS", "СООБЩ.", "MSGS", "الرسائل", "MSG", "संदेश", "PESAN"],
+    ["WORKSPACE", "目录", "目錄", "フォルダー", "폴더", "ORDNER", "CARPETA", "DOSSIER", "ПАПКА", "WORKSPACE", "مساحة العمل", "WORKSPACE", "वर्कस्पेस", "WORKSPACE"],
+    ["TITLE", "标题", "標題", "タイトル", "제목", "TITEL", "TÍTULO", "TITRE", "НАЗВАНИЕ", "TÍTULO", "العنوان", "TITOLO", "शीर्षक", "JUDUL"],
+    ["CONTEXT", "上下文", "上下文", "コンテキスト", "컨텍스트", "KONTEXT", "CONTEXTO", "CONTEXTE", "КОНТЕКСТ", "CONTEXTO", "السياق", "CONTESTO", "संदर्भ", "KONTEKS"],
+    ["CONNECTION", "连接", "連線", "接続", "연결", "VERBINDUNG", "CONEXIÓN", "CONNEXION", "ПОДКЛЮЧЕНИЕ", "CONEXÃO", "الاتصال", "CONNESSIONE", "कनेक्शन", "KONEKSI"],
+    ["Default model: {model}", "默认模型：{model}", "預設模型：{model}", "既定のモデル：{model}", "기본 모델: {model}", "Standardmodell: {model}", "Modelo predeterminado: {model}", "Modèle par défaut : {model}", "Модель по умолчанию: {model}", "Modelo padrão: {model}", "النموذج الافتراضي: {model}", "Modello predefinito: {model}", "डिफ़ॉल्ट मॉडल: {model}", "Model bawaan: {model}"],
+    ["No models yet. Connect one with: nola config", "还没有模型。可用此命令连接：nola config", "還沒有模型。可用此命令連線：nola config", "モデルはまだありません。接続するコマンド：nola config", "아직 모델이 없습니다. 연결하려면: nola config", "Noch keine Modelle. Verbinden mit: nola config", "Aún no hay modelos. Conecta uno con: nola config", "Aucun modèle pour l’instant. Connectez-en un avec : nola config", "Моделей пока нет. Подключить: nola config", "Ainda não há modelos. Conecte um com: nola config", "لا توجد نماذج بعد. اربط نموذجًا عبر: nola config", "Ancora nessun modello. Collegane uno con: nola config", "अभी कोई मॉडल नहीं है। जोड़ने के लिए: nola config", "Belum ada model. Hubungkan dengan: nola config"],
     ["STATE", "状态", "狀態", "状態", "상태", "STATUS", "ESTADO", "ÉTAT", "СОСТОЯНИЕ", "ESTADO", "الحالة", "STATO", "स्थिति", "STATUS"],
     ["connected", "已连接", "已連線", "接続済み", "연결됨", "verbunden", "conectado", "connecté", "подключено", "conectado", "متصل", "connesso", "कनेक्टेड", "terhubung"],
     ["needs sign-in", "需要登录", "需要登入", "サインインが必要", "로그인 필요", "Anmeldung nötig", "requiere iniciar sesión", "connexion requise", "нужен вход", "precisa de login", "يلزم تسجيل الدخول", "accesso richiesto", "साइन-इन ज़रूरी", "perlu masuk"],
