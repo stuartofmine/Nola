@@ -149,7 +149,7 @@ data class ConversationProjectionV1(
     data class ContextUsage(
         val usedTokens: Long, val windowTokens: Long, val promptTokenLimit: Long, val estimated: Boolean,
         val measuredAtRevision: Long, val measurement: JsonObject? = null, val promptCacheMeasurement: JsonObject? = null,
-        val promptCacheDiagnostic: JsonObject? = null, val conversationCacheUsage: JsonObject? = null,
+        val promptCacheDiagnostic: JsonObject? = null, val conversationCacheUsage: JsonObject? = null, val breakdown: JsonObject? = null,
     )
 
     data class Surface(
@@ -389,6 +389,7 @@ object ConversationProjectionV1Decoder {
             require(v["prompt_cache_measurement"] != null && v["prompt_cache_measurement"] != JsonNull) { "Cache diagnostic has no source request" }
         },
         conversationCacheUsage = v["conversation_cache_usage"]?.takeUnless { it == JsonNull }?.jsonObject,
+        breakdown = v["context_breakdown"]?.takeUnless { it == JsonNull }?.jsonObject,
     )
 
     private fun contextMeasurement(v: JsonElement?): JsonObject? = v?.takeUnless { it == JsonNull }?.jsonObject?.also {

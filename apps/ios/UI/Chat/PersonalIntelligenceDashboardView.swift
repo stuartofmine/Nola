@@ -632,10 +632,9 @@ struct PersonalCapabilitiesLibraryView: View {
                 GitHubSkillInstallSheet(
                     onInstalled: { installed in
                         let displayName = installed.loadName ?? (installed.name.isEmpty ? installed.repo : installed.name)
-                        notice = String(format: piText("personal.capabilities.github.installed_notice", "Installed %@ on Host"), displayName)
+                        notice = GitHubSkillInstallSheet.installedNotice(displayName)
                         Task { await reloadAsync() }
-                    },
-                    onConnectHost: { activeSheet = .pairPluginHost }
+                    }
                 )
             }
         }
@@ -1323,12 +1322,12 @@ nonisolated extension AgentCoreJSONValue {
 private struct PluginManagementPage: Identifiable { let url: URL; let id = UUID() }
 
 private struct GitHubSkillInstallSheet: View {
-    let onInstalled: (IOSHostGitHubSkillInstallResult) -> Void
-    let onConnectHost: () -> Void
+    let onInstalled: (GitHubSkillInstallResult) -> Void
+    @EnvironmentObject private var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
     @State private var activeHost: WebAgentProvider.ActivePairedHostCredentials?
     @State private var searchQuery = ""
-    @State private var searchResults: [IOSHostGitHubSkillSearchResult] = []
+    @State private var searchResults: [GitHubSkillSearchResult] = []
     @State private var hasSearched = false
     @State private var isSearching = false
     @State private var directSource = ""
@@ -1338,7 +1337,11 @@ private struct GitHubSkillInstallSheet: View {
     @State private var successMessage: String?
     @State private var errorMessage: String?
 
-    private var hasPairedHost: Bool { activeHost != nil }
+    static func installedNotice(_ name: String) -> String {
+        WebAgentProvider.activePairedHostCredentials() == nil
+            ? piText("personal.capabilities.github.installed_badge", "Installed") + " · " + name
+            : String(format: piText("personal.capabilities.github.installed_notice", "Installed %@ on Host"), name)
+    }
     private var isInstalling: Bool { installingTarget != nil }
 
     var body: some View {
@@ -1348,17 +1351,6 @@ private struct GitHubSkillInstallSheet: View {
                     Section {
                         Label { Text(String(format: piText("personal.capabilities.github.active_host", "Installing on Host: %@"), host.displayName)).font(.subheadline).foregroundStyle(.secondary) }
                         icon: { Image(systemName: "desktopcomputer").foregroundStyle(.secondary) }
-                    }
-                } else {
-                    Section {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label { Text(piText("personal.capabilities.github.no_host", "Connect a desktop Host to search and install skills from GitHub.")).font(.subheadline).foregroundStyle(.secondary) }
-                            icon: { Image(systemName: "desktopcomputer.trianglebadge.exclamationmark").foregroundStyle(DesignTokens.warningColor) }
-                            Button { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onConnectHost() } } label: {
-                                Label(piText("harness.connect", "Connect a desktop Host"), systemImage: "plus.circle")
-                                    .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading).contentShape(Rectangle())
-                            }.accessibilityIdentifier("intelligence.capabilities.github.connectHost")
-                        }.padding(.vertical, 4)
                     }
                 }
                 if let errorMessage, !errorMessage.isEmpty {
@@ -1379,12 +1371,12 @@ private struct GitHubSkillInstallSheet: View {
                     HStack(spacing: 8) {
                         TextField(piText("personal.capabilities.github.search_placeholder", "Search GitHub skills (e.g. code review)"), text: $searchQuery)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
-                            .disabled(!hasPairedHost || isSearching).onSubmit { Task { await performSearch() } }
+                            .disabled(isSearching).onSubmit { Task { await performSearch() } }
                             .accessibilityIdentifier("intelligence.capabilities.github.searchField")
                         Button { Task { await performSearch() } } label: {
                             if isSearching { ProgressView() } else { Text(piText("personal.capabilities.github.search_action", "Search")).font(.subheadline.weight(.semibold)) }
                         }
-                        .disabled(!hasPairedHost || isSearching || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(isSearching || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("intelligence.capabilities.github.searchButton")
                     }
                     if hasSearched && !isSearching && searchResults.isEmpty {
@@ -1407,17 +1399,17 @@ private struct GitHubSkillInstallSheet: View {
                                     else { Text(piText("personal.capabilities.github.install_action", "Install")).font(.caption.weight(.semibold)) }
                                 }.padding(.horizontal, 12)
                             }
-                            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10)).disabled(!hasPairedHost || isInstalling)
+                            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10)).disabled(isInstalling)
                             .accessibilityIdentifier("intelligence.capabilities.github.install.\(item.repo)")
                         }.padding(.vertical, 2)
                     }
                 }
                 Section(piText("personal.capabilities.github.direct_section", "Direct Install")) {
                     TextField(piText("personal.capabilities.github.source_placeholder", "owner/repo or https://github.com/owner/repo"), text: $directSource)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).disabled(!hasPairedHost || isInstalling)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).disabled(isInstalling)
                         .accessibilityIdentifier("intelligence.capabilities.github.sourceField")
                     TextField(piText("personal.capabilities.github.skill_path_placeholder", "Skill path (optional, e.g. skills/audit)"), text: $directSkillPath)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(!hasPairedHost || isInstalling)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(isInstalling)
                         .accessibilityIdentifier("intelligence.capabilities.github.skillPathField")
                     Button { Task { await performInstall(source: directSource, skillPath: directSkillPath, trackingKey: "__direct__") } } label: {
                         HStack {
@@ -1427,7 +1419,7 @@ private struct GitHubSkillInstallSheet: View {
                             Spacer()
                         }.frame(minHeight: 36)
                     }
-                    .disabled(!hasPairedHost || isInstalling || directSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isInstalling || directSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("intelligence.capabilities.github.directInstallButton")
                 }
             }
@@ -1446,24 +1438,24 @@ private struct GitHubSkillInstallSheet: View {
     @MainActor
     private func performSearch() async {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, hasPairedHost else { return }
+        guard !trimmed.isEmpty else { return }
         isSearching = true; errorMessage = nil; defer { isSearching = false }
-        do { searchResults = try await WebAgentProvider.searchHostGitHubSkills(query: trimmed, limit: 10); hasSearched = true }
+        do { searchResults = try await WebAgentProvider.searchGitHubSkills(trimmed, runtime: container.applicationRuntime); hasSearched = true }
         catch { errorMessage = error.localizedDescription }
     }
 
     @MainActor
     private func performInstall(source: String, skillPath: String?, trackingKey: String) async {
         let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedSource.isEmpty, hasPairedHost else { return }
+        guard !trimmedSource.isEmpty else { return }
         let trimmedPath = skillPath?.trimmingCharacters(in: .whitespacesAndNewlines)
         installingTarget = trackingKey; errorMessage = nil; successMessage = nil; defer { installingTarget = nil }
         do {
-            let installed = try await WebAgentProvider.installHostGitHubSkill(source: trimmedSource, skillPath: (trimmedPath?.isEmpty == false) ? trimmedPath : nil)
+            let installed = try await WebAgentProvider.installGitHubSkill(trimmedSource, skillPath: (trimmedPath?.isEmpty == false) ? trimmedPath : nil, runtime: container.applicationRuntime)
             if !installed.repo.isEmpty { installedRepos.insert(installed.repo) }
             if trackingKey != "__direct__" { installedRepos.insert(trackingKey) }
             let displayName = installed.loadName ?? (installed.name.isEmpty ? installed.repo : installed.name)
-            successMessage = String(format: piText("personal.capabilities.github.installed_notice", "Installed %@ on Host"), displayName)
+            successMessage = Self.installedNotice(displayName)
             onInstalled(installed)
         } catch { errorMessage = error.localizedDescription }
     }

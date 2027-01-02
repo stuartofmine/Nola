@@ -284,7 +284,7 @@ class IntelligenceViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val host = prefs.pairedWebHost()
-                val items = if (host == null) parseGitHubSkillSearchResults(memoryProfileDataStore.githubSkillPackage("find", "query" to trimmed))
+                val items = if (host == null) parseGitHubSkillSearchResults(memoryProfileDataStore.searchGithubSkills(trimmed, limit))
                 else webHostApi.searchGitHubSkills(host.address, host.token, trimmed, limit, host.pin)
                 updateGitHubState { copy(isSearching = false, results = items, hasSearched = true, errorMessage = null) }
             } catch (c: CancellationException) { throw c }
@@ -301,12 +301,8 @@ class IntelligenceViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val host = prefs.pairedWebHost()
-                val installed = if (host == null) {
-                    val args = listOfNotNull("url" to trimmed, path?.let { "skill_path" to it })
-                    val prepared = memoryProfileDataStore.githubSkillPackage("prepare", *args.toTypedArray())
-                    memoryProfileDataStore.registerGithubSkill(prepared)
-                    parseGitHubSkillInstallResult(prepared)
-                } else webHostApi.installGitHubSkill(host.address, host.token, trimmed, path, host.pin)
+                val installed = if (host == null) parseGitHubSkillInstallResult(memoryProfileDataStore.installGithubSkill(trimmed, path))
+                else webHostApi.installGitHubSkill(host.address, host.token, trimmed, path, host.pin)
                 updateGitHubState {
                     copy(isInstalling = false, installingSource = null, errorMessage = null,
                         installedMessage = context.getString(R.string.skill_github_installed_success, installed.name.ifBlank { trimmed }))

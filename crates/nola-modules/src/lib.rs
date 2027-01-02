@@ -97,11 +97,7 @@ pub use scheduler::{
     automation_stats_summary,
     AutomationScheduler,
 };
-pub use skills::{
-    extract_manifest_supporting_files, install_github_skill, prepare_github_skill_package,
-    resolve_github_skill_install_spec, search_github_skills, validate_skill_relative_file_path,
-    SkillSkipTool,
-};
+pub use skills::{install_github_skill, search_github_skills, SkillSkipTool};
 pub use updater::{
     check_for_update, current_update_target, download_update_package,
     UpdateCheckResult, UpdateManifest,

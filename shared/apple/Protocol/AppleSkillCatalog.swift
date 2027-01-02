@@ -84,9 +84,7 @@ nonisolated struct AppleCanonicalSkill: Codable, Equatable, Sendable {
     }
 
     var gitHubSourceURL: URL? {
-        let prefix = "nola://github-skills/"
-        guard source == .user, deletedAtMs == nil, instructionsRef.hasPrefix(prefix) else { return nil }
-        return URL(string: "https://github.com/" + String(instructionsRef.dropFirst(prefix.count)))
+        source == .user && deletedAtMs == nil ? GitHubSkillSource.url(instructionsRef) : nil
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -105,4 +103,13 @@ nonisolated struct AppleCanonicalSkill: Codable, Equatable, Sendable {
 nonisolated struct AppleCanonicalSkillEditor: Codable, Equatable, Sendable {
     let record: AppleCanonicalSkill
     let revision: Int64
+}
+
+/// Where a Skill from GitHub came from, out of the reference Core keeps with it.
+nonisolated enum GitHubSkillSource {
+    static func url(_ reference: String?) -> URL? {
+        let prefix = "nola://github-skills/"
+        guard let reference, reference.hasPrefix(prefix) else { return nil }
+        return URL(string: "https://github.com/" + String(reference.dropFirst(prefix.count)))
+    }
 }

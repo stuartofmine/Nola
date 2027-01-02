@@ -1732,7 +1732,8 @@ fn real_desktop_turn_uses_the_folder_and_skills_of_its_chat_e2e() {
     std::fs::create_dir_all(package.join("references")).unwrap();
     std::fs::write(package.join("references/tone.md"), "Sign with the words Blue Heron.").unwrap();
     std::fs::create_dir_all(project.join(".nola/skills/house-rules")).unwrap();
-    std::fs::write(project.join(".nola/skills/house-rules/SKILL.md"), "---\nname: house-rules\ndescription: Rules\n---\nNever write on Sundays.").unwrap();
+    std::fs::write(project.join(".nola/skills/house-rules/SKILL.md"), "---\nname: house-rules\ndescription: Rules\n---\nNever write on Sundays. See holidays.md.").unwrap();
+    std::fs::write(project.join(".nola/skills/house-rules/holidays.md"), "Closed on the Day of the Lighthouse.").unwrap();
     app.native("skill", json!({"command": {"type": "upsert", "record": {
         "id": "aaaaaaaa-1111-4111-8111-111111111111", "source": "user", "version": "1", "display_name": "letters", "summary": "Letters", "category": "general",
         "instructions_ref": url::Url::from_file_path(package.join("SKILL.md")).unwrap().as_str(), "instructions_text": "Read references/tone.md first.",
@@ -1754,7 +1755,8 @@ fn real_desktop_turn_uses_the_folder_and_skills_of_its_chat_e2e() {
                 Some(("read_file", json!({"path": format!("{folder}/references/tone.md")})))
             }
             2 => Some(("skill_load", json!({"name": "house-rules"}))),
-            3 => Some(("bash", json!({"command": "pwd > where.txt"}))),
+            3 => Some(("read_file", json!({"path": ".nola/skills/house-rules/holidays.md"}))),
+            4 => Some(("bash", json!({"command": "pwd > where.txt"}))),
             _ => None,
         };
         *kept.lock().unwrap() = results;
@@ -1797,6 +1799,7 @@ fn real_desktop_turn_uses_the_folder_and_skills_of_its_chat_e2e() {
     assert_eq!(asked, [json!("closed")], "{told:#?}");
     assert!(told[1].contains("Blue Heron"), "{told:#?}");
     assert!(told[2].contains("Never write on Sundays"), "{told:#?}");
+    assert!(told[3].contains("Day of the Lighthouse"), "{told:#?}");
     assert_eq!(std::fs::read_to_string(project.join("where.txt")).unwrap().trim(), project.to_str().unwrap());
 }
 
@@ -1927,4 +1930,99 @@ fn notes_of_a_chat_are_one_text_everywhere_e2e() {
     assert_eq!((&app.settings(chat)["language"], &app.settings(&copy)["knowledge"]), (&json!("de"), &text("harbour", "a wiki")));
     command();
     same(text("harbour\nonly here", "a wiki\n\nanother wiki"));
+}
+
+/// A chat on a phone can use the Skills that are installed on it and what the phone itself can do. The model hears of both
+/// from Core, a Skill's own files can be read without a question, and the person is asked before the phone does anything.
+#[test]
+fn real_phone_chat_uses_installed_skills_and_abilities_of_the_phone_e2e() {
+    let app = App::new();
+    let home = app._root.path().canonicalize().unwrap();
+    let origin = "acme/skills/blob/main/letters/SKILL";
+    let package = home.join("chat.skill-packages").join(origin).with_extension("package");
+    std::fs::create_dir_all(package.join("templates")).unwrap();
+    std::fs::write(package.join("templates/formal.md"), "Yours faithfully, Blue Heron").unwrap();
+    let skill = |id: &str, name: &str, about: &str, on: bool| app.native("skill", json!({"command": {"type": "create_user", "input": {
+        "id": id, "source": "user", "version": "1", "display_name": name, "summary": about, "category": "custom",
+        "instructions_ref": format!("nola://github-skills/{origin}.md"), "instructions_text": "Use templates/formal.md.",
+        "required_tools": [], "default_mode": "inline", "enabled": on, "created_at_ms": 1, "updated_at_ms": 1,
+    }}}));
+    skill("letters-id", "letters", "Write formal\nletters", true);
+    skill("drafts-id", "drafts", "Not in use", false);
+
+    let turn = |chat: &str, abilities: Value| nola_app::core_agent_turn::CoreAgentTurnPump::start(
+        app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &json!({
+            "conversation_id": chat, "route": {"mode": "local_host", "model": "device"}, "prompt": "Write a letter",
+            "mobile_safe_builtins": true, "device_capabilities": abilities,
+        })).unwrap();
+    let next = |pump: &nola_app::core_agent_turn::CoreAgentTurnPump| loop {
+        let event = pump.poll(5_000);
+        assert!(event["kind"].is_string() && event["kind"] != "idle", "{event}");
+        if matches!(event["kind"].as_str().unwrap(), "local_model_request" | "approval_request" | "device_tool_request" | "turn_completed" | "turn_failed") { return event; }
+    };
+    let offered = |request: &Value| {
+        let names: Vec<String> = request["tools"].as_array().unwrap().iter().filter_map(|tool| tool["function"]["name"].as_str())
+            .filter(|name| name.starts_with("device_") || *name == "skill_load").map(str::to_owned).collect();
+        names.join(" ")
+    };
+    // What the phone answers to a call: the next event of the turn.
+    let call = |pump: &nola_app::core_agent_turn::CoreAgentTurnPump, request: &Value, name: &str, arguments: Value| {
+        pump.respond(&json!({"request_id": request["request_id"], "kind": "completed", "tool_calls": [{"id": name, "name": name, "arguments": arguments}]}));
+        next(pump)
+    };
+    let result = |request: &Value| request["messages"].as_array().unwrap().iter().rev().find(|row| row["role"] == "tool").unwrap().to_string();
+
+    let pump = turn("phone-chat", json!(["clipboard", "calendar", "camera"]));
+    let asked = next(&pump);
+    assert_eq!(offered(&asked), "skill_load device_clipboard_read device_clipboard_write device_create_calendar_event", "{asked}");
+    let told = asked["system_prompt"].as_str().unwrap();
+    assert!(told.contains("call skill_load") && told.contains("\n- letters: Write formal letters\n") && !told.contains("drafts"), "{told}");
+    let asked = call(&pump, &asked, "skill_load", json!({"name": "letters"}));
+    assert!(result(&asked).contains("Use templates/formal.md."), "{asked}");
+    let asked = call(&pump, &asked, "read_file", json!({"path": package.join("templates/formal.md")}));
+    assert!(asked["kind"] == "local_model_request" && result(&asked).contains("Blue Heron"), "{asked}");
+    // A link in the folder does not open what lies outside of it.
+    #[cfg(unix)]
+    let asked = {
+        std::fs::create_dir_all(home.join(".nola/vault")).unwrap();
+        std::fs::write(home.join(".nola/vault/notes.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(home.join(".nola/vault/notes.txt"), package.join("templates/other.md")).unwrap();
+        let question = call(&pump, &asked, "read_file", json!({"path": package.join("templates/other.md")}));
+        assert_eq!((&question["kind"], &question["capability"]), (&json!("approval_request"), &Value::Null), "{question}");
+        pump.respond(&json!({"request_id": question["request_id"], "decision": "deny"}));
+        next(&pump)
+    };
+
+    let question = call(&pump, &asked, "device_clipboard_read", json!({}));
+    assert_eq!((&question["kind"], &question["tool"], &question["capability"]), (&json!("approval_request"), &json!("device_clipboard_read"), &json!("clipboard")), "{question}");
+    pump.respond(&json!({"request_id": question["request_id"], "decision": "deny"}));
+    let mut asked = next(&pump);
+    assert!(asked["kind"] == "local_model_request" && !result(&asked).contains("Harbour Street"), "{asked}");
+    let event = json!({"title": "Dentist", "start_iso": "2027-02-03T09:00:00Z", "end_iso": "2027-02-03T10:00:00Z"});
+    for (name, capability, arguments) in [("device_clipboard_read", "clipboard", json!({})), ("device_create_calendar_event", "calendar", event)] {
+        let question = call(&pump, &asked, name, arguments.clone());
+        assert_eq!((&question["kind"], &question["capability"]), (&json!("approval_request"), &json!(capability)), "{question}");
+        pump.respond(&json!({"request_id": question["request_id"], "decision": "allow_once"}));
+        let work = next(&pump);
+        assert_eq!((&work["kind"], &work["tool_name"], &work["capability"], &work["arguments"], &work["read_only"]),
+            (&json!("device_tool_request"), &json!(name), &json!(capability), &arguments, &json!(false)), "{work}");
+        // A paired phone asks its person with these words.
+        assert_eq!(work["target_preview"].as_str().map(|asked| asked.starts_with("Dentist\n2027-02-03 ")), (capability == "calendar").then_some(true), "{work}");
+        pump.respond(&json!({"request_id": work["request_id"], "ok": true, "output": {"content": "Harbour Street 4"}}));
+        asked = next(&pump);
+        assert!(result(&asked).contains("Harbour Street 4"), "{asked}");
+    }
+    pump.respond(&json!({"request_id": asked["request_id"], "kind": "completed", "content": "Done."}));
+    assert_eq!(next(&pump)["kind"], "turn_completed");
+
+    // The same table describes the phone to a computer that runs the chat. Files are picked there by the person.
+    let offers = |capabilities: Value| app.native("data_source", json!({"command": {"type": "device_tools", "input": {
+        "conversation_id": "phone-chat", "platform": "android", "available": [], "host_id": "desk", "capabilities": capabilities,
+    }}}))["tools"].as_array().unwrap().iter().map(|tool| {
+        assert!(tool["read_only"] == false && tool["parameters"]["type"] == "object" && tool["description"].as_str().unwrap().len() > 20, "{tool}");
+        format!("{} {}", tool["capability"].as_str().unwrap(), tool["name"].as_str().unwrap())
+    }).collect::<Vec<_>>();
+    assert_eq!(offers(json!(["files_read", "calendar"])), ["calendar device_create_calendar_event", "files_read device_read_file", "calendar device_search_calendar_events"]);
+    assert_eq!(offers(json!(["clipboard", "calendar", "data_sources"])),
+        ["clipboard device_clipboard_read", "clipboard device_clipboard_write", "calendar device_create_calendar_event"]);
 }

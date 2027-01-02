@@ -1056,9 +1056,7 @@ struct ChatView: View {
                     currentContextUsage = container.chatManager.committedContextUsage(for: id)
                 }
             }
-            .task(id: container.chatManager.currentConversationId) {
-                await refreshContextUsage(includeBreakdown: false)
-            }
+            .task(id: container.chatManager.currentConversationId) { refreshContextUsage() }
     }
 
     private func observeOnMain<P: Publisher>(_ publisher: P, _ handler: @escaping (P.Output) -> Void) where P.Failure == Never {
@@ -2545,11 +2543,11 @@ struct ChatView: View {
             embeddedInNavigationStack: embeddedInNavigationStack
         )
         .environmentObject(container)
-        .task(id: container.chatManager.currentConversationId) { await refreshContextUsage(includeBreakdown: true) }
+        .task(id: container.chatManager.currentConversationId) { refreshContextUsage() }
         // A limit can change without changing ModelInfo. Refresh the meter
         // here, independently of the model picker and unsaved memory fields.
         .onCoreChange([.models, .agents, .conversationState]) {
-            Task { await refreshContextUsage(includeBreakdown: true) }
+            refreshContextUsage()
         }
         .onAppear { contextEditorVisible = true }
         .onDisappear { contextEditorVisible = false }
@@ -4835,18 +4833,9 @@ struct ChatView: View {
         return .exhausted
     }
 
-    // Computing the detailed token breakdown reads every message. Only the
-    // context and execution sheets display it, so keep it off the push path.
-    private func refreshContextUsage(includeBreakdown: Bool) async {
+    private func refreshContextUsage() {
         guard !Task.isCancelled, let owner = container.chatManager.currentConversationId else { return }
-        let usage: ConversationContextUsage?
-        if includeBreakdown {
-            usage = await container.chatManager.contextUsage(for: owner)
-        } else {
-            usage = container.chatManager.committedContextUsage(for: owner)
-        }
-        guard !Task.isCancelled, owner == container.chatManager.currentConversationId else { return }
-        currentContextUsage = usage
+        currentContextUsage = container.chatManager.committedContextUsage(for: owner)
     }
 
     private func applyConversationModel(_ conversation: Conversation) {
@@ -4978,7 +4967,7 @@ struct ChatView: View {
         guard !opening, isShowingContextSheet || isShowingMoreSettingsSheet else { return }
         Task { @MainActor in
             guard container.chatManager.currentConversationId == convId else { return }
-            await refreshContextUsage(includeBreakdown: isShowingContextSheet)
+            refreshContextUsage()
         }
     }
 

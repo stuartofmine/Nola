@@ -897,7 +897,7 @@ public final class ChatManager: ObservableObject {
 
     init(container: ServiceContainer, restorePersistedState: Bool, isConversationExecution: Bool) {
         self.container = container
-        self.agentCoreHostExecutor = IOSAgentHostExecutor(applicationRuntime: container.applicationRuntime)
+        self.agentCoreHostExecutor = IOSAgentHostExecutor()
         self.isConversationExecution = isConversationExecution
         if isConversationExecution {
             self.executionClient = (container.llmClient as? ModelService)?.makeScopedClient() ?? ModelService(provider: container.llmClient)

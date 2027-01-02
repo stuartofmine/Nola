@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 
 /// Desktop-only built-in tools disabled automatically when `mobile_safe_builtins: true`.
 const DESKTOP_ONLY_BUILTIN_TOOLS: &[&str] = &[
-    "bash", "pty_exec", "browser", "computer", "lsp", "lsp_diagnostics",
+    "bash", "bash_control", "pty_exec", "set_workspace", "browser", "computer", "lsp", "lsp_diagnostics",
     "git", "code_exec", "workspace_checkpoint", "document_search", "data_source_manage",
 ];
 
@@ -400,8 +400,10 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let has_connection = obj.get("route").and_then(Value::as_object)
         .is_some_and(|route| route.str_non_empty(&["connection_id"]).is_some());
     let generation = crate::core_llm_bridge::parse_generation(obj)?;
+    let offered = obj.arr_any(&["device_capabilities"]).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let device_tools = obj.arr_any(&["device_tools"]).into_iter().flatten()
-        .filter_map(|raw| crate::device_bridge::Declaration::local(store, raw)).collect();
+        .filter_map(|raw| crate::device_bridge::Declaration::local(store, raw))
+        .chain(crate::device_bridge::Declaration::actions(&offered, false)).collect();
     let disable_builtin_tools = obj.arr_any(&["disable_builtin_tools"]).into_iter().flatten()
         .filter_map(|v| v.as_str().map(str::trim)).filter(|s| !s.is_empty()).map(ToString::to_string).collect();
     if let Some(bot) = crate::bot_conversation::conversation_bot_record(store, &conversation_id) {
@@ -585,6 +587,7 @@ fn run_agent_turn_worker(
         timeout: Duration::from_secs(req.timeout_secs), peer: None, handoff: None,
         send: Box::new(move |frame| device_tx.send(frame).is_ok()),
     });
+    let needs = crate::device_bridge::Declaration::needs(&req.device_tools);
     devices.register(&store, &mut reg, req.device_tools, false);
     let control = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
 
@@ -596,7 +599,7 @@ fn run_agent_turn_worker(
             approval_prefix, Duration::from_secs(300), Arc::clone(&cancel), None,
             move |p| events.send(json!({
                 "kind": "approval_request", "request_id": p.request_id,
-                "conversation_id": owner, "run_id": run, "tool": p.tool_name,
+                "conversation_id": owner, "run_id": run, "tool": p.tool_name, "capability": needs.get(p.tool_name),
                 "arguments": p.review_args, "reason": p.reason,
                 "allow_session_grant": p.meta.allow_session_grant, "risk_level": p.meta.risk_level,
                 "target_preview": p.meta.target_preview, "expires_at_ms": p.expires_at_ms,

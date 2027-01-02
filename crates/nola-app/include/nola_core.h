@@ -30,7 +30,6 @@ uint32_t nola_core_context_engine_abi_version(void);
 uint32_t nola_core_memory_selection_abi_version(void);
 uint32_t nola_core_data_source_abi_version(void);
 uint32_t nola_core_resource_access_abi_version(void);
-uint32_t nola_core_tool_policy_abi_version(void);
 uint32_t nola_core_prompt_composer_abi_version(void);
 
 /* Application store & command execution */
@@ -58,13 +57,10 @@ char *nola_core_application_intelligence_snapshot(NolaCoreApplication *app);
 bool nola_core_application_intelligence_clear(NolaCoreApplication *app);
 
 /* Stateless policy / context / prompt / model interop engines */
-char *nola_core_context_plan(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_context_prepare(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_memory_select_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_data_source_resolve(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_resource_access_evaluate_json(const uint8_t *json_ptr, size_t json_len);
-char *nola_core_tool_policy_resolve(const uint8_t *json_ptr, size_t json_len);
-bool nola_core_tool_policy_mcp_allowed(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_compose_agent_prompt_json(const uint8_t *json_ptr, size_t json_len);
 
 /* Mobile MCP / skill host */
@@ -74,7 +70,6 @@ char *nola_core_mobile_mcp_host(
     const uint8_t *json_ptr,
     size_t json_len
 );
-char *nola_mobile_github_skill_package_json(const char *root_path, const char *request_json);
 
 /* Cloud egress secret/credential redaction */
 char *nola_core_redact_model_request_for_endpoint(
@@ -92,15 +87,12 @@ char *nola_core_extract_document_json(const uint8_t *metadata, size_t metadata_l
 
 /* Core-owned tool metadata, capability defaults & provider model catalog parsing */
 char *nola_core_tool_metadata_json(const uint8_t *name_ptr, size_t name_len);
-char *nola_core_model_catalog_parse_json(const uint8_t *json_ptr, size_t json_len);
-char *nola_core_model_catalog_enrich_props_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_model_catalog_discover_json(const uint8_t *json_ptr, size_t json_len);
 
-/* Core-owned endpoint validation, context budget, error classification & SSRF-safe web tools */
+/* Core-owned endpoint validation, context budget, error classification */
 char *nola_core_validate_remote_endpoint_url_json(const uint8_t *url_ptr, size_t url_len);
 char *nola_core_context_budget_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_classify_error_json(const uint8_t *json_ptr, size_t json_len);
-char *nola_core_web_tool_execute_json(const uint8_t *json_ptr, size_t json_len);
 
 /* The Markdown a client gives to its parser. While `live`, syntax that has not formed is held back and
  * open spans are closed. U+200B marks emphasis next to CJK punctuation and must be dropped from the
@@ -153,7 +145,6 @@ char *nola_core_remote_host_stream_poll(NolaCoreRemoteHostStream *stream, uint32
 void nola_core_remote_host_stream_cancel(NolaCoreRemoteHostStream *stream);
 void nola_core_remote_host_stream_free(NolaCoreRemoteHostStream *stream);
 char *nola_core_lan_discover_json(const uint8_t *json_ptr, size_t json_len);
-char *nola_core_parse_connection_input_json(const uint8_t *raw_ptr, size_t raw_len);
 char *nola_core_automation_plan_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_approval_words_json(const uint8_t *json_ptr, size_t json_len);
 

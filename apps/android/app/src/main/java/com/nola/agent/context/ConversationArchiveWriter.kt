@@ -34,11 +34,9 @@ class ConversationArchiveWriter @Inject constructor(
     }
 
     internal suspend fun prepare(
-        conversationId: String, request: AndroidContextRequest, terminal: CanonicalSnapshot?, usageOnly: Boolean,
+        conversationId: String, request: AndroidContextRequest, terminal: CanonicalSnapshot?,
         projectMessages: (List<ConversationMessage>) -> List<JsonObject>,
     ): AndroidPreparedContext {
-        if (usageOnly) require(terminal != null && request.mode == "normal" &&
-            terminal.source["has_archive_candidates"] == JsonPrimitive(false))
         val snapshot = terminal ?: requireNotNull(readSnapshot(conversationId))
         require(snapshot.conversation.id == conversationId)
         val source = snapshot.source
@@ -54,7 +52,7 @@ class ConversationArchiveWriter @Inject constructor(
         }
         val original = AgentCoreContextPrepareInput(mode = request.mode, components = request.components,
             messages = if (pending.isEmpty()) canonical else canonical + pending,
-            tools = request.tools, budget = request.budget, existingSummary = conversation.sessionMemory)
+            budget = request.budget, existingSummary = conversation.sessionMemory)
         currentCoroutineContext().ensureActive()
         val plan = application.executeQuery(buildJsonObject {
             put("type", "context"); put("command", buildJsonObject {
@@ -63,9 +61,7 @@ class ConversationArchiveWriter @Inject constructor(
             })
         }).jsonObject
         var output = AgentCoreContextPreparation.decodeOutput(plan.getValue("output"))
-        // A deferred usage estimate must never invoke a model or commit a summary,
-        // even if the source changed between reading the version and the messages.
-        if (!usageOnly && output.action == "summary_required") {
+        if (output.action == "summary_required") {
             val archive = requireNotNull(output.archiveRequest)
             val instructions = plan.getValue("instructions").jsonPrimitive.content
             val summary = summaryService.summarize(conversationId, archive, instructions,

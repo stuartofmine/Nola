@@ -145,16 +145,7 @@
     <string name="chat_context_tab_overview">概要</string>
     <string name="chat_context_tab_knowledge">ナレッジ</string>
     <string name="chat_context_tab_tools">ツール</string>
-    <string name="chat_metric_active">アクティブ</string>
-    <string name="chat_metric_session">セッション</string>
-    <string name="chat_metric_long_term">長期</string>
-    <string name="chat_metric_preferences">設定</string>
-    <string name="chat_metric_mcp">MCP</string>
-    <string name="chat_metric_skills">スキル</string>
-    <string name="chat_metric_documents">ドキュメント</string>
     <string name="chat_metric_data_sources">データソース</string>
-    <string name="chat_metric_scaffold">スキャフォールド</string>
-    <string name="chat_tokens_estimate_format">~%1$d トークン</string>
     <string name="chat_raw_memory_search">生メモリ検索</string>
     <string name="chat_memory_search_placeholder">圧縮スナップショットのキーワードを検索...</string>
     <string name="chat_score_format">スコア %1$s</string>
@@ -265,7 +256,6 @@
     <string name="settings_notification_permissions_allowed">Android で許可済み</string>
     <string name="settings_notification_permissions_blocked">Android の設定でブロックされています</string>
     <string name="settings_response_style">応答スタイル</string>
-    <string name="settings_agent_mode">Agent モード</string>
     <string name="settings_data_management">データ管理</string>
     <string name="settings_local_data_size">ローカルデータサイズ</string>
     <string name="settings_export_data">閲覧用アーカイブを書き出す</string>
@@ -651,7 +641,6 @@
     <string name="chat_task_guidance_send">指示を送信</string>
     <string name="chat_task_cancel">タスクをキャンセル</string>
     <string name="models_web_host_setup_title">アドレスとトークンを入力</string>
-    <string name="models_web_host_setup_start">パソコンの Nola で「接続」を開き、他の端末からの操作を許可してスマホ用の QR コードを作成します。</string>
     <string name="models_web_host_checking">パソコンを確認中…</string>
     <string name="models_save_and_verify">確認して接続</string>
     <string name="models_cancel_host_verification">確認をキャンセル</string>
@@ -927,7 +916,6 @@
     <string name="expert_mention_needs_text">専門家に依頼したいことを入力してください。</string>
     <string name="expert_mention_plain">通常のテキストにする</string>
     <string name="expert_mention_upgrade_host">専門家をメンションするには接続先のホストを更新してください。通常のテキストとして送ることもできます。</string>
-    <string name="chat_permission_install_github_skill">%1$s からスキルをダウンロードし、この端末の今後のチャットで使えるようにします。</string>
     <string name="harness_plugins">プラグイン</string>
     <string name="harness_device_note">プラグインを実行しているコンピュータに接続すると、ここで利用できます。</string>
     <string name="harness_connect">パソコンを接続</string>
@@ -1432,7 +1420,6 @@
     <string name="chat_setup_title">どの方法でチャットしますか？</string>
     <string name="chat_setup_host">パソコンの Nola に接続</string>
     <string name="chat_setup_host_body">スマホからメッセージを送り、パソコンでタスクを実行します。</string>
-    <string name="models_web_host_setup_lan">同じ信頼できるネットワーク内では、パソコンのアドレスとアクセストークンを入力するか、接続設定を貼り付けることもできます。</string>
     <string name="models_web_host_clear_link">リンクを消去</string>
     <string name="models_presets_unavailable">プロバイダ一覧を取得できません。アドレスを直接入力できます。</string>
     <string name="models_key_needed">プロバイダの API キーを入力すると、利用できるモデルを確認できます。</string>

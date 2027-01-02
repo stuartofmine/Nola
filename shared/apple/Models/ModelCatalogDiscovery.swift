@@ -42,16 +42,6 @@ nonisolated func appleCoreEstimateTokens(_ text: String) -> Int? {
     #endif
 }
 
-nonisolated func appleCoreExecuteWebTool(tool: String, arguments: [String: Any]) -> (ok: Bool, payload: Any)? {
-    #if canImport(NolaCore)
-    guard let obj = coreJSONCall(["tool": tool, "arguments": arguments], nola_core_web_tool_execute_json),
-          let ok = obj["ok"] as? Bool, let payload = obj["payload"] else { return nil }
-    return (ok, payload)
-    #else
-    return nil
-    #endif
-}
-
 nonisolated public let appleCoreDefaultContextWindowTokens: Int = 262_144
 
 nonisolated func appleCoreContextBudget(

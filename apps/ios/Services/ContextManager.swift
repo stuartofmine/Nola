@@ -397,7 +397,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
                   !item.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw IOSApplicationRuntimeError.rejected("Skill name and instructions are required")
             }
-            let limit = IOSGitHubSkillPackages.sourceURL(reference: expected?.record.instructionsRef) == nil ? maxCharacters * 8 : 200_000
+            let limit = GitHubSkillSource.url(expected?.record.instructionsRef) == nil ? maxCharacters * 8 : 200_000
             guard item.content.count <= limit else {
                 throw ChatMemoryProfileStoreError.textTooLong(field: "Skill", maxCharacters: limit)
             }
@@ -579,141 +579,20 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
     }
 }
 
+/// What the last request of a chat used, as Core measured it.
 nonisolated public struct ConversationContextUsage {
-    nonisolated public struct ContextSuggestion: Identifiable, Equatable {
-        nonisolated public enum Severity: String, Codable {
-            case high, medium, low, info
-            var priority: Int { switch self { case .high: 3; case .medium: 2; case .low: 1; case .info: 0 } }
-        }
-        public var id: String { "\(severity.rawValue)-\(title)-\(detail)" }
-        public let severity: Severity
-        public let title, detail: String
-        public let estimatedSavingsTokens: Int
+    public let estimatedTokenLimit, totalTokens: Int
+    public var percentage: Int {
+        estimatedTokenLimit > 0 ? Int(min(100, (Double(totalTokens) / Double(estimatedTokenLimit) * 100).rounded())) : 0
     }
-
-    public let estimatedTokenLimit, totalTokens, percentage, activeMessageTokens, sessionMemoryTokens, longTermMemoryTokens, userPreferencesTokens, mcpServersTokens, uploadedSkillsTokens, uploadedDocumentsTokens, supplementalTokens, activeMessageCount, archivedMessageCount: Int
-    public let sessionMemory, longTermMemory, userPreferences, coreAction: String
-    public let mcpServers: [UserMCPServer]
-    public let uploadedSkills, uploadedDocuments: [UserUploadedContextItem]
-    public let lastCompactedAt: Date?
     public var cacheInputTokens, cachedInputTokens, cacheWriteInputTokens: Int?
-    public var promptCacheStatus, measuredRequestID, cacheDiagnosticRequestID, cacheDiagnosticAttemptID: String?
+    public var promptCacheStatus, cacheDiagnosticRequestID, cacheDiagnosticAttemptID: String?
     public var cacheHitRateBps: UInt16?
     public var cacheReportedRequests, cacheUnreportedRequests: UInt64?
     public var hasCommittedTokenTotals = false
-    // The Core receipt and any local diagnostics describe different things.
-    // Only the receipt can divide the current prompt into component tokens.
+    public var contextIsEstimated = false
     var contextWindowTokens: Int? = nil
     var coreBreakdown: IOSConversationProjectionV1.ContextBreakdown? = nil
-    public var hasEstimatedBreakdown = true
-    public var contextIsEstimated = false
-
-    // Evaluate guidance against the same Core totals shown in the chart, even
-    // if the receipt changed while the optional breakdown was loading.
-    public var suggestionDetails: [ContextSuggestion] {
-        guard hasEstimatedBreakdown, estimatedTokenLimit > 0 else { return [] }
-        let tokenLimit = estimatedTokenLimit
-        let safeTotal = max(1, totalTokens)
-        let uploadedTokens = uploadedSkillsTokens + uploadedDocumentsTokens
-        let activeShare = Int(round((Double(activeMessageTokens) / Double(safeTotal)) * 100.0))
-        let supplementalShare = Int(round((Double(supplementalTokens) / Double(safeTotal)) * 100.0))
-        var suggestions: [ContextSuggestion] = [], seenTitles = Set<String>()
-        func loc(_ key: String, _ fallback: String) -> String { NSLocalizedString(key, value: fallback, comment: "") }
-        func add(_ severity: ContextSuggestion.Severity, _ title: String, _ detail: String, _ savings: Int) {
-            guard seenTitles.insert(title).inserted else { return }
-            suggestions.append(.init(severity: severity, title: title, detail: detail, estimatedSavingsTokens: max(0, savings)))
-        }
-        if percentage >= 90 {
-            add(.high, loc("context.suggestion.near_limit.title", "Context near limit"),
-                String(format: loc("context.suggestion.near_limit.detail", "Currently around %d/%d tokens. Compact first before continuing long-chain reasoning."), totalTokens, tokenLimit),
-                max(1_500, Int(Double(activeMessageTokens) * 0.35)))
-        } else if percentage >= 75 {
-            add(.medium, loc("context.suggestion.high_watermark.title", "Context usage is high"),
-                String(format: loc("context.suggestion.high_watermark.detail", "Currently around %d/%d tokens. Compact early to avoid truncation on upcoming requests."), totalTokens, tokenLimit),
-                max(1_000, Int(Double(activeMessageTokens) * 0.28)))
-        }
-        if activeMessageTokens >= 4_000 && activeShare >= 45 {
-            add(.medium, loc("context.suggestion.active_messages.title", "Active messages using high share"),
-                String(format: loc("context.suggestion.active_messages.detail", "Active messages account for about %d%% of context (%d messages). Consider folding earlier turns."), activeShare, activeMessageCount),
-                max(900, Int(Double(activeMessageTokens) * 0.25)))
-        }
-        if sessionMemoryTokens >= 5_000 {
-            add(.medium, loc("context.suggestion.session_memory.title", "Session memory is long"),
-                loc("context.suggestion.session_memory.detail", "Remove completed stages and duplicate constraints; keep facts, decisions, and open items."),
-                max(500, Int(Double(sessionMemoryTokens) * 0.2)))
-        }
-        if uploadedTokens >= 4_000 {
-            add(.medium, loc("context.suggestion.uploaded_context.title", "Uploaded skills/documents using high share"),
-                loc("context.suggestion.uploaded_context.detail", "Enable only the items needed for the current task and disable the rest."),
-                max(600, Int(Double(uploadedTokens) * 0.35)))
-        }
-        if longTermMemoryTokens >= 2_000 {
-            add(.low, loc("context.suggestion.long_term_memory.title", "Long-term memory can be trimmed"),
-                loc("context.suggestion.long_term_memory.detail", "Keep only stable cross-session facts and avoid saving one-off goals to long-term memory."),
-                max(200, Int(Double(longTermMemoryTokens) * 0.15)))
-        }
-        if userPreferencesTokens >= 1_500 {
-            add(.low, loc("context.suggestion.user_preferences.title", "User preferences can be simplified"),
-                loc("context.suggestion.user_preferences.detail", "Keep a few stable output style rules; place temporary preferences in the current conversation."),
-                max(150, Int(Double(userPreferencesTokens) * 0.2)))
-        }
-        if mcpServersTokens >= 2_500 {
-            add(.low, loc("context.suggestion.mcp_servers.title", "MCP descriptions are verbose"),
-                loc("context.suggestion.mcp_servers.detail", "Shorten endpoint descriptions to keep only the key details needed for tool calls."),
-                max(200, Int(Double(mcpServersTokens) * 0.2)))
-        }
-        if supplementalTokens >= 3_000 && supplementalShare >= 20 {
-            add(.info, loc("context.suggestion.supplemental.title", "Supplemental system context share is high"),
-                String(format: loc("context.suggestion.supplemental.detail", "Supplemental context accounts for about %d%%. Narrow data source injection scope if needed."), supplementalShare), 0)
-        }
-        if archivedMessageCount > 0 {
-            add(.info, loc("context.suggestion.archived_messages.title", "Earlier messages folded"),
-                String(format: loc("context.suggestion.archived_messages.detail", "%d earlier messages have been removed from model context while remaining in local history."), archivedMessageCount), 0)
-        }
-        if suggestions.isEmpty && percentage <= 55 {
-            add(.info, loc("context.suggestion.healthy.title", "Context status is healthy"),
-                loc("context.suggestion.healthy.detail", "No compaction needed right now; continue your current workflow."), 0)
-        }
-        return suggestions.sorted { $0.severity.priority != $1.severity.priority ? $0.severity.priority > $1.severity.priority : $0.estimatedSavingsTokens > $1.estimatedSavingsTokens }
-    }
-
-    public var suggestions: [String] {
-        suggestionDetails.map { [$0.title, $0.detail].filter { !$0.isEmpty }.joined(separator: "：") }
-    }
-
-    public static func withoutBreakdown() -> Self {
-        var value = Self(estimatedTokenLimit: 0, totalTokens: 0, percentage: 0, activeMessageTokens: 0, sessionMemoryTokens: 0, longTermMemoryTokens: 0,
-            userPreferencesTokens: 0, mcpServersTokens: 0, uploadedSkillsTokens: 0, uploadedDocumentsTokens: 0, supplementalTokens: 0,
-            activeMessageCount: 0, archivedMessageCount: 0, sessionMemory: "", longTermMemory: "", userPreferences: "", coreAction: "none",
-            mcpServers: [], uploadedSkills: [], uploadedDocuments: [], lastCompactedAt: nil)
-        value.hasEstimatedBreakdown = false
-        return value
-    }
-
-    public func replacingTokenTotals(
-        usedTokens: Int, limitTokens: Int, cacheInputTokens: Int? = nil, cachedInputTokens: Int? = nil, cacheWriteInputTokens: Int? = nil,
-        promptCacheStatus: String? = nil, cacheHitRateBps: UInt16? = nil, cacheReportedRequests: UInt64? = nil, cacheUnreportedRequests: UInt64? = nil,
-        hasCommittedTokenTotals: Bool = true, contextIsEstimated: Bool = false, measuredRequestID: String? = nil,
-        cacheDiagnosticRequestID: String? = nil, cacheDiagnosticAttemptID: String? = nil
-    ) -> ConversationContextUsage {
-        let safeUsed = max(0, usedTokens), safeLimit = max(0, limitTokens)
-        var result = ConversationContextUsage(
-            estimatedTokenLimit: safeLimit, totalTokens: safeUsed,
-            percentage: safeLimit > 0 ? Int(min(100, (Double(safeUsed) / Double(safeLimit) * 100).rounded())) : 0,
-            activeMessageTokens: activeMessageTokens, sessionMemoryTokens: sessionMemoryTokens, longTermMemoryTokens: longTermMemoryTokens,
-            userPreferencesTokens: userPreferencesTokens, mcpServersTokens: mcpServersTokens, uploadedSkillsTokens: uploadedSkillsTokens,
-            uploadedDocumentsTokens: uploadedDocumentsTokens, supplementalTokens: supplementalTokens, activeMessageCount: activeMessageCount,
-            archivedMessageCount: archivedMessageCount, sessionMemory: sessionMemory, longTermMemory: longTermMemory,
-            userPreferences: userPreferences, coreAction: coreAction, mcpServers: mcpServers, uploadedSkills: uploadedSkills,
-            uploadedDocuments: uploadedDocuments, lastCompactedAt: lastCompactedAt
-        )
-        result.cacheInputTokens = cacheInputTokens; result.cachedInputTokens = cachedInputTokens; result.cacheWriteInputTokens = cacheWriteInputTokens
-        result.promptCacheStatus = promptCacheStatus; result.contextIsEstimated = contextIsEstimated; result.measuredRequestID = measuredRequestID
-        result.cacheDiagnosticRequestID = cacheDiagnosticRequestID; result.cacheDiagnosticAttemptID = cacheDiagnosticAttemptID
-        result.cacheHitRateBps = cacheHitRateBps; result.cacheReportedRequests = cacheReportedRequests; result.cacheUnreportedRequests = cacheUnreportedRequests
-        result.hasCommittedTokenTotals = hasCommittedTokenTotals && safeLimit > 0; result.hasEstimatedBreakdown = hasEstimatedBreakdown
-        return result
-    }
 }
 
 nonisolated public struct ContextMemorySearchHit: Identifiable, Equatable, Sendable {
@@ -756,7 +635,6 @@ public final class DefaultContextManager {
     nonisolated private static func contextInput(
         activeMessages: [ConversationMessage],
         components: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue],
         budget: AgentCoreContextPrepareBudget,
         mode: AgentCoreContextPrepareMode,
         existingSummary: String?
@@ -764,7 +642,7 @@ public final class DefaultContextManager {
         AgentCoreContextPrepareInput(messages: activeMessages.map {
             AgentCoreContextPrepareMessage(id: $0.canonicalMessageID, role: $0.role.rawValue, content: $0.text,
                 ephemeral: $0.meta?["ephemeral"] == "true", nolaEphemeral: $0.meta?["_nola_ephemeral"] == "true")
-        }, tools: tools, platform: .ios, components: components,
+        }, platform: .ios, components: components,
             budget: budget, mode: mode, existingSummary: existingSummary)
     }
 
@@ -942,27 +820,6 @@ public final class DefaultContextManager {
             }
         }
         if access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) != true { append(.sessionMemory, "conversation:\(conversation.id.uuidString):session_memory", conversation.sessionMemory) }
-        for item in profile.uploadedSkills where item.enabled {
-            let declaredSummary = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
-            let summary = declaredSummary.isEmpty
-                ? "User-provided instructions for \(item.name). Load this Skill before answering requests that refer to it."
-                : declaredSummary
-            let metadata: [String: Any] = [
-                "schema_version": 1,
-                "type": "available_skill",
-                "name": item.name,
-                "description": String(summary.prefix(512)),
-                "invocation": [
-                    "tool": "skill_invoke",
-                    "arguments": ["skill": item.name]
-                ],
-                "usage_contract": "This entry is metadata, not the Skill instructions. If this Skill is selected, call invocation.tool with invocation.arguments before answering. Use the returned invoked_skill instructions for the task, and do not claim the Skill was used unless that call succeeds."
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys]),
-               let encoded = String(data: data, encoding: .utf8) {
-                append(.skill, "skill:\(item.id)", encoded)
-            }
-        }
         for item in profile.uploadedDocuments where item.enabled && access?.blockedContextKinds.contains(AgentCoreContextComponentKind.document.rawValue) != true {
             append(.document, "document:\(item.id)", item.content)
         }
@@ -990,11 +847,11 @@ public final class DefaultContextManager {
     @concurrent
     nonisolated private static func prepareContext(
         activeMessages: [ConversationMessage], components: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue], budget: AgentCoreContextPrepareBudget, existingSummary: String
+        budget: AgentCoreContextPrepareBudget, existingSummary: String
     ) async throws -> AgentCoreContextPrepareResponse? {
         try Task.checkCancellation()
         let response = AgentCoreContextEngine.contextPrepare(contextInput(
-            activeMessages: activeMessages, components: components, tools: tools, budget: budget,
+            activeMessages: activeMessages, components: components, budget: budget,
             mode: .normal, existingSummary: existingSummary
         ))
         try Task.checkCancellation()
@@ -1004,8 +861,7 @@ public final class DefaultContextManager {
     private func buildOutboundPayload(
         for conversationId: UUID,
         budget: AgentCoreContextPrepareBudget,
-        additionalComponents: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue]
+        additionalComponents: [AgentCoreContextComponent]
     ) async throws -> CorePreparedOutboundPayload {
         let messages = try await history(for: conversationId)
         guard let conversation = try store.getConversation(conversationId: conversationId) else {
@@ -1023,7 +879,6 @@ public final class DefaultContextManager {
         guard let prepared = try await Self.prepareContext(
             activeMessages: activeMessages,
             components: components,
-            tools: tools,
             budget: budget,
             existingSummary: access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) == true ? "" : conversation.sessionMemory
         ) else {
@@ -1040,8 +895,7 @@ public final class DefaultContextManager {
         maxTokens: Int,
         reservedOutputTokens: Int? = nil,
         preserveRecentMessages: Int = 8,
-        additionalComponents: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue]
+        additionalComponents: [AgentCoreContextComponent]
     ) async throws -> CorePreparedOutboundPayload {
         let budget = AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens,
             reservedOutputTokens: reservedOutputTokens, keepRecentMessages: preserveRecentMessages)
@@ -1049,22 +903,19 @@ public final class DefaultContextManager {
             return try await buildOutboundPayload(
                 for: conversationId,
                 budget: budget,
-                additionalComponents: additionalComponents,
-                tools: tools
+                additionalComponents: additionalComponents
             )
         } catch ContextOutboundPreparationError.summaryStillRequired {
             _ = try await compactConversationCore(
                 for: conversationId,
                 budget: budget,
                 force: false,
-                additionalComponents: additionalComponents,
-                tools: tools
+                additionalComponents: additionalComponents
             )
             return try await buildOutboundPayload(
                 for: conversationId,
                 budget: budget,
-                additionalComponents: additionalComponents,
-                tools: tools
+                additionalComponents: additionalComponents
             )
         }
     }
@@ -1179,49 +1030,6 @@ public final class DefaultContextManager {
         return Array(hits.sorted { $0.score != $1.score ? $0.score > $1.score : ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }.prefix(safeLimit))
     }
 
-    public func estimateContextUsage(for conversationId: UUID, maxTokens: Int) async throws -> ConversationContextUsage {
-        try await estimateContextUsage(for: conversationId, budget: .init(contextWindowTokens: maxTokens))
-    }
-
-    func estimateContextUsage(for conversationId: UUID, budget: AgentCoreContextPrepareBudget) async throws -> ConversationContextUsage {
-        let messages = try await history(for: conversationId)
-        guard let conversation = try store.getConversation(conversationId: conversationId) else {
-            return ConversationContextUsage(estimatedTokenLimit: budget.promptTokenLimit ?? budget.contextWindowTokens ?? 0, totalTokens: 0, percentage: 0, activeMessageTokens: 0, sessionMemoryTokens: 0, longTermMemoryTokens: 0,
-                userPreferencesTokens: 0, mcpServersTokens: 0, uploadedSkillsTokens: 0, uploadedDocumentsTokens: 0, supplementalTokens: 0,
-                activeMessageCount: 0, archivedMessageCount: 0, sessionMemory: "", longTermMemory: "", userPreferences: "", coreAction: "ready",
-                mcpServers: [], uploadedSkills: [], uploadedDocuments: [], lastCompactedAt: nil)
-        }
-        let profile = profileStore.loadProfile()
-        let archivedIDs = archivedMessageIDs(in: conversation)
-        let activeMessages = messages.filter { !archivedIDs.contains($0.canonicalMessageID) }
-        let archivedCount = messages.count - activeMessages.count
-        let access = try (store as? LocalConversationStore)?.conversationAccess(for: conversation.id)
-        let usageComponents = try await coreComponents(conversation: conversation, profile: profile, access: access)
-        guard let prepared = try await Self.prepareContext(
-            activeMessages: activeMessages, components: usageComponents, tools: [],
-            budget: budget,
-            existingSummary: access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) == true ? "" : conversation.sessionMemory
-        ) else { throw ContextOutboundPreparationError.coreUnavailable }
-        func componentTokens(_ kinds: Set<AgentCoreContextComponentKind>) -> Int {
-            prepared.componentMetrics.filter { kinds.contains($0.kind) }.reduce(0) { $0 + $1.usedTokens }
-        }
-        let activeMessageTokens = max(0, prepared.metrics.messageTokens - prepared.componentMetrics.reduce(0) { $0 + $1.usedTokens })
-        let sessionTokens = componentTokens([.sessionMemory]), longTermTokens = componentTokens([.memory]), prefTokens = componentTokens([.userPreference])
-        let mcpTokens = componentTokens([.mcp]), skillTokens = componentTokens([.skill]), docTokens = componentTokens([.document])
-        let suppTokens = componentTokens([.system, .promptTemplate, .personalIntelligence, .attachment, .webRetrieval, .platformData])
-        let totalTokens = prepared.metrics.totalPromptTokens, tokenLimit = prepared.metrics.promptTokenLimit
-        let percentage = tokenLimit > 0 ? min(100, Int((Double(totalTokens) / Double(tokenLimit)) * 100.0)) : 0
-        return ConversationContextUsage(
-            estimatedTokenLimit: tokenLimit, totalTokens: totalTokens, percentage: percentage, activeMessageTokens: activeMessageTokens,
-            sessionMemoryTokens: sessionTokens, longTermMemoryTokens: longTermTokens, userPreferencesTokens: prefTokens, mcpServersTokens: mcpTokens,
-            uploadedSkillsTokens: skillTokens, uploadedDocumentsTokens: docTokens, supplementalTokens: suppTokens,
-            activeMessageCount: activeMessages.count, archivedMessageCount: archivedCount, sessionMemory: conversation.sessionMemory,
-            longTermMemory: profile.longTermMemory, userPreferences: profile.userPreferences, coreAction: prepared.action,
-            mcpServers: profile.mcpServers, uploadedSkills: profile.uploadedSkills, uploadedDocuments: profile.uploadedDocuments,
-            lastCompactedAt: conversation.lastCompactedAt
-        )
-    }
-
     public func updateSessionMemory(for conversationId: UUID, sessionMemory: String) async throws {
         try Task.checkCancellation()
         guard let contextStore = store as? ConversationContextStore else { throw ContextOutboundPreparationError.coreUnavailable }
@@ -1229,13 +1037,12 @@ public final class DefaultContextManager {
         try contextStore.replaceContextSummary(source: source, summary: sessionMemory)
     }
 
-    public func compactConversation(for conversationId: UUID, maxTokens: Int, preserveRecentMessages: Int = 8, force: Bool = true) async throws -> ConversationContextUsage {
+    public func compactConversation(for conversationId: UUID, maxTokens: Int, preserveRecentMessages: Int = 8, force: Bool = true) async throws {
         try await compactConversationCore(
             for: conversationId,
             budget: AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens, keepRecentMessages: preserveRecentMessages),
             force: force,
-            additionalComponents: [],
-            tools: []
+            additionalComponents: []
         )
     }
 
@@ -1243,16 +1050,13 @@ public final class DefaultContextManager {
         for conversationId: UUID,
         budget: AgentCoreContextPrepareBudget,
         force: Bool,
-        additionalComponents: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue]
-    ) async throws -> ConversationContextUsage {
+        additionalComponents: [AgentCoreContextComponent]
+    ) async throws {
         try Task.checkCancellation()
         guard let contextStore = store as? LocalConversationStore else { throw ContextOutboundPreparationError.coreUnavailable }
-        guard let maxTokens = budget.contextWindowTokens else { throw ContextOutboundPreparationError.cannotFit }
+        guard budget.contextWindowTokens != nil else { throw ContextOutboundPreparationError.cannotFit }
         let source = try contextStore.prepareContextCompaction(conversationId: conversationId)
-        guard let conversation = try store.getConversation(conversationId: conversationId) else {
-            return try await estimateContextUsage(for: conversationId, maxTokens: maxTokens)
-        }
+        guard let conversation = try store.getConversation(conversationId: conversationId) else { return }
 
         let allMessages = try await history(for: conversationId)
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
@@ -1265,16 +1069,14 @@ public final class DefaultContextManager {
             access: access
         ) + additionalComponents
         func maintenanceInput(_ messages: [ConversationMessage], summary: String?) -> AgentCoreContextPrepareInput {
-            Self.contextInput(activeMessages: messages, components: components, tools: tools, budget: budget,
+            Self.contextInput(activeMessages: messages, components: components, budget: budget,
                          mode: force ? .forceSummary : .normal,
                          existingSummary: summary)
         }
         let plan = try contextStore.prepareContextMaintenance(source: source,
             input: maintenanceInput(activeMessages, summary: access.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) ? "" : conversation.sessionMemory))
         let prepared = plan.output
-        if prepared.action == "ready" {
-            return try await estimateContextUsage(for: conversationId, maxTokens: maxTokens)
-        }
+        if prepared.action == "ready" { return }
         if prepared.action == "cannot_fit" {
             throw ContextOutboundPreparationError.cannotFit
         }
@@ -1299,7 +1101,5 @@ public final class DefaultContextManager {
             .filter { !existingArchivedIDs.contains($0.canonicalMessageID) }
         try contextStore.commitContextMaintenance(plan: plan, validatedSource: validatedSource,
             currentInput: maintenanceInput(currentMessages, summary: try contextStore.conversationAccess(for: conversationId).blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) ? "" : current.sessionMemory), summary: summary)
-
-        return try await estimateContextUsage(for: conversationId, maxTokens: maxTokens)
     }
 }

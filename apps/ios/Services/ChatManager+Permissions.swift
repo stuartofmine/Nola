@@ -363,51 +363,42 @@ extension ChatManager {
 
     /// A device source grant is local to the verified host and this submission.
     /// Re-read the persisted switch at each boundary, including after OS reads.
-    func sourceEgress(model: ModelInfo, identity: AgentCoreExpectedIdentity) -> IOSAgentResultEgressAuthorization? {
-        guard !Task.isCancelled, hybridDeviceToolsEnabled, hybridDeviceCapabilities.contains("data_sources"),
+    func sharesSources(model: ModelInfo, hostID: String, sessionID: String) -> Bool {
+        guard !Task.isCancelled, hybridDeviceToolsEnabled, hybridDeviceCapabilities.contains(AgentCoreCapability.dataSources.rawValue),
               UIApplication.shared.applicationState == .active,
-              let host = identity.hostId, let session = identity.sessionId,
-              let owner = currentConversationId, UUID(uuidString: session) == owner,
-              let settings = try? IOSHybridCapabilitySettings.load(store: container.applicationRuntime),
-              settings.allowsDataSources(for: model, hostID: host) else { return nil }
-        return .explicitUserApproval(identity: identity, userApproved: true)
+              let owner = currentConversationId, UUID(uuidString: sessionID) == owner,
+              let settings = try? IOSHybridCapabilitySettings.load(store: container.applicationRuntime) else { return false }
+        return settings.allowsDataSources(for: model, hostID: hostID)
     }
 
-    func advertiseDeviceSources(in payload: inout [String: Any], model: ModelInfo,
-                                identity: AgentCoreExpectedIdentity) throws -> [String: Set<String>] {
-        guard let host = identity.hostId, let client = identity.clientId, let owner = identity.sessionId,
-              payload["expected_host_id"] as? String == host, payload["client_id"] as? String == client,
-              let session = payload["conversationId"] as? String, AppleRemoteHostAPI.sameOwner(session, owner),
-              sourceEgress(model: model, identity: identity) != nil
+    /// What this phone offers the computer for this turn: the abilities the person switched on and, with
+    /// their own consent, the data sources of the chat. Core names and describes them.
+    func advertiseDeviceTools(in payload: inout [String: Any], model: ModelInfo,
+                              owner: IOSRemoteSubmissionIdentity) throws -> [String: Set<String>] {
+        guard hybridDeviceToolsEnabled, !hybridDeviceCapabilities.isEmpty, UIApplication.shared.applicationState == .active,
+              payload["expected_host_id"] as? String == owner.source_host_id, payload["client_id"] as? String == owner.client_id,
+              let session = payload["conversationId"] as? String, AppleRemoteHostAPI.sameOwner(session, owner.conversation_id)
         else { return [:] }
+        let sources = sharesSources(model: model, hostID: owner.source_host_id, sessionID: owner.conversation_id)
         let adapter = IOSDataSourceTools(fetcher: container.urlFetcher, model: model.coreName,
-                                         health: IOSHealthTool(container: container), hostID: host)
-        let tools = try adapter.schemas(owner: session, runtime: container.applicationRuntime)
+                                         health: IOSHealthTool(container: container), hostID: owner.source_host_id)
+        let tools = try adapter.offers(owner: session, runtime: container.applicationRuntime, capabilities: hybridDeviceCapabilities, sources: sources)
         guard !tools.isEmpty else { return [:] }
         var offered: [String: Set<String>] = [:]
-        for tool in tools {
+        for tool in tools where tool["capability"] as? String == AgentCoreCapability.dataSources.rawValue {
             guard let name = tool["name"] as? String, let ids = tool["source_ids"] as? [String],
                   !ids.isEmpty, offered[name] == nil else { throw IOSApplicationRuntimeError.invalidResponse }
             offered[name] = Set(ids)
         }
-        var bridge = payload["device_bridge"] as? [String: Any] ?? [:]
-        let legacy = bridge["tools"] as? [[String: Any]] ?? []
-        bridge["protocol_version"] = 1
-        bridge["host_id"] = host
-        bridge["client_id"] = client
-        bridge["session_id"] = session
-        bridge["allow_result_egress"] = true
-        bridge["tools"] = legacy + tools.map { tool in
-            var row = tool
-            row["allow_result_egress"] = true
-            return row
-        }
-        payload["device_bridge"] = bridge
+        payload["device_bridge"] = [
+            "protocol_version": 1, "host_id": owner.source_host_id, "client_id": owner.client_id, "session_id": session,
+            "allow_result_egress": true, "tools": tools.map { $0.merging(["allow_result_egress": true]) { _, new in new } },
+        ] as [String: Any]
         return offered
     }
 
     func sourceToolResult(_ request: HostDeviceToolRequest, model: ModelInfo, offeredIDs: Set<String>, approved: Bool) async -> [String: Any] {
-        let identity = AgentCoreExpectedIdentity(hostId: request.hostId, clientId: request.clientId, sessionId: request.sessionId)
+        func allowed() -> Bool { sharesSources(model: model, hostID: request.hostId, sessionID: request.sessionId) }
         var payload: [String: Any] = [
             "protocol_version": request.protocolVersion, "nonce": request.nonce, "request_id": request.id,
             "host_id": request.hostId, "client_id": request.clientId, "session_id": request.sessionId,
@@ -416,13 +407,11 @@ extension ChatManager {
             "error_code": "permission_denied", "error": String(localized: "permission.denied")
         ]
         guard approved, request.isCurrent, let tool = IOSDataSourceTools.Tool(rawValue: request.toolName),
-              let grant = sourceEgress(model: model, identity: identity),
-              let args = try? request.arguments.foundationValue() else { return payload }
+              allowed(), let args = try? request.arguments.foundationValue() else { return payload }
         let adapter = IOSDataSourceTools(fetcher: container.urlFetcher, model: model.coreName,
                                          health: IOSHealthTool(container: container), hostID: request.hostId, offeredIDs: offeredIDs)
         let reply = await adapter.respond(tool, owner: request.sessionId, runtime: container.applicationRuntime, arguments: args)
-        guard request.isCurrent, grant.expiresAtMs > Int64(Date().timeIntervalSince1970 * 1_000),
-              sourceEgress(model: model, identity: identity) != nil else { return payload }
+        guard request.isCurrent, allowed() else { return payload }
         guard reply["is_error"] as? Bool == false, let output = reply["output"] as? [String: Any] else {
             payload["error_code"] = reply["error_code"] as? String ?? "source_unavailable"
             payload["error"] = reply["error"] as? String ?? String(localized: "data_sources.inline.unavailable.title")
@@ -435,98 +424,31 @@ extension ChatManager {
         return payload
     }
 
-    struct PreparedHybridDeviceTool {
-        let plan: AgentCorePreparedToolPlan
-        let resolvedTool: AgentCoreResolvedTool
-        let permission: IOSAgentPermissionRequest
+    /// What a computer asks for, if the person lends it to this computer.
+    func lentCapability(_ request: HostDeviceToolRequest) -> AgentCoreCapability? {
+        guard hybridDeviceToolsEnabled, UIApplication.shared.applicationState == .active,
+              let capability = request.capability, capability != .dataSources,
+              hybridDeviceCapabilities.contains(capability.rawValue) else { return nil }
+        return capability
     }
 
-    func prepareHybridDeviceTool(_ request: HostDeviceToolRequest) -> PreparedHybridDeviceTool? {
-        if let reader = IOSDataSourceTools.Tool(rawValue: request.toolName) {
-            guard reader == .calendar, !hybridDeviceCapabilities.contains("data_sources"),
-                  hybridDeviceCapabilities.contains("calendar") else { return nil }
+    func executeHybridDeviceTool(_ request: HostDeviceToolRequest, capability: AgentCoreCapability) async -> IOSAgentHostCallResult {
+        func refused(_ reason: String) -> IOSAgentHostCallResult {
+            IOSAgentHostCallResult(callId: request.id, output: .object(["error": .string(reason)]), isError: true)
         }
-        let identity = AgentCoreExpectedIdentity(
-            hostId: request.hostId,
-            clientId: request.clientId,
-            sessionId: request.sessionId
-        )
-        let resultEgressAuthorization = IOSAgentResultEgressAuthorization.explicitUserApproval(
-            identity: identity,
-            userApproved: hybridDeviceToolsEnabled
-        )
-        guard let plan = try? AgentCoreToolCatalog.prepareBoundPlan(
-            for: .hybrid,
-            expectedIdentity: identity,
-            isForeground: UIApplication.shared.applicationState == .active,
-            allowedCapabilities: hybridDeviceCapabilities.subtracting(["data_sources"]),
-            resultEgressAuthorization: resultEgressAuthorization,
-            scopedGrants: agentCorePermissionBroker.scopedGrants
-        ),
-        let resolved = plan.resolvedTool(
-            id: request.toolName,
-            route: "device",
-            hostId: request.hostId,
-            clientId: request.clientId,
-            sessionId: request.sessionId
-        ),
-        let permission = IOSAgentPermissionRequest(
-            requestId: request.id,
-            allowConversation: false,
-            callId: request.id,
-            resolvedTool: resolved,
-            plan: plan,
-            rationale: "Requested by paired host \(request.hostId)",
-            scope: request.argsPreview
-        ) else { return nil }
-        return PreparedHybridDeviceTool(plan: plan, resolvedTool: resolved, permission: permission)
-    }
-
-    func executeHybridDeviceTool(
-        _ request: HostDeviceToolRequest,
-        prepared: PreparedHybridDeviceTool
-    ) async -> IOSAgentHostCallResult {
-        let permission = prepared.permission
-        let outcome = await agentCorePermissionBroker.resolve(permission, userApproved: true)
-        let grant: AgentCoreJSONValue?
-        switch outcome {
-        case .decision(_, let decision):
-            guard decision != .deny else {
-                return IOSAgentHostCallResult(
-                    callId: request.id,
-                    output: .object(["error": .string("System permission denied")]),
-                    isError: true
-                )
-            }
-            grant = nil
-        case .scopedResourceGranted(_, let value):
-            grant = value
+        let permission = IOSAgentPermissionRequest(request, capability: capability)
+        var grant: AgentCoreJSONValue?
+        switch await agentCorePermissionBroker.resolve(permission) {
+        case .decision(_, .deny): return refused("System permission denied")
+        case .decision: break
+        case .scopedResourceGranted(_, let value): grant = value
         case .requiresScopedResource:
             localAgentScopedResourceRequest = permission
-            grant = await withCheckedContinuation { continuation in
-                bridgeScopedResourceContinuation = continuation
-            }
-            guard grant != nil else {
-                return IOSAgentHostCallResult(
-                    callId: request.id,
-                    output: .object(["error": .string("No document was selected")]),
-                    isError: true
-                )
-            }
-        case .unavailable(_, let reason):
-            return IOSAgentHostCallResult(
-                callId: request.id,
-                output: .object(["error": .string(reason)]),
-                isError: true
-            )
+            grant = await withCheckedContinuation { bridgeScopedResourceContinuation = $0 }
+            if grant == nil { return refused("No document was selected") }
         }
-        return await agentCoreHostExecutor.executeBridge(
-            callId: request.id,
-            arguments: request.arguments,
-            grant: grant,
-            resolvedTool: prepared.resolvedTool,
-            plan: prepared.plan
-        )
+        return await agentCoreHostExecutor.execute(callId: request.id, toolName: request.toolName, capability: capability,
+                                                   arguments: request.arguments, grant: grant)
     }
 
     func deviceToolResultPayload(

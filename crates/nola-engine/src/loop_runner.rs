@@ -947,6 +947,13 @@ impl AgentEngine {
         if self.registry.get("read_file").is_some() {
             crate::project_instructions::refresh(&mut cfg.frozen_system_blocks, &ctx.workspace_root);
         }
+        // A route that receives only the chat text gets no tools, so it hears nothing about them.
+        if !cfg.route.receives_only_chat_text() {
+            for block in self.registry.briefings(&ctx.clone().with_session_id(session_id.clone())) {
+                cfg.frozen_system_blocks.retain(|b| b.id != block.id);
+                cfg.frozen_system_blocks.push(block);
+            }
+        }
         cfg.frozen_system_blocks.retain(|b| b.id != "host_calendar");
         cfg.frozen_system_blocks.push(FrozenSystemBlock {
             id: "host_calendar".into(),

@@ -22,11 +22,6 @@ data class AndroidTurnModelSnapshot(
     internal val openAiConfig: OpenAiProvider.Config? = null,
 )
 
-/** Tool authority remains in Core; the model sees schemas only when its route supports calls. */
-internal fun AndroidTurnModelSnapshot.modelFacingTools(plannedTools: List<JsonElement>): List<JsonElement> =
-    if (!model.executionCapabilities.toolCalls) emptyList()
-    else plannedTools
-
 internal fun cloudTurnModelSnapshot(
     model: ModelInfo,
     parameters: ModelParameters,

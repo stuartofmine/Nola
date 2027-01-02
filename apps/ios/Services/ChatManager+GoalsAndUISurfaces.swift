@@ -107,14 +107,6 @@ extension ChatManager {
     }
 
 
-    func enabledLocalSkillSnapshots() -> [IOSAgentSkillSnapshot] {
-        container.chatMemoryProfileStore.loadProfile().uploadedSkills.filter(\.enabled).map {
-            IOSAgentSkillSnapshot(id: $0.id.uuidString, name: $0.name, summary: $0.description,
-                instructions: $0.content, version: $0.version, requiredTools: $0.requiredTools ?? [],
-                validationSteps: $0.validationSteps ?? [], packageReference: $0.packageReference)
-        }
-    }
-
     func controlLocalGoal(_ control: AppleGoalControl?) async throws -> Bool {
         guard let owner = currentConversationId, isConversationExecution,
               let control else { throw AppleGoalControlOutbox.Failure.invalidIntent }

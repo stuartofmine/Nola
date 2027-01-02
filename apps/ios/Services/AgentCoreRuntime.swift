@@ -29,13 +29,6 @@ nonisolated public enum AgentCoreInputOrigin: String, Codable, Sendable {
     }
 }
 
-nonisolated public enum AgentCoreInputSubmissionError: LocalizedError, Equatable {
-    case unsupportedOrigin(AgentCoreInputOrigin)
-    public var errorDescription: String? {
-        switch self { case .unsupportedOrigin(let origin): "Agent input origin cannot start this turn: \(origin.rawValue)" }
-    }
-}
-
 nonisolated public enum AgentCoreCapability: String, Codable, Sendable {
     case skillContext = "skill_context", none
     case dataSources = "data_sources"
@@ -166,25 +159,6 @@ nonisolated public struct AgentCoreRuntimeConfig: Codable, Sendable {
         case promptFragmentIds = "prompt_fragment_ids", stablePromptFragmentDigests = "stable_prompt_fragment_digests"
         case maxIterations = "max_iterations", contextWindowTokens = "context_window_tokens", reservedOutputTokens = "reserved_output_tokens"
         case grantedCapabilities = "granted_capabilities", permissionProfile = "permission_profile"
-    }
-}
-
-nonisolated public struct AgentCoreEvent: Codable, Sendable {
-    public let type: String
-    public let phase, sessionId, turnId, requestId, callId, toolName, authorization, rationale, scope, content, thinking, reason, code, message: String?
-    public let iteration, estimatedContextTokens, contextWindowTokens, reservedOutputTokens: Int?
-    public let messages: [AgentCoreMessage]?
-    public let tools: [AgentCoreJSONValue]?
-    public let capability: AgentCoreCapability?
-    public let arguments, grant: AgentCoreJSONValue?
-    public let isError, cancelled: Bool?
-    public let decision: AgentCorePermissionDecision?
-
-    enum CodingKeys: String, CodingKey {
-        case type, phase, iteration, messages, tools, capability, authorization, rationale, scope, decision, arguments, grant, content, thinking, reason, code, message
-        case sessionId = "session_id", turnId = "turn_id", estimatedContextTokens = "estimated_context_tokens"
-        case contextWindowTokens = "context_window_tokens", reservedOutputTokens = "reserved_output_tokens"
-        case requestId = "request_id", callId = "call_id", toolName = "tool_name", isError = "is_error", cancelled
     }
 }
 
@@ -381,44 +355,6 @@ nonisolated public struct AgentCorePendingPermissionRequest: Codable, Sendable {
     }
 }
 
-nonisolated public struct AgentCoreContextPlanInput: Codable, Sendable {
-    public var contextWindowTokens, tokenThreshold, promptTokenLimit: Int?
-    public var reservedOutputTokens, estimatedTokens, messageCount, thresholdPercent, keepRecentMessages, minMessagesBeforeCompaction: Int
-    public var adaptiveLongHistory: Bool
-
-    public init(
-        contextWindowTokens: Int?, tokenThreshold: Int? = nil, promptTokenLimit: Int? = nil,
-        reservedOutputTokens: Int = 4_096, estimatedTokens: Int, messageCount: Int,
-        thresholdPercent: Int = 60, keepRecentMessages: Int = 8, minMessagesBeforeCompaction: Int = 4, adaptiveLongHistory: Bool = true
-    ) {
-        self.contextWindowTokens = contextWindowTokens; self.tokenThreshold = tokenThreshold; self.promptTokenLimit = promptTokenLimit
-        self.reservedOutputTokens = reservedOutputTokens; self.estimatedTokens = estimatedTokens; self.messageCount = messageCount
-        self.thresholdPercent = thresholdPercent; self.keepRecentMessages = keepRecentMessages
-        self.minMessagesBeforeCompaction = minMessagesBeforeCompaction; self.adaptiveLongHistory = adaptiveLongHistory
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case contextWindowTokens = "context_window_tokens", tokenThreshold = "token_threshold", promptTokenLimit = "prompt_token_limit"
-        case reservedOutputTokens = "reserved_output_tokens", estimatedTokens = "estimated_tokens", messageCount = "message_count"
-        case thresholdPercent = "threshold_percent", keepRecentMessages = "keep_recent_messages"
-        case minMessagesBeforeCompaction = "min_messages_before_compaction", adaptiveLongHistory = "adaptive_long_history"
-    }
-}
-
-nonisolated public struct AgentCoreContextPlan: Codable, Sendable {
-    public let shouldCompact, hardLimitReached: Bool
-    public let triggerTokens, promptTokenLimit, targetTokens, keepRecentMessages, archiveMessageCount: Int
-    public let usagePercent: Double?
-    public let reason: String
-
-    enum CodingKeys: String, CodingKey {
-        case reason
-        case shouldCompact = "should_compact", hardLimitReached = "hard_limit_reached", triggerTokens = "trigger_tokens"
-        case promptTokenLimit = "prompt_token_limit", targetTokens = "target_tokens", keepRecentMessages = "keep_recent_messages"
-        case archiveMessageCount = "archive_message_count", usagePercent = "usage_percent"
-    }
-}
-
 nonisolated public enum AgentCoreContextPrepareMode: String, Codable, Sendable {
     case normal, contextLimitRecovery = "context_limit_recovery", forceSummary = "force_summary"
 }
@@ -561,19 +497,6 @@ nonisolated public enum AgentCoreRuntimeError: LocalizedError {
 }
 
 nonisolated public enum AgentCoreContextEngine {
-    public static func contextPlan(_ input: AgentCoreContextPlanInput) -> AgentCoreContextPlan? {
-#if canImport(NolaCore)
-        guard nola_core_context_engine_abi_version() == 1,
-              let data = try? AppleJSONCodec.encoder.encode(input),
-              let pointer = data.withUnsafeBytes({ nola_core_context_plan($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }) else { return nil }
-        defer { nola_core_free_c_string(pointer) }
-        guard let json = String(validatingUTF8: pointer) else { return nil }
-        return try? AppleJSONCodec.decoder.decode(AgentCoreContextPlan.self, from: Data(json.utf8))
-#else
-        return nil
-#endif
-    }
-
     public static func contextPrepare(_ input: AgentCoreContextPrepareInput) -> AgentCoreContextPrepareResponse? {
         AppleContextPreparation.prepare(input, as: AgentCoreContextPrepareResponse.self)
     }

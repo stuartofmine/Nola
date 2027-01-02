@@ -145,16 +145,7 @@
     <string name="chat_context_tab_overview">Обзор</string>
     <string name="chat_context_tab_knowledge">Знания</string>
     <string name="chat_context_tab_tools">Инструменты</string>
-    <string name="chat_metric_active">Активно</string>
-    <string name="chat_metric_session">Сессия</string>
-    <string name="chat_metric_long_term">Долгосрочно</string>
-    <string name="chat_metric_preferences">Предпочтения</string>
-    <string name="chat_metric_mcp">MCP</string>
-    <string name="chat_metric_skills">Навыки</string>
-    <string name="chat_metric_documents">Документы</string>
     <string name="chat_metric_data_sources">Источники данных</string>
-    <string name="chat_metric_scaffold">Каркас</string>
-    <string name="chat_tokens_estimate_format">~%1$d токенов</string>
     <string name="chat_raw_memory_search">Поиск в сырой памяти</string>
     <string name="chat_memory_search_placeholder">Поиск ключевых слов в сжатых снимках...</string>
     <string name="chat_score_format">Оценка %1$s</string>
@@ -265,7 +256,6 @@
     <string name="settings_notification_permissions_allowed">Разрешены Android</string>
     <string name="settings_notification_permissions_blocked">Заблокированы в настройках Android</string>
     <string name="settings_response_style">Стиль ответа</string>
-    <string name="settings_agent_mode">Режим агента</string>
     <string name="settings_data_management">Управление данными</string>
     <string name="settings_local_data_size">Размер локальных данных</string>
     <string name="settings_export_data">Экспорт читаемого архива</string>
@@ -651,7 +641,6 @@
     <string name="chat_task_guidance_send">Отправить указание</string>
     <string name="chat_task_cancel">Отменить задачу</string>
     <string name="models_web_host_setup_title">Ввести адрес и токен</string>
-    <string name="models_web_host_setup_start">В разделе «Подключения» в Nola на компьютере разрешите управление с других устройств и создайте QR-код для телефона.</string>
     <string name="models_web_host_checking">Проверка компьютера…</string>
     <string name="models_save_and_verify">Проверить и подключиться</string>
     <string name="models_cancel_host_verification">Отменить проверку</string>
@@ -925,7 +914,6 @@
     <string name="expert_mention_needs_text">Напишите, что вы хотите поручить эксперту.</string>
     <string name="expert_mention_plain">Оставить как обычный текст</string>
     <string name="expert_mention_upgrade_host">Обновите подключённый хост, чтобы упоминать экспертов. Также можно отправить обычный текст.</string>
-    <string name="chat_permission_install_github_skill">Скачать навык из %1$s и включить его для будущих чатов на этом телефоне.</string>
     <string name="harness_plugins">Плагины</string>
     <string name="harness_device_note">Подключите компьютер, на котором работают плагины, чтобы пользоваться ими здесь.</string>
     <string name="harness_connect">Подключить компьютер</string>
@@ -1430,7 +1418,6 @@
     <string name="chat_setup_title">Как вы хотите общаться?</string>
     <string name="chat_setup_host">Подключиться к Nola на компьютере</string>
     <string name="chat_setup_host_body">Пишите с телефона. Задачи выполняются на компьютере.</string>
-    <string name="models_web_host_setup_lan">В одной доверенной сети можно также ввести адрес компьютера и токен доступа или вставить настройки подключения.</string>
     <string name="models_web_host_clear_link">Очистить ссылку</string>
     <string name="models_presets_unavailable">Список провайдеров недоступен. Можно ввести адрес вручную.</string>
     <string name="models_key_needed">Введите API-ключ провайдера, чтобы увидеть доступные модели.</string>

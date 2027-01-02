@@ -393,17 +393,7 @@ fun ChatContextScreen(
                                         else -> R.string.chat_cache_unknown
                                     })
                                 }
-                                val b = contextUsage.breakdown
                                 val metrics = buildList {
-                                    add(stringResource(R.string.chat_metric_active) to b.messages.toString())
-                                    add(stringResource(R.string.chat_metric_session) to b.sessionMemory.toString())
-                                    add(stringResource(R.string.chat_metric_long_term) to b.longTermMemory.toString())
-                                    add(stringResource(R.string.chat_metric_preferences) to b.userPreferences.toString())
-                                    add(stringResource(R.string.chat_metric_mcp) to b.mcpTools.toString())
-                                    add(stringResource(R.string.chat_metric_skills) to b.uploadedSkills.toString())
-                                    add(stringResource(R.string.chat_metric_documents) to b.uploadedDocuments.toString())
-                                    add(stringResource(R.string.chat_metric_data_sources) to b.dataSources.toString())
-                                    add(stringResource(R.string.chat_metric_scaffold) to b.scaffold.toString())
                                     cacheStatus?.let { add(stringResource(R.string.chat_metric_prompt_cache) to it) }
                                     contextUsage.cachedInputTokens?.let { add(stringResource(R.string.chat_metric_cache_read) to it.toString()) }
                                     contextUsage.cacheWriteInputTokens?.let { add(stringResource(R.string.chat_metric_cache_write) to it.toString()) }
@@ -417,31 +407,6 @@ fun ChatContextScreen(
                                             }
                                         }
                                         repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
-                                    }
-                                }
-                            }
-                            if (contextUsage.suggestions.isNotEmpty()) {
-                                Spacer(Modifier.height(NolaSpacing.md))
-                                contextUsage.suggestions.forEach { suggestion ->
-                                    val tint = when (suggestion.severity) { "high" -> NolaColors.danger; "medium" -> NolaColors.warning; else -> NolaColors.primary }
-                                    Card(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                        colors = CardDefaults.cardColors(containerColor = tint.copy(alpha = 0.08f)),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
-                                        shape = RoundedCornerShape(NolaRadius.card),
-                                    ) {
-                                        Column(Modifier.padding(12.dp)) {
-                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Text(suggestion.title, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                                if (suggestion.estimatedSavingsTokens > 0) {
-                                                    Text(stringResource(R.string.chat_tokens_estimate_format, suggestion.estimatedSavingsTokens), style = MaterialTheme.typography.bodySmall, color = muted)
-                                                }
-                                            }
-                                            if (suggestion.detail.isNotEmpty()) {
-                                                Spacer(Modifier.height(4.dp))
-                                                Text(suggestion.detail, style = MaterialTheme.typography.bodySmall, color = muted)
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -910,19 +875,16 @@ internal data class ContextDonutBreakdown(
 
 internal fun computeContextDonutBreakdown(usage: ContextUsage): ContextDonutBreakdown {
     val b = usage.breakdown
-    val rawSystem = (b.scaffold + b.userPreferences).coerceAtLeast(0)
-    val rawTools = (b.mcpTools + b.uploadedSkills + b.dataSources).coerceAtLeast(0)
-    val rawMemory = (b.sessionMemory + b.longTermMemory + b.uploadedDocuments).coerceAtLeast(0)
-    val rawHistory = b.messages.coerceAtLeast(0)
-    val breakdownSum = rawSystem + rawTools + rawMemory + rawHistory
-    val historyTokens = if (breakdownSum == 0 && usage.totalTokens > 0) usage.totalTokens else rawHistory
-    val usedTotal = maxOf(usage.totalTokens, rawSystem + rawTools + rawMemory + historyTokens)
+    // A computer with an earlier version only says how much is used. Then all of it counts as the conversation.
+    val parts = b.system + b.tools + b.memory + b.history
+    val historyTokens = if (parts == 0) usage.totalTokens else b.history
+    val usedTotal = maxOf(usage.totalTokens, parts)
     val denominator = maxOf(usage.maxTokens, usedTotal, 1)
     val remaining = (usage.maxTokens - usedTotal).coerceAtLeast(0)
     return ContextDonutBreakdown(
-        systemTokens = rawSystem,
-        toolsTokens = rawTools,
-        memoryTokens = rawMemory,
+        systemTokens = b.system,
+        toolsTokens = b.tools,
+        memoryTokens = b.memory,
         historyTokens = historyTokens,
         remainingTokens = remaining,
         denominatorTokens = denominator,
@@ -947,9 +909,9 @@ internal fun resolvePromptCacheHitRatePercent(usage: ContextUsage): Double? {
 }
 
 private val ContextSegmentSystemColor = Color(0xFF6366F1)
-private val ContextSegmentToolsColor = Color(0xFF0EA5E9)
-private val ContextSegmentMemoryColor = Color(0xFF10B981)
-private val ContextSegmentHistoryColor = Color(0xFFF59E0B)
+private val ContextSegmentToolsColor = Color(0xFFF97316)
+private val ContextSegmentMemoryColor = Color(0xFF14B8A6)
+private val ContextSegmentHistoryColor = Color(0xFF06B6D4)
 
 @Composable
 private fun ContextStructureDonutSection(contextUsage: ContextUsage) {

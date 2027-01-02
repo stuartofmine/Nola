@@ -198,7 +198,7 @@ internal fun CanonicalActivityCards(
                     if (toolRows.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             toolRows.takeLast(6).forEach { part ->
-                                val title = part.title?.takeIf { it.isNotBlank() } ?: part.capabilityId
+                                val title = part.activityLabel()
                                 val target = part.affectedResources.firstOrNull()?.uri?.substringAfterLast('/')
                                 CompactLiveToolRow(
                                     title = title,
@@ -213,8 +213,8 @@ internal fun CanonicalActivityCards(
                     } else if (callRows.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             callRows.takeLast(6).forEach { event ->
-                                val title = event.toolName
-                                val target = event.argsPreview.takeIf { it.isNotBlank() && !title.contains(it, ignoreCase = true) }
+                                val title = hostToolDisplayName(event.toolName)
+                                val target = event.argsPreview.takeIf { it.isNotBlank() && !it.startsWith('{') && !title.contains(it, ignoreCase = true) }
                                 val normalizedStatus = event.status.lowercase()
                                 CompactLiveToolRow(
                                     title = title,

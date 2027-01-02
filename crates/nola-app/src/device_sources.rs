@@ -31,6 +31,9 @@ struct ProjectionInput {
     model: Option<String>,
     host_id: Option<String>,
     call: Option<Call>,
+    /// What the phone can do besides reading its sources, for the chat on the computer `host_id`.
+    #[serde(default)]
+    capabilities: Ids,
 }
 
 #[derive(Deserialize)]
@@ -92,7 +95,7 @@ fn local_records(
 /// Called from the native runtime both during discovery and on the device
 /// immediately before and after a read. Never export paths, contents or secrets.
 pub(crate) fn project(store: &Store, input: &Value) -> Result<Value, Failure> {
-    let ProjectionInput { conversation_id, platform, available, model, host_id, mut call } =
+    let ProjectionInput { conversation_id, platform, available, model, host_id, mut call, capabilities } =
         serde_json::from_value(input.clone()).map_err(|_| invalid())?;
     if conversation_id.trim().is_empty() { return Err(invalid()); }
     let owner = crate::runtime_state::resolve_canonical_session_id(store, &conversation_id);
@@ -149,6 +152,9 @@ pub(crate) fn project(store: &Store, input: &Value) -> Result<Value, Failure> {
         }));
     }
     if call.is_some() && tools.is_empty() { return Err(unavailable()); }
+    if call.is_none() && host_id.is_some() {
+        tools.extend(crate::device_bridge::Declaration::actions(&capabilities, true).iter().map(|action| action.offer()));
+    }
     response["tools"] = Value::Array(tools);
     Ok(response)
 }

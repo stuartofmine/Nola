@@ -36,15 +36,6 @@ private val EXPERT_READ_OPS = setOf("directory", "role_templates", "read", "for_
 private val EXPERT_WRITE_OPS = setOf("rejoin", "configure_agent")
 private val EXPERT_HISTORY_OPS = setOf("child_conversations", "child_history", "for_conversation")
 
-fun interface WebAgentDeviceToolResolver {
-    fun resolve(
-        allowedCapabilities: Set<String>,
-        identity: AgentCoreRuntimeIdentity,
-        resultEgressAuthorized: Boolean,
-        permissionMode: AndroidAgentPermissionMode,
-    ): List<JsonElement>
-}
-
 @Singleton
 class WebAgentProvider @Inject constructor(
     internal val webHostApi: WebHostApiService,
@@ -329,9 +320,9 @@ class WebAgentProvider @Inject constructor(
     }
 
     fun prepareAgentRequest(
-        input: ModelInput, conversationId: String? = null, agentMode: Boolean = true,
+        input: ModelInput, conversationId: String? = null,
         responseStyle: String = "casual", customSystemPrompt: String = "", nativeAppHostId: String = "",
-        hybridDeviceToolsEnabled: Boolean = false, hybridDeviceCapabilities: Set<String> = emptySet(),
+        deviceTools: List<JsonObject> = emptyList(),
         executionBackend: String? = "nola", submissionId: String,
         currentUserDisplayText: String? = null, configuration: Config? = config,
         expectedConfigurationRevision: Long? = null, expectedParentMessageId: String? = null,
@@ -339,15 +330,14 @@ class WebAgentProvider @Inject constructor(
         expertMentions: JsonObject? = null, expertSourceEpoch: String? = null,
         mainAgentDispatch: Boolean = true, uiAction: JsonObject? = null, queuedMessageId: String? = null, replacement: JsonObject? = null,
         replacementResourceIds: List<String>? = null, replacementEpoch: String? = null,
-        sourceTools: List<JsonObject> = emptyList(),
     ): JsonObject {
         val cfg = checkNotNull(configuration)
         require(selectedExperts.isNullOrEmpty() || !expertSourceEpoch.isNullOrBlank()) { "Expert directory source is unavailable" }
         require(cfg.expectedHostId.isNotBlank() && cfg.clientId.isNotBlank())
-        val deviceBridge = if (hybridDeviceToolsEnabled) deviceBridgeAdvertisement(cfg, conversationId, hybridDeviceCapabilities, input.tools, sourceTools) else null
+        val deviceBridge = deviceBridgeAdvertisement(cfg, conversationId, deviceTools)
         val body = buildWebHostAgentRequestBody(
             messages = input.copy(attachments = emptyList()).providerMessages(), conversationId = conversationId, allowLocalDevTools = cfg.allowLocalDevTools,
-            maxIterations = cfg.maxIterations, timezone = cfg.timezone, language = cfg.language, agentMode = agentMode,
+            maxIterations = cfg.maxIterations, timezone = cfg.timezone, language = cfg.language,
             responseStyle = responseStyle, customSystemPrompt = customSystemPrompt,
             nativeAppHostId = nativeAppHostId.ifBlank { cfg.nativeAppHostId }, expectedHostId = cfg.expectedHostId, clientId = cfg.clientId,
             deviceBridge = deviceBridge, executionBackend = executionBackend,
@@ -394,51 +384,13 @@ class WebAgentProvider @Inject constructor(
         }
     }
 
-    internal var deviceToolResolver = WebAgentDeviceToolResolver { allowedCapabilities, identity, authorized, permissionMode ->
-        AgentCoreToolCatalog.hybridAdvertisementTools(allowedCapabilities, identity, authorized, permissionMode)
-    }
-
-    fun contextToolSchemas(
-        conversationId: String?, hybridDeviceToolsEnabled: Boolean, hybridDeviceCapabilities: Set<String>,
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto, configuration: Config? = config,
-    ): List<JsonElement> {
-        val cfg = configuration?.takeIf { hybridDeviceToolsEnabled && it.expectedHostId.isNotBlank() && it.clientId.isNotBlank() } ?: return emptyList()
-        if (conversationId.isNullOrBlank()) return emptyList()
-        return deviceToolResolver.resolve(hybridDeviceCapabilities, AgentCoreRuntimeIdentity(cfg.expectedHostId, cfg.clientId, conversationId), true, permissionMode)
-    }
-
-    internal fun deviceBridgeAdvertisement(
-        config: Config, sessionId: String?, allowedCapabilities: Set<String>, preparedTools: List<JsonElement>,
-        sourceTools: List<JsonObject> = emptyList(),
-    ): JsonObject? {
-        if (config.expectedHostId.isBlank() || config.clientId.isBlank() || sessionId.isNullOrBlank()) return null
-        val useSources = AndroidConversationDataTools.CAPABILITY in allowedCapabilities
-        val tools = buildList {
-            // Keep Core's flat descriptors intact, including source groups and future fields.
-            if (useSources) for (schema in sourceTools) {
-                require(schema["capability"] == JsonPrimitive(AndroidConversationDataTools.CAPABILITY) &&
-                    schema["platform"] == JsonPrimitive("android") && schema["read_only"] == JsonPrimitive(true) &&
-                    schema.getValue("name").jsonPrimitive.content in AndroidConversationDataTools.names)
-                add(JsonObject(schema + ("allow_result_egress" to JsonPrimitive(true))))
-            }
-            for (schema in preparedTools) {
-                val root = schema as? JsonObject ?: continue
-                val metadata = root["x_nola"] as? JsonObject ?: continue
-                if (metadata["target"] != JsonPrimitive("device")) continue
-                val capability = metadata["capability"]?.jsonPrimitive?.content ?: continue
-                if (capability !in allowedCapabilities || capability == AndroidConversationDataTools.CAPABILITY) continue
-                val name = root["function"]?.jsonObject?.get("name")?.jsonPrimitive?.content ?: continue
-                // Once source sharing is enabled, disabling the calendar source must not
-                // bring back the old calendar read. Calendar writes remain independent.
-                if (name in AndroidConversationDataTools.names &&
-                    (useSources || name != AndroidConversationDataTools.LEGACY_CALENDAR || capability != "calendar")) continue
-                add(buildJsonObject { put("schema", root); put("capability", capability); put("allow_result_egress", true) })
-            }
-        }
-        if (tools.isEmpty()) return null
+    private fun deviceBridgeAdvertisement(config: Config, sessionId: String?, tools: List<JsonObject>): JsonObject? {
+        if (tools.isEmpty() || sessionId.isNullOrBlank()) return null
         return buildJsonObject {
             put("protocol_version", 1); put("host_id", config.expectedHostId); put("client_id", config.clientId)
-            put("session_id", sessionId); put("allow_result_egress", true); put("tools", JsonArray(tools))
+            put("session_id", sessionId); put("allow_result_egress", true)
+            // Keep Core's flat descriptors intact, including source groups and future fields.
+            put("tools", JsonArray(tools.map { JsonObject(it + ("allow_result_egress" to JsonPrimitive(true))) }))
         }
     }
 

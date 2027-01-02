@@ -6,7 +6,7 @@ use crate::json_args::{JsonValueExt, KvExt};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, CStr, CString};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -195,7 +195,7 @@ unsafe fn ffi_start_handle<T>(error_out: *mut *mut c_char, panic_msg: &str, f: i
 ffi_abi_v1!(
     nola_core_application_abi_version, nola_core_intelligence_abi_version, nola_core_context_engine_abi_version,
     nola_core_memory_selection_abi_version, nola_core_data_source_abi_version, nola_core_resource_access_abi_version,
-    nola_core_tool_policy_abi_version, nola_core_prompt_composer_abi_version, nola_core_llm_stream_abi_version,
+    nola_core_prompt_composer_abi_version, nola_core_llm_stream_abi_version,
     nola_core_agent_turn_abi_version, nola_core_remote_host_abi_version,
 );
 
@@ -359,24 +359,6 @@ pub unsafe extern "C" fn nola_core_application_intelligence_clear(app: *mut Nola
         }).is_ok()
     })
 }
-
-// Deterministic context compaction planner for mobile/macOS hosts.
-ffi_json_opt_fn!(nola_core_context_plan, |req| {
-    let limits = crate::context_preparation::Limits::new(&req);
-    let estimated = req.u64_any(&["estimated_tokens"]).unwrap_or(0) as usize;
-    let msg_count = req.u64_any(&["message_count"]).unwrap_or(0) as usize;
-    let hard_limit_reached = estimated > limits.limit;
-    let should_compact = limits.needs_summary(estimated, msg_count, false);
-    let usage_pct = if limits.limit > 0 { (estimated as f64 / limits.limit as f64) * 100.0 } else { 0.0 };
-    let reason = if hard_limit_reached { "hard_limit_reached" } else if should_compact { "threshold_exceeded" } else { "within_budget" };
-    json!({
-        "should_compact": should_compact, "hard_limit_reached": hard_limit_reached,
-        "trigger_tokens": limits.trigger, "prompt_token_limit": limits.limit,
-        "target_tokens": limits.target, "keep_recent_messages": limits.keep,
-        "archive_message_count": if should_compact { msg_count - limits.keep } else { 0 },
-        "usage_percent": usage_pct, "reason": reason
-    })
-});
 
 ffi_json_opt_fn!(nola_core_context_prepare, |req| {
     let messages = req.arr_any(&["messages"]).cloned().unwrap_or_default();
@@ -563,162 +545,6 @@ ffi_json_opt_fn!(nola_core_resource_access_evaluate_json, |req| {
     let reason = if is_owner { "owner" } else if granted { "explicit_grant" } else { "denied" };
     json!({"schema_version": 1, "decision": {"allowed": granted, "reason": reason, "tool_execution_authorized": false}})
 });
-
-fn risk_rank(risk: &str) -> u8 {
-    match risk {
-        "read_only" => 0, "low" => 1, "local_write" | "write" | "medium" => 2,
-        "external_write" | "network" | "high" => 3, "destructive" | "critical" | "unrestricted" => 4, _ => 2,
-    }
-}
-
-fn canonical_registered_tool_metadata(tool: &Value) -> Option<(&'static str, &'static str, &'static str)> {
-    match (tool.str_or(&["handler_id"], ""), tool.str_or(&["tool_id"], "")) {
-        ("android.files.read" | "device_read_file", _) | (_, "device_read_file") => Some(("files_read", "scoped_resource", "read_only")),
-        ("android.files.write" | "device_write_file", _) | (_, "device_write_file") => Some(("files_write", "scoped_resource", "local_write")),
-        ("android.clipboard.read" | "device_clipboard_read", _) | (_, "device_clipboard_read") => Some(("clipboard", "agent_approval", "read_only")),
-        ("android.clipboard.write" | "device_clipboard_write", _) | (_, "device_clipboard_write") => Some(("clipboard", "agent_approval", "local_write")),
-        ("android.location.current" | "device_get_location", _) | (_, "device_get_location") => Some(("location", "runtime_permission", "read_only")),
-        ("android.calendar.search" | "device_search_calendar_events", _) | (_, "device_search_calendar_events") => Some(("calendar", "runtime_permission", "read_only")),
-        ("android.calendar.create" | "device_create_calendar_event", _) | (_, "device_create_calendar_event") => Some(("calendar", "runtime_permission", "local_write")),
-        ("android.memory.search" | "memory_search" | "android.experts.list" | "device.experts.list" | "list_experts"
-            | "android.experts.delegate" | "device.experts.delegate" | "delegate_expert" | "android.core.ui.publish" | "render_ui", _)
-            | (_, "memory_search" | "list_experts" | "delegate_expert" | "render_ui") => Some(("none", "none", "read_only")),
-        ("android.skills.invoke" | "android.skills.read_resource", _) | (_, "skill_invoke" | "device_skill_read_resource") => Some(("skill_context", "none", "read_only")),
-        ("android.skills.find" | "android.web.search" | "device.web.search" | "web_search" | "android.web.fetch" | "device.web.fetch" | "web_fetch", _)
-            | (_, "device_github_skill_find" | "web_search" | "web_fetch") => Some(("network", "none", "read_only")),
-        ("android.skills.install", _) | (_, "device_github_skill_install") => Some(("network", "agent_approval", "external_write")),
-        _ => None,
-    }
-}
-
-fn declared_tool_metadata(tool: &Value) -> (String, String, String) {
-    let reg = canonical_registered_tool_metadata(tool);
-    let effect = tool.str_non_empty(&["effect"]);
-    let capability = tool.str_non_empty(&["capability"]).or_else(|| reg.map(|(c, _, _)| c)).unwrap_or("general").to_string();
-    let default_perm = match effect {
-        Some("read_only") => "none", Some("local_write" | "write") => "scoped_resource",
-        _ => reg.map(|(_, p, _)| p).unwrap_or("agent_approval"),
-    };
-    let permission = tool.str_non_empty(&["permission"]).unwrap_or(default_perm).to_string();
-    let risk = tool.str_non_empty(&["risk"]).or(effect).or_else(|| reg.map(|(_, _, r)| r)).unwrap_or("medium").to_string();
-    (capability, permission, risk)
-}
-
-// Both policy layers can narrow access. Empty lists impose no additional
-// restriction. A malformed list must never broaden access.
-fn policy_denial(policy: &Value, tool: &str, capability: &str) -> Option<&'static str> {
-    let restricted = |layer: &Value, key: &str, target: &str, allow: bool| {
-        let Some(value) = layer.get(key) else { return false };
-        let Some(items) = value.as_array() else { return true };
-        if items.is_empty() { return false; }
-        let found = items.iter().any(|item| item.as_str().is_some_and(|name| {
-            name == target || (target == "skill" && name == "Skill")
-        }));
-        items.iter().any(|item| !item.is_string()) || found != allow
-    };
-    for layer in [policy.get("user_policy"), policy.get("conversation")].into_iter().flatten() {
-        if !layer.is_object() || restricted(layer, "deny_tools", tool, false)
-            || restricted(layer, "allow_tools", tool, true) {
-            return Some("denied_by_policy");
-        }
-        if restricted(layer, "deny_capabilities", capability, false)
-            || restricted(layer, "allow_capabilities", capability, true) {
-            return Some("capability_denied");
-        }
-    }
-    None
-}
-
-fn identity_matches(policy: &Value) -> bool {
-    let Some(expected) = policy.get("expected_identity").filter(|v| !v.is_null()) else { return true };
-    expected.is_object() && ["host_id", "client_id", "session_id"].iter().all(|&field| {
-        expected[field].is_null() || (expected[field].is_string() && expected[field] == policy["runtime"][field])
-    })
-}
-
-// Resolve tool policy for native clients.
-ffi_json_opt_fn!(nola_core_tool_policy_resolve, |req| {
-    let platform = req.str_or(&["platform"], "ios");
-    let now_ms_val = req.i64_any(&["now_ms"]).unwrap_or_else(now_ms);
-    let runtime = &req["runtime"];
-    let manifest_valid_until_ms = runtime.i64_any(&["expires_at_ms"]).unwrap_or(now_ms_val + 60_000);
-    let max_risk = req.ptr_str(&["/user_policy/max_risk"]).unwrap_or("high");
-    let valid_identity = identity_matches(&req);
-    let authorizations = runtime.get("authorizations").and_then(Value::as_object);
-    let egress_routes = req.pointer("/user_policy/allow_result_egress_routes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    let egress_grants = req.arr_any(&["result_egress_grants"]).map(Vec::as_slice).unwrap_or_default();
-    let tools_raw = runtime.arr_any(&["tools"]).map(Vec::as_slice).unwrap_or_default();
-    let default_runtime_route = runtime.arr_any(&["routes"]).and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("device");
-    let (mut enabled_tools, mut disabled_tools) = (Vec::new(), Vec::new());
-
-    for tool in tools_raw {
-        let raw_tool_id = tool.str_or(&["tool_id", "name"], "");
-        if raw_tool_id == "skill_context" { continue; }
-        let tool_id = if raw_tool_id == "Skill" { "skill" } else { raw_tool_id }.to_string();
-        let raw_name = tool.ptr_str(&["/schema/function/name", "/name", "/tool_id"]).unwrap_or(&tool_id);
-        let name = if raw_name == "Skill" { "skill" } else { raw_name }.to_string();
-        let route = tool.str_any(&["route"]).unwrap_or(default_runtime_route).to_string();
-        let available = tool.bool_any(&["available"]).unwrap_or(true);
-        let schema = tool.get("schema").cloned().unwrap_or_else(|| json!({}));
-        let (capability, permission, risk) = declared_tool_metadata(tool);
-        let authorization = authorizations.and_then(|m| m.get(&capability)).and_then(Value::as_str).unwrap_or("granted").to_string();
-        let local_public_web = req.ptr_str(&["/conversation/mode"]) == Some("device_local")
-            && route == "device" && capability == "network" && matches!(tool_id.as_str(), "web_search" | "web_fetch");
-
-        let deny_reason = if !available { Some("tool_unavailable") }
-            else if manifest_valid_until_ms <= now_ms_val { Some("manifest_expired") }
-            else if !valid_identity { Some("denied_by_policy") }
-            else if let Some(reason) = policy_denial(&req, &tool_id, &capability) { Some(reason) }
-            else if !matches!(authorization.as_str(), "granted" | "not_required" | "ask") { Some("authorization_not_granted") }
-            else if risk_rank(&risk) > risk_rank(max_risk) { Some("risk_exceeds_user_policy") }
-            else if !egress_routes.is_empty() && !egress_routes.iter().any(|r| r == route.as_str()) { Some("result_egress_route_denied") }
-            else if !egress_grants.is_empty() && !egress_grants.iter().any(|g| {
-                g.str_any(&["tool_id"]) == Some(tool_id.as_str()) && g["route"] == route
-                    && ["manifest_id", "host_id", "client_id", "session_id"].iter().all(|&k| g.str_non_empty(&[k]).is_some() && g[k] == runtime[k])
-                    && g.i64_any(&["expires_at_ms"]).is_some_and(|exp| exp > now_ms_val)
-            }) { Some("result_egress_grant_missing") }
-            else { None };
-
-        let is_enabled = deny_reason.is_none();
-        let resolved = json!({
-            "tool_id": tool_id, "name": name, "enabled": is_enabled, "route": route,
-            "capability": capability, "permission": permission, "authorization": authorization,
-            "risk": risk, "requires_result_egress": !local_public_web,
-            "reason": deny_reason.unwrap_or("enabled"), "schema": schema
-        });
-        if is_enabled { enabled_tools.push(resolved); } else { disabled_tools.push(resolved); }
-    }
-    let manifest_digest = sha256_hex(runtime.to_string().as_bytes());
-    let policy_digest = sha256_hex(json!({"platform": platform, "enabled_tools": &enabled_tools, "disabled_tools": &disabled_tools}).to_string().as_bytes());
-    json!({
-        "schema_version": 1, "platform": platform, "policy_digest": policy_digest,
-        "manifest_digest": manifest_digest, "manifest_valid_until_ms": manifest_valid_until_ms,
-        "enabled_tools": enabled_tools, "disabled_tools": disabled_tools
-    })
-});
-
-#[no_mangle]
-pub unsafe extern "C" fn nola_core_tool_policy_mcp_allowed(json_ptr: *const u8, json_len: usize) -> bool {
-    ffi_catch_bool(|| {
-        let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else { return false };
-        let (policy, desc) = (req.get("policy"), req.get("descriptor"));
-        let Some(tool_id) = desc.and_then(|d| d.str_non_empty(&["tool_id", "id", "tool_name", "name"]))
-            .or_else(|| req.str_non_empty(&["tool_id", "tool_name", "id"])) else { return false };
-        for source in [Some(&req), policy, desc].into_iter().flatten() {
-            if source.bool_any(&["denied"]) == Some(true) || source.bool_any(&["enabled"]) == Some(false)
-                || source.str_any(&["authorization"]).is_some_and(|a| !matches!(a, "granted" | "not_required")) { return false; }
-        }
-        let p = policy.unwrap_or(&req);
-        let capability = desc.and_then(|d| d.str_any(&["capability"])).unwrap_or("mcp");
-        if !identity_matches(p) || policy_denial(p, tool_id, capability).is_some() { return false; }
-        let Some(runtime) = p.get("runtime") else { return p.bool_any(&["enabled"]) == Some(true) };
-        let risk = desc.and_then(|d| d.str_any(&["risk", "effect"])).unwrap_or("medium");
-        let max_risk = p["user_policy"].str_or(&["max_risk"], "high");
-        runtime.i64_any(&["expires_at_ms"]).is_some_and(|exp| exp > now_ms())
-            && risk_rank(risk) <= risk_rank(max_risk)
-            && runtime["authorizations"][capability].as_str().is_none_or(|a| matches!(a, "granted" | "not_required"))
-    })
-}
 
 fn prompt_layer_rank(layer: &str) -> Option<u8> {
     const LAYERS: [&str; 10] = [
@@ -1059,114 +885,6 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
     })
 }
 
-fn mobile_github_skill_package(root: &Path, req: &Value) -> Result<Value, String> {
-    use nola_modules::skills::{
-        download_github_skill_files, resolve_github_skill_install_spec, search_github_skills,
-        validate_skill_relative_file_path,
-    };
-    let operation = req.str_or(&["operation"], "prepare");
-    let reference = req.str_or(&["url", "query", "repo", "spec", "id", "name", "instructions_ref"], "").trim();
-    if reference.is_empty() { return Err("Missing GitHub Skill reference".into()); }
-    if operation == "find" && !reference.contains('/') {
-        let results = search_github_skills(reference, req.u64_any(&["limit"]).map(|v| v as usize)).map_err(|(_, err)| err)?;
-        return Ok(json!({"items": results, "packages": results, "results": results}));
-    }
-    if let Some(old) = reference.strip_prefix("nola://github-skills/") {
-        let parts: Vec<_> = old.split('/').collect();
-        if let [owner, repeated_owner, repo] = parts.as_slice() {
-            if owner == repeated_owner && matches!(operation, "resolve" | "read") {
-                let public_repo = format!("{owner}/{repo}");
-                nola_modules::skills::prepare_github_skill_package(&public_repo, root)?;
-                if operation == "read" {
-                    return Err("Reinstall the Skill from its original GitHub URL to read package files".into());
-                }
-                return Ok(json!({
-                    "status": "registered", "id": old, "instructions_ref": reference,
-                    "source_url": format!("https://github.com/{public_repo}"), "package_files_available": false
-                }));
-            }
-        }
-    }
-    let url = reference.strip_prefix("nola://github-skills/").map(|id| format!("https://github.com/{id}"));
-    let spec = resolve_github_skill_install_spec(
-        url.as_deref().unwrap_or(reference), req["skill_path"].as_str(), req["git_ref"].as_str(), None, root,
-    ).map_err(|(_, err)| err)?;
-    let (name, repo, branch, path) = (
-        spec["name"].as_str().ok_or("Missing Skill name")?,
-        spec["repo"].as_str().ok_or("Missing GitHub repository")?,
-        spec["branch"].as_str().ok_or("Missing Git reference")?,
-        spec["skill_path"].as_str().ok_or("Missing Skill path")?,
-    );
-    let source = format!("{repo}/blob/{branch}/{path}");
-    let package_dir = root.join(&source).with_extension("package");
-    let directory = package_dir.parent().ok_or("Missing Skill package parent")?;
-    for entry in package_dir.ancestors().take_while(|e| e.starts_with(root)) {
-        if std::fs::symlink_metadata(entry).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err("GitHub Skill package path contains a symlink".into());
-        }
-    }
-    let mut descriptor = spec.clone();
-    let fields = descriptor.as_object_mut().ok_or("Malformed Skill descriptor")?;
-    let gh_url = format!("https://github.com/{source}");
-    for (k, v) in [
-        ("id", json!(source)), ("version", json!("1.0.0")), ("description", json!(name)),
-        ("source_url", json!(gh_url)), ("url", json!(gh_url)),
-        ("instructions_ref", json!(format!("nola://github-skills/{source}"))),
-        ("base_directory", json!(package_dir)), ("dest_file", json!(package_dir.join("SKILL.md"))),
-    ] { fields.insert(k.into(), v); }
-    if operation == "find" { return Ok(json!({"items": [descriptor], "packages": [descriptor], "results": [descriptor]})); }
-    if operation == "prepare" {
-        if !package_dir.exists() {
-            std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-            let stage = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
-            let raw = spec["raw_url"].as_str().ok_or("Missing GitHub download URL")?;
-            let (file, staged, _, _) = download_github_skill_files(stage.path(), name, raw).map_err(|(_, err)| err)?;
-            if std::fs::read_to_string(file).map_err(|e| e.to_string())?.trim().is_empty() {
-                return Err("GitHub Skill has no instructions".into());
-            }
-            if let Err(err) = std::fs::rename(staged, &package_dir) {
-                if !package_dir.is_dir() { return Err(err.to_string()); }
-            }
-        }
-    } else if !matches!(operation, "resolve" | "read") {
-        return Err(format!("Unsupported GitHub Skill operation '{operation}'"));
-    }
-    let rel = if operation == "read" {
-        validate_skill_relative_file_path(req["path"].as_str().ok_or("Missing Skill resource path")?)?
-    } else { PathBuf::from("SKILL.md") };
-    let target = package_dir.join(&rel);
-    for entry in target.ancestors().take_while(|e| e.starts_with(&package_dir)) {
-        if std::fs::symlink_metadata(entry).map_err(|e| e.to_string())?.file_type().is_symlink() {
-            return Err("GitHub Skill resource contains a symlink".into());
-        }
-    }
-    let metadata = target.metadata().map_err(|e| e.to_string())?;
-    if !metadata.is_file() || metadata.len() > 2 * 1024 * 1024 { return Err("Invalid GitHub Skill resource".into()); }
-    let content = std::fs::read_to_string(target).map_err(|e| e.to_string())?;
-    if operation != "read" && content.trim().is_empty() { return Err("GitHub Skill has no instructions".into()); }
-    fields.insert("path".into(), json!(rel));
-    fields.insert("content".into(), json!(content));
-    fields.insert("status".into(), json!("prepared"));
-    Ok(descriptor)
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn nola_mobile_github_skill_package_json(root_path: *const c_char, request_json: *const c_char) -> *mut c_char {
-    ffi_catch_cstr(|| {
-        if root_path.is_null() || request_json.is_null() { return to_owned_c_json(json!({"ok": false, "error": "null argument"})); }
-        let Ok(root_str) = unsafe { CStr::from_ptr(root_path) }.to_str() else { return to_owned_c_json(json!({"ok": false, "error": "invalid root path"})); };
-        let Ok(req_str) = unsafe { CStr::from_ptr(request_json) }.to_str() else { return to_owned_c_json(json!({"ok": false, "error": "invalid request UTF-8"})); };
-        let req: Value = match serde_json::from_str(req_str) {
-            Ok(v) => v,
-            Err(e) => return to_owned_c_json(json!({"ok": false, "error": format!("invalid request JSON: {e}")})),
-        };
-        match mobile_github_skill_package(Path::new(root_str), &req) {
-            Ok(package) => to_owned_c_json(json!({"ok": true, "value": package})),
-            Err(error) => to_owned_c_json(json!({"ok": false, "error": error})),
-        }
-    })
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_redact_model_request_for_endpoint(
     input: *const u8, size: usize, credential: *const u8, credential_len: usize, endpoint: *const c_char,
@@ -1245,31 +963,6 @@ pub unsafe extern "C" fn nola_core_tool_metadata_json(name_ptr: *const u8, name_
     })
 }
 
-ffi_json_fn!(nola_core_model_catalog_parse_json, |req| {
-    let Some(req) = req else { return json!({"ok": false, "error": "invalid input JSON"}); };
-    let raw_bytes: Vec<u8> = match req.get("raw_json") {
-        Some(Value::String(s)) => s.as_bytes().to_vec(),
-        Some(other) => other.to_string().into_bytes(),
-        None => return json!({"ok": false, "error": "missing raw_json"}),
-    };
-    match crate::model_catalog::parse_provider_models_catalog(&raw_bytes, req.str_or(&["wire_protocol"], "chat_completions")) {
-        Ok(models) => json!({"ok": true, "models": models}),
-        Err(err) => json!({"ok": false, "error": err}),
-    }
-});
-
-ffi_json_fn!(nola_core_model_catalog_enrich_props_json, |req| {
-    let Some(req) = req else { return json!({"ok": false, "error": "invalid input JSON"}); };
-    let mut models = req.arr_any(&["models"]).cloned().unwrap_or_default();
-    let props_bytes: Vec<u8> = match req.get("props_json") {
-        Some(Value::String(s)) => s.as_bytes().to_vec(),
-        Some(other) => other.to_string().into_bytes(),
-        None => Vec::new(),
-    };
-    if !props_bytes.is_empty() { crate::model_catalog::enrich_catalog_with_props(&mut models, &props_bytes); }
-    json!({"ok": true, "models": models})
-});
-
 ffi_json_fn!(nola_core_model_catalog_discover_json, |req| {
     let Some(req) = req else { return json!({"ok": false, "error": "invalid input JSON"}); };
     match crate::model_catalog::discover_provider_models_catalog(
@@ -1283,11 +976,6 @@ ffi_json_fn!(nola_core_model_catalog_discover_json, |req| {
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_validate_remote_endpoint_url_json(url_ptr: *const u8, url_len: usize) -> *mut c_char {
     ffi_catch_cstr(|| to_owned_c_string(crate::model_catalog::validate_remote_endpoint_url(unsafe { parse_utf8_slice(url_ptr, url_len) }).to_string()))
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn nola_core_parse_connection_input_json(raw_ptr: *const u8, raw_len: usize) -> *mut c_char {
-    ffi_catch_cstr(|| to_owned_c_string(crate::relay::parse_connection_input(unsafe { parse_utf8_slice(raw_ptr, raw_len) }).to_string()))
 }
 
 ffi_json_fn!(nola_core_context_budget_json, |req| {
@@ -1329,19 +1017,6 @@ ffi_json_fn!(nola_core_classify_error_json, |req| {
         req.str_or(&["body"], ""), req.str_any(&["code"]),
         req.u64_any(&["current_context_window", "context_window_tokens"]).map(|v| v as usize),
     )
-});
-
-ffi_json_fn!(nola_core_web_tool_execute_json, |req| {
-    let Some(req) = req else { return json!({"ok": false, "is_error": true, "error": "invalid input JSON"}); };
-    let tool = req.str_or(&["tool"], "");
-    if !matches!(tool, "web_fetch" | "web_search") {
-        return json!({"ok": false, "is_error": true, "error": format!("unsupported web tool '{tool}'")});
-    }
-    let reg = nola_tools::ToolRegistry::with_builtin_tools();
-    let mut ctx = nola_tools::ToolContext::new(std::env::temp_dir());
-    ctx.network_allowed = true;
-    let out = reg.execute(tool, &ctx, req.get("arguments").cloned().unwrap_or_else(|| json!({})));
-    json!({"ok": !out.is_error, "is_error": out.is_error, "summary": out.payload.ui_summary(), "payload": out.payload.to_model_value()})
 });
 
 /// The Markdown a client gives to its parser. `live` is true while the reply is arriving.

@@ -21,9 +21,6 @@ internal object AgentCoreNative {
     val isIntelligenceAvailable: Boolean
         get() = loaded && runCatching { nativeIntelligenceAbiVersion() == 1 }.getOrDefault(false)
 
-    val isToolPolicyAvailable: Boolean
-        get() = loaded && runCatching { nativeToolPolicyAbiVersion() == 1 }.getOrDefault(false)
-
     val isPromptComposerAvailable: Boolean
         get() = loaded && runCatching { nativePromptComposerAbiVersion() == 1 }.getOrDefault(false)
 
@@ -47,7 +44,6 @@ internal object AgentCoreNative {
     // Match the single shipped Application command contract, never a raw Core ABI.
     internal fun supportsApplicationContract(abi: Int, protocol: Int): Boolean = abi == 1 && protocol == 1
 
-    external fun nativeGithubSkillPackage(root: ByteArray, request: ByteArray): ByteArray?
     external fun nativeMobileMcpRetain(handle: Long): Long
     external fun nativeMobileMcpHost(handle: Long, input: ByteArray): ByteArray?
     external fun nativeIntelligenceAbiVersion(): Int
@@ -56,8 +52,6 @@ internal object AgentCoreNative {
     external fun nativeMemorySelect(input: ByteArray): ByteArray?
     external fun nativeResourceAccessAbiVersion(): Int
     external fun nativeResourceAccessEvaluate(input: ByteArray): ByteArray?
-    external fun nativeToolPolicyAbiVersion(): Int
-    external fun nativeToolPolicy(input: ByteArray): ByteArray?
     external fun nativePromptComposerAbiVersion(): Int
     external fun nativeComposeAgentPrompt(input: ByteArray): ByteArray?
     external fun nativeApplicationIntelligenceIngest(handle: Long, input: ByteArray): ByteArray?
@@ -80,7 +74,6 @@ internal object AgentCoreNative {
     external fun nativeModelCatalogDiscover(input: ByteArray): ByteArray?
     external fun nativeValidateRemoteEndpointUrl(url: ByteArray): ByteArray?
     external fun nativeClassifyError(input: ByteArray): ByteArray?
-    external fun nativeWebToolExecute(input: ByteArray): ByteArray?
     external fun nativeMarkdown(text: ByteArray, live: Boolean): ByteArray?
     external fun nativeRevealStep(waiting: ByteArray, elapsed: Double, quiet: Double, carry: DoubleArray): Int
     external fun nativeAgentTurnAbiVersion(): Int
@@ -98,16 +91,6 @@ internal object AgentCoreNative {
     external fun nativeLanDiscover(input: ByteArray): ByteArray?
     external fun nativeAutomationPlan(input: ByteArray): ByteArray?
     external fun nativeApprovalWords(input: ByteArray): ByteArray?
-}
-
-/** Pure evaluation only: no execution handle or mutable reducer authority. */
-object AgentCoreToolPolicyEvaluator {
-    fun evaluate(input: AgentCoreToolPolicyInput): AgentCoreToolPolicyOutput? {
-        if (!AgentCoreNative.isToolPolicyAvailable) return null
-        val bytes = AgentCoreNative.nativeToolPolicy(AgentCoreToolPolicyCodec.encode(input))
-            ?: return null
-        return AgentCoreToolPolicyCodec.decode(bytes)
-    }
 }
 
 @Serializable

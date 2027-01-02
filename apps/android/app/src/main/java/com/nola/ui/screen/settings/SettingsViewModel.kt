@@ -150,7 +150,6 @@ class SettingsViewModel @Inject constructor(
                 addTextEntry(zip, "settings/model_parameters.json", json.encodeToString(modelParametersStore.exportSnapshot()))
                 val preferences = buildJsonObject {
                     put("auto_compact_percent", memoryProfileDataStore.autoCompactTriggerPercent.first())
-                    put("agent_mode_enabled", prefs.isAgentModeEnabled.first())
                     runtime.defaultPermissionMode()?.let { put("permission_profile", it.wireValue) }
                     put("hybrid_device_tools_enabled", prefs.hybridDeviceToolsEnabled.first())
                     put("hybrid_device_capabilities", JsonArray(prefs.hybridDeviceCapabilities.first().sorted().map(::JsonPrimitive)))

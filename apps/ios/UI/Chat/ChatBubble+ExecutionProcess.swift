@@ -690,14 +690,12 @@ struct IOSCompactLiveToolRow: View {
     private var isRunning: Bool { event.status == .running }
 
     private var displayTitle: String {
-        let trimmedDisplay = event.display.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedDisplay.isEmpty { return trimmedDisplay }
-        return event.name
+        AppleToolDisplayName.localizedActionTitle(event.display.isEmpty ? event.name : event.display, capabilityID: event.name)
     }
 
     private var targetText: String? {
         let trimmed = event.argsPreview.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !displayTitle.localizedCaseInsensitiveContains(trimmed) else { return nil }
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("{"), !displayTitle.localizedCaseInsensitiveContains(trimmed) else { return nil }
         return trimmed
     }
 

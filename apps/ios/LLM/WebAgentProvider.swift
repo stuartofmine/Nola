@@ -177,8 +177,6 @@ nonisolated public struct HostDeviceToolRequest: Identifiable, Sendable, Equatab
     public let id, nonce, hostId, clientId, sessionId, toolName, argsPreview: String
     public let runID: String?
     public let capability: AgentCoreCapability?
-    public let policyDigest, manifestDigest: String?
-    public let manifestValidUntilMs: Int64?
     public let arguments: AgentCoreJSONValue
     public let expiresAt: Int64
     public let protocolVersion: Int
@@ -191,12 +189,10 @@ nonisolated public struct HostDeviceToolRequest: Identifiable, Sendable, Equatab
 
     public init(
         id: String, nonce: String, hostId: String, clientId: String, sessionId: String, toolName: String,
-        capability: AgentCoreCapability? = nil, policyDigest: String? = nil, manifestDigest: String? = nil,
-        manifestValidUntilMs: Int64? = nil, arguments: AgentCoreJSONValue, argsPreview: String, expiresAt: Int64, protocolVersion: Int, runID: String? = nil
+        capability: AgentCoreCapability? = nil, arguments: AgentCoreJSONValue, argsPreview: String, expiresAt: Int64, protocolVersion: Int, runID: String? = nil
     ) {
         self.id = id; self.nonce = nonce; self.hostId = hostId; self.clientId = clientId; self.sessionId = sessionId
-        self.toolName = toolName; self.capability = capability; self.policyDigest = policyDigest
-        self.manifestDigest = manifestDigest; self.manifestValidUntilMs = manifestValidUntilMs
+        self.toolName = toolName; self.capability = capability
         self.arguments = arguments; self.argsPreview = argsPreview; self.expiresAt = expiresAt; self.protocolVersion = protocolVersion
         self.runID = runID
     }
@@ -384,7 +380,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             content = decodeFirstNonBlankString(c, .content, .text) ?? ""
             description = decodeString(c, .description); enabled = decodeBoolish(c, .enabled)
             let ref = decodeString(c, .instructionsRef)
-            packageReference = IOSGitHubSkillPackages.sourceURL(reference: ref) == nil ? nil : ref
+            packageReference = GitHubSkillSource.url(ref) == nil ? nil : ref
         }
     }
 
@@ -966,19 +962,18 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return nil
     }
 
-    private static func requirePairedHostForGitHubSkills() throws -> ActivePairedHostCredentials {
-        guard let host = activePairedHostCredentials() else {
-            throw NolaError.llm(.providerFailure(code: "no_paired_host", message: localized("personal.capabilities.github.no_host", value: "Connect a desktop Host to search and install skills from GitHub."), retryable: false))
-        }
-        return host
+    /// At the paired computer, or on this phone when there is none.
+    static func searchGitHubSkills(_ query: String, runtime: IOSApplicationRuntime) async throws -> [GitHubSkillSearchResult] {
+        guard let host = activePairedHostCredentials() else { return try await runtime.searchGitHubSkills(query, limit: 10) }
+        return try await searchHostGitHubSkills(baseURL: host.baseURL, token: host.token, query: query, pinnedCertificateSHA256: host.pinnedCertificateSHA256)
     }
 
-    public static func searchHostGitHubSkills(query: String, limit: Int = 10) async throws -> [IOSHostGitHubSkillSearchResult] {
-        let host = try requirePairedHostForGitHubSkills()
-        return try await searchHostGitHubSkills(baseURL: host.baseURL, token: host.token, query: query, limit: limit, pinnedCertificateSHA256: host.pinnedCertificateSHA256)
+    static func installGitHubSkill(_ source: String, skillPath: String?, runtime: IOSApplicationRuntime) async throws -> GitHubSkillInstallResult {
+        guard let host = activePairedHostCredentials() else { return try await runtime.installGitHubSkill(source, skillPath: skillPath) }
+        return try await installHostGitHubSkill(baseURL: host.baseURL, token: host.token, source: source, skillPath: skillPath, pinnedCertificateSHA256: host.pinnedCertificateSHA256)
     }
 
-    public static func searchHostGitHubSkills(baseURL: URL, token: String, query: String, limit: Int = 10, pinnedCertificateSHA256: String? = nil) async throws -> [IOSHostGitHubSkillSearchResult] {
+    public static func searchHostGitHubSkills(baseURL: URL, token: String, query: String, limit: Int = 10, pinnedCertificateSHA256: String? = nil) async throws -> [GitHubSkillSearchResult] {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedQuery.isEmpty else { return [] }
         return try await withEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256, useMobileProviderFailure: true) { ep in
@@ -990,16 +985,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 throw NolaError.llm(.providerFailure(code: (decoded["error"] as? String) ?? "github_error", message: (decoded["message"] as? String) ?? (decoded["error"] as? String) ?? "GitHub skill search failed", retryable: false))
             }
             guard let resultsObj = decoded["results"] else { return [] }
-            return try AppleJSONCodec.decoder.decode([IOSHostGitHubSkillSearchResult].self, from: JSONSerialization.data(withJSONObject: resultsObj))
+            return try AppleJSONCodec.decoder.decode([GitHubSkillSearchResult].self, from: JSONSerialization.data(withJSONObject: resultsObj))
         }
     }
 
-    public static func installHostGitHubSkill(source: String, skillPath: String? = nil) async throws -> IOSHostGitHubSkillInstallResult {
-        let host = try requirePairedHostForGitHubSkills()
-        return try await installHostGitHubSkill(baseURL: host.baseURL, token: host.token, source: source, skillPath: skillPath, pinnedCertificateSHA256: host.pinnedCertificateSHA256)
-    }
-
-    public static func installHostGitHubSkill(baseURL: URL, token: String, source: String, skillPath: String? = nil, pinnedCertificateSHA256: String? = nil) async throws -> IOSHostGitHubSkillInstallResult {
+    public static func installHostGitHubSkill(baseURL: URL, token: String, source: String, skillPath: String? = nil, pinnedCertificateSHA256: String? = nil) async throws -> GitHubSkillInstallResult {
         let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSource.isEmpty else {
             throw NolaError.llm(.providerFailure(code: "invalid_source", message: "missing 'source' (owner/repo or https://github.com/...)", retryable: false))
@@ -1011,7 +1001,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             if (decoded["ok"] as? Bool) == false {
                 throw NolaError.llm(.providerFailure(code: (decoded["error"] as? String) ?? "install_error", message: (decoded["message"] as? String) ?? (decoded["error"] as? String) ?? "GitHub skill install failed", retryable: false))
             }
-            return try AppleJSONCodec.decoder.decode(IOSHostGitHubSkillInstallResult.self, from: JSONSerialization.data(withJSONObject: decoded["installed"] ?? decoded))
+            return try AppleJSONCodec.decoder.decode(GitHubSkillInstallResult.self, from: JSONSerialization.data(withJSONObject: decoded["installed"] ?? decoded))
         }
     }
 
@@ -2198,57 +2188,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             ?? ModelSelectionManager.pairedWebHostIdentity(for: config.baseURL)
         if let expectedHostId { payload["expected_host_id"] = expectedHostId }
         payload["client_id"] = config.clientId
-        if input.userPrefs["hybrid_device_tools_enabled"] == "true",
-           let expectedHostId,
-           let sessionId = payload["conversationId"] as? String,
-           let bridge = Self.deviceBridgeAdvertisement(
-                hostId: expectedHostId,
-                clientId: config.clientId,
-                sessionId: sessionId,
-                allowedCapabilities: Set(
-                    (input.userPrefs["hybrid_device_capabilities"] ?? "")
-                        .split(separator: ",")
-                        .map(String.init)
-                ),
-                userApprovedResultEgress: input.userPrefs["hybrid_device_result_egress_enabled"] == "true",
-                isForeground: input.userPrefs["app_foreground"] != "false"
-           ) {
-            payload["device_bridge"] = bridge
-        }
         return payload
-    }
-
-    private static func deviceBridgeAdvertisement(
-        hostId: String, clientId: String, sessionId: String,
-        allowedCapabilities: Set<String>, userApprovedResultEgress: Bool, isForeground: Bool
-    ) -> [String: Any]? {
-        // Data source schemas are projected by the conversation's Core before binding its request.
-        let sourceMode = allowedCapabilities.contains("data_sources")
-        let allowedCapabilities = allowedCapabilities.subtracting(["data_sources"])
-        guard !allowedCapabilities.isEmpty else { return nil }
-        let identity = AgentCoreExpectedIdentity(hostId: hostId, clientId: clientId, sessionId: sessionId)
-        guard let plan = try? AgentCoreToolCatalog.prepareBoundPlan(
-            for: .hybrid, expectedIdentity: identity, isForeground: isForeground, allowedCapabilities: allowedCapabilities,
-            resultEgressAuthorization: IOSAgentResultEgressAuthorization.explicitUserApproval(identity: identity, userApproved: userApprovedResultEgress)
-        ) else { return nil }
-        let tools = plan.output.enabledTools.compactMap { tool -> [String: Any]? in
-            // When source tools are enabled, an unavailable calendar reader
-            // must stay unavailable. Calendar creation remains independent.
-            guard !sourceMode || IOSDataSourceTools.Tool(rawValue: tool.toolId) == nil,
-                  tool.route == "device", allowedCapabilities.contains(tool.capability),
-                  let data = try? AppleJSONCodec.encoder.encode(tool.schema),
-                  let schema = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-            return [
-                "schema": schema, "capability": tool.capability,
-                "allow_result_egress": !tool.requiresResultEgress || plan.resultEgressGrants.contains { $0.toolId == tool.toolId && $0.route == tool.route },
-            ]
-        }
-        guard !tools.isEmpty else { return nil }
-        return [
-            "protocol_version": 1, "host_id": hostId, "client_id": clientId, "session_id": sessionId,
-            "allow_result_egress": !plan.resultEgressGrants.isEmpty, "policy_digest": plan.output.policyDigest,
-            "manifest_digest": plan.output.manifestDigest, "manifest_valid_until_ms": plan.output.manifestValidUntilMs, "tools": tools,
-        ]
     }
 
     private static func requestedConversationID(_ input: ModelInput) -> String? {
@@ -2276,7 +2216,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         var payload: [String: Any] = [
             "content": message, "messages": hostMessages, "expert_dispatch": "main_agent",
             "allow_local_dev_tools": input.userPrefs["host_allow_local_dev_tools"] != "false",
-            "agent_mode": true, "max_iterations": maxIterations,
+            "max_iterations": maxIterations,
             "timezone": TimeZone.current.identifier, "language": Locale.current.identifier,
             "expected_parent_message_id": input.userPrefs["expected_parent_message_id"].map { $0 as Any } ?? NSNull(),
         ]
@@ -2479,12 +2419,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
               let expiresAt = ((object["expires_at_ms"] ?? object["expires_at"]) as? NSNumber)?.int64Value,
               let protocolVersion = (object["protocol_version"] as? NSNumber)?.intValue,
               let rawArguments = object["arguments"], let arguments = coreJSONValue(from: rawArguments) else { return nil }
-        let argsPreview = arguments.displayString
+        // Core writes what is asked in words. An earlier computer sends only the arguments.
+        let spoken = (object["target_preview"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let argsPreview = !spoken.isEmpty ? spoken : arguments.objectFields?.isEmpty == true ? "" : arguments.displayString
         return HostDeviceToolRequest(
             id: id, nonce: nonce, hostId: hostId, clientId: clientId, sessionId: sessionId, toolName: toolName,
             capability: (object["capability"] as? String).flatMap(AgentCoreCapability.init(rawValue:)),
-            policyDigest: object["policy_digest"] as? String, manifestDigest: object["manifest_digest"] as? String,
-            manifestValidUntilMs: (object["manifest_valid_until_ms"] as? NSNumber)?.int64Value,
             arguments: arguments, argsPreview: argsPreview, expiresAt: expiresAt, protocolVersion: protocolVersion, runID: object["run_id"] as? String
         )
     }
@@ -2657,7 +2597,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
 public typealias IOSHostWorkspaceDirectoryListing = AppleRemoteWorkspaceDirectoryListing
 
-nonisolated public struct IOSHostGitHubSkillSearchResult: Decodable, Equatable, Identifiable, Sendable {
+nonisolated public struct GitHubSkillSearchResult: Decodable, Equatable, Identifiable, Sendable {
     public var id: String { repo }
     public let repo, description, url: String
     public let stars: Int
@@ -2676,7 +2616,7 @@ nonisolated public struct IOSHostGitHubSkillSearchResult: Decodable, Equatable, 
     }
 }
 
-nonisolated public struct IOSHostGitHubSkillInstallResult: Decodable, Equatable, Sendable {
+nonisolated public struct GitHubSkillInstallResult: Decodable, Equatable, Sendable {
     public let name, description, repo, branch, skillPath: String
     public let loadName, path: String?
     private enum CodingKeys: String, CodingKey { case name, loadName = "load_name", description, repo, branch, skillPath = "skill_path", path }

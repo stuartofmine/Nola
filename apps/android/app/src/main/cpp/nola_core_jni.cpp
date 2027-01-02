@@ -71,7 +71,6 @@ VERSION(IntelligenceAbiVersion, nola_core_intelligence_abi_version)
 VERSION(ApplicationProtocolVersion, nola_core_application_service_protocol_version)
 VERSION(MemorySelectionAbiVersion, nola_core_memory_selection_abi_version)
 VERSION(ResourceAccessAbiVersion, nola_core_resource_access_abi_version)
-VERSION(ToolPolicyAbiVersion, nola_core_tool_policy_abi_version)
 VERSION(PromptComposerAbiVersion, nola_core_prompt_composer_abi_version)
 VERSION(LlmStreamAbiVersion, nola_core_llm_stream_abi_version)
 VERSION(AgentTurnAbiVersion, nola_core_agent_turn_abi_version)
@@ -117,20 +116,6 @@ JNI_METHOD(jlong, MobileMcpRetain)(JNIEnv*, jobject, jlong handle) {
     if (!handle) return 0;
     auto* host = nola_core_mobile_mcp_retain(from_handle<NolaCoreApplication>(handle));
     return static_cast<jlong>(reinterpret_cast<std::intptr_t>(host));
-}
-
-JNI_METHOD(jbyteArray, GithubSkillPackage)(
-    JNIEnv* env, jobject, jbyteArray root, jbyteArray request
-) {
-    if (!root || !request) return nullptr;
-    std::string path(env->GetArrayLength(root), '\0');
-    std::string body(env->GetArrayLength(request), '\0');
-    env->GetByteArrayRegion(root, 0, path.size(), reinterpret_cast<jbyte*>(path.data()));
-    if (env->ExceptionCheck()) return nullptr;
-    env->GetByteArrayRegion(request, 0, body.size(), reinterpret_cast<jbyte*>(body.data()));
-    if (env->ExceptionCheck() || path.find('\0') != std::string::npos || body.find('\0') != std::string::npos)
-        return nullptr;
-    return consume_json(env, nola_mobile_github_skill_package_json(path.c_str(), body.c_str()));
 }
 
 JNI_METHOD(jlong, ApplicationLlmStreamStart)(JNIEnv* env, jobject, jlong application, jbyteArray input) {
@@ -189,14 +174,12 @@ ACTION(RemoteHostStreamFree, NolaCoreRemoteHostStream, nola_core_remote_host_str
 
 REQUEST(MemorySelect, nola_core_memory_select_json)
 REQUEST(ResourceAccessEvaluate, nola_core_resource_access_evaluate_json)
-REQUEST(ToolPolicy, nola_core_tool_policy_resolve)
 REQUEST(ComposeAgentPrompt, nola_core_compose_agent_prompt_json)
 REQUEST(SoftwareUpdate, nola_core_software_update_json)
 REQUEST(ToolMetadata, nola_core_tool_metadata_json)
 REQUEST(ModelCatalogDiscover, nola_core_model_catalog_discover_json)
 REQUEST(ValidateRemoteEndpointUrl, nola_core_validate_remote_endpoint_url_json)
 REQUEST(ClassifyError, nola_core_classify_error_json)
-REQUEST(WebToolExecute, nola_core_web_tool_execute_json)
 REQUEST(RemoteHostRequest, nola_core_remote_host_request_json)
 REQUEST(LanDiscover, nola_core_lan_discover_json)
 REQUEST(AutomationPlan, nola_core_automation_plan_json)

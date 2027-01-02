@@ -63,9 +63,9 @@ class AndroidConversationDataTools @Inject constructor(
 
     private suspend fun project(
         owner: String, model: String?, hostId: String?, tool: String? = null, arguments: JsonObject? = null,
-        advertised: Set<String>? = null,
+        advertised: Set<String>? = null, capabilities: Set<String> = emptySet(),
     ): JsonObject {
-        val available = buildSet<String> {
+        val available = if (advertised?.isEmpty() == true) emptySet() else buildSet<String> {
             permissions.keys.filterTo(this, ::permitted)
             if (health.hasReadPermission()) add(ANDROID_HEALTH_DATA_SOURCE_ID)
             for (source in repository.sourceMetadata()) if (source.hasAndroidReader()) add(source.id)
@@ -81,6 +81,7 @@ class AndroidConversationDataTools @Inject constructor(
                     put("available", JsonArray(offered.sorted().map(::JsonPrimitive)))
                     model?.let { put("model", it) }
                     hostId?.let { require(it.isNotBlank()); put("host_id", it) }
+                    if (capabilities.isNotEmpty()) put("capabilities", JsonArray(capabilities.sorted().map(::JsonPrimitive)))
                     if (tool != null) putJsonObject("call") {
                         put("name", tool)
                         put("arguments", requireNotNull(arguments))
@@ -104,6 +105,11 @@ class AndroidConversationDataTools @Inject constructor(
             check(advertisedSources(tools)[CUSTOM] == required) { context.getString(R.string.scheduled_source_unavailable) }
         }
         tools
+    }
+
+    /** All that this phone offers to the chat [owner] on the computer [hostId], with its data [sources] or without. */
+    internal suspend fun offers(owner: String, hostId: String, capabilities: Set<String>, sources: Boolean): List<JsonObject> = withContext(Dispatchers.IO) {
+        project(owner, null, hostId, advertised = if (sources) null else emptySet(), capabilities = capabilities).getValue("tools").jsonArray.map { it.jsonObject }
     }
 
     suspend fun call(

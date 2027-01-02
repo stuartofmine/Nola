@@ -288,7 +288,8 @@ fn verify_registry_in_fresh_workspace(run: usize) {
     .unwrap();
     init_git_repo(&ws);
 
-    let store = Store::open_in_memory().unwrap();
+    // On disk, because Skills from GitHub are kept beside it.
+    let store = Store::open(&dir.path().join("nola.db")).unwrap();
     let caller: Arc<dyn ModelCaller> =
         Arc::new(ScriptedCaller::new(vec![step_final(None, "subagent ok"), step_final(None, "expert ok")]));
     let (reg, suite, planning, _subagents) = build_full_registry(&store, &ws, caller);
@@ -604,6 +605,13 @@ fn verify_registry_in_fresh_workspace(run: usize) {
         assert!(page["content"].as_str().unwrap().contains("Example Domain"));
         let repos = invoke_ok("github_skill", json!({"action":"find","query":"org:anthropics"})).payload.to_model_value();
         assert!(repos["repositories"].as_array().unwrap().iter().any(|r| r["repo"] == "anthropics/skills"));
+        // Installed for every chat, with the name and the description of its SKILL.md.
+        let installed = invoke_ok("github_skill", json!({"action":"install","repo":"anthropics/skills","skill_path":"skills/internal-comms"})).payload.to_model_value();
+        assert!(installed["name"] == "internal-comms" && installed["description"].as_str().unwrap().len() > 40, "{installed:#}");
+        let loaded = invoke_ok("skill_load", json!({"name":"internal-comms"})).payload.to_model_value();
+        assert!(loaded["base_directory"] == installed["base_directory"] && loaded["body"].as_str().unwrap().len() > 200, "{loaded:#}");
+        let again = invoke_ok("github_skill", json!({"action":"install","repo":"anthropics/skills","skill_path":"skills/internal-comms"})).payload.to_model_value();
+        assert_eq!((&again["id"], &again["name"]), (&installed["id"], &installed["name"]));
         let search = invoke_ok("web_search", json!({"query":"Rust programming language rust-lang.org"})).payload.to_model_value();
         assert!(search["results"].as_array().unwrap().iter().any(|r| r["url"].as_str().is_some_and(|url| url.starts_with("https://"))));
         let pictures = invoke_ok("web_search", json!({"query":"Eiffel Tower", "kind": "images", "max_results": 3})).payload.to_model_value();

@@ -204,20 +204,15 @@ data class HostNativeBrowserStatus(val tokenConfigured: Boolean = false, val con
 @Serializable
 data class ContextUsage(
     val totalTokens: Int, val maxTokens: Int, val usagePercent: Float, val breakdown: ContextBreakdown,
-    val suggestions: List<ContextSuggestion> = emptyList(), val cachedInputTokens: Int? = null,
+    val cachedInputTokens: Int? = null,
     val cacheWriteInputTokens: Int? = null, val promptCacheStatus: String? = null, val contextIsEstimated: Boolean = false,
     val measuredRequestId: String? = null, val cacheDiagnosticRequestId: String? = null, val cacheDiagnosticAttemptId: String? = null,
     val cacheHitRateBps: Int? = null, val cacheReportedRequests: Long? = null, val cacheUnreportedRequests: Long? = null,
 )
 
 @Serializable
-data class ContextBreakdown(
-    val messages: Int = 0, val sessionMemory: Int = 0, val longTermMemory: Int = 0, val userPreferences: Int = 0,
-    val mcpTools: Int = 0, val uploadedSkills: Int = 0, val uploadedDocuments: Int = 0, val dataSources: Int = 0, val scaffold: Int = 0,
-)
+data class ContextBreakdown(val system: Int = 0, val tools: Int = 0, val memory: Int = 0, val history: Int = 0)
 
-@Serializable
-data class ContextSuggestion(val title: String, val detail: String, val severity: String = "info", val estimatedSavingsTokens: Int = 0)
 data class MemorySearchHit(val source: String, val preview: String, val score: Float, val timestamp: Long? = null)
 
 data class HostAgentToolEvent(

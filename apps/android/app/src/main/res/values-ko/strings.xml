@@ -173,16 +173,7 @@
     <string name="chat_context_tab_overview">개요</string>
     <string name="chat_context_tab_knowledge">지식</string>
     <string name="chat_context_tab_tools">도구</string>
-    <string name="chat_metric_active">활성</string>
-    <string name="chat_metric_session">세션</string>
-    <string name="chat_metric_long_term">장기</string>
-    <string name="chat_metric_preferences">선호</string>
-    <string name="chat_metric_mcp">MCP</string>
-    <string name="chat_metric_skills">스킬</string>
-    <string name="chat_metric_documents">문서</string>
     <string name="chat_metric_data_sources">데이터 소스</string>
-    <string name="chat_metric_scaffold">스캐폴드</string>
-    <string name="chat_tokens_estimate_format">약 %1$d 토큰</string>
     <string name="chat_raw_memory_search">원본 메모리 검색</string>
     <string name="chat_memory_search_placeholder">압축 스냅샷 키워드 검색...</string>
     <string name="chat_score_format">점수 %1$s</string>
@@ -317,7 +308,6 @@
     <string name="settings_notification_permissions_allowed">Android에서 허용됨</string>
     <string name="settings_notification_permissions_blocked">Android 설정에서 차단됨</string>
     <string name="settings_response_style">응답 스타일</string>
-    <string name="settings_agent_mode">에이전트 모드</string>
     <string name="settings_data_management">데이터 관리</string>
     <string name="settings_local_data_size">로컬 데이터 크기</string>
     <string name="settings_export_data">읽기 가능한 아카이브 내보내기</string>
@@ -684,7 +674,6 @@
     <string name="chat_task_guidance_send">안내 보내기</string>
     <string name="chat_task_cancel">작업 취소</string>
     <string name="models_web_host_setup_title">주소와 토큰 직접 입력</string>
-    <string name="models_web_host_setup_start">컴퓨터의 Nola에서 연결을 열고 다른 기기의 제어를 허용한 다음 휴대폰용 QR 코드를 만드세요.</string>
     <string name="models_web_host_checking">컴퓨터 확인 중…</string>
     <string name="models_save_and_verify">검증 및 연결</string>
     <string name="models_cancel_host_verification">검증 취소</string>
@@ -916,7 +905,6 @@
     <string name="expert_mention_needs_text">전문가에게 요청할 내용을 입력하세요.</string>
     <string name="expert_mention_plain">일반 텍스트로 사용</string>
     <string name="expert_mention_upgrade_host">전문가를 멘션하려면 연결된 호스트를 업데이트하거나 일반 텍스트로 전송하세요.</string>
-    <string name="chat_permission_install_github_skill">이 휴대전화의 향후 대화에서 사용할 수 있도록 %1$s에서 스킬을 다운로드하고 활성화합니다.</string>
     <string name="harness_plugins">플러그인</string>
     <string name="harness_device_note">플러그인을 실행하는 컴퓨터를 연결하면 이곳에서도 사용할 수 있습니다.</string>
     <string name="harness_connect">컴퓨터 연결</string>
@@ -1421,7 +1409,6 @@
     <string name="chat_setup_title">어떤 방식으로 대화할까요?</string>
     <string name="chat_setup_host">컴퓨터의 Nola에 연결</string>
     <string name="chat_setup_host_body">휴대폰에서 메시지를 보내면 컴퓨터에서 작업을 실행합니다.</string>
-    <string name="models_web_host_setup_lan">같은 신뢰할 수 있는 네트워크에서는 컴퓨터 주소와 액세스 토큰을 입력하거나 연결 설정을 붙여넣어도 됩니다.</string>
     <string name="models_web_host_clear_link">링크 지우기</string>
     <string name="models_presets_unavailable">제공업체 목록을 불러올 수 없습니다. 주소를 직접 입력할 수 있습니다.</string>
     <string name="models_key_needed">사용 가능한 모델을 보려면 제공업체의 API 키를 입력하세요.</string>

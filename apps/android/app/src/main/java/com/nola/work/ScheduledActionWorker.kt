@@ -153,8 +153,6 @@ class ScheduledActionWorker @AssistedInject constructor(
         val traceEvents = mutableListOf<AgentTraceEvent>()
         val model = agentTurnService.captureActiveModel()
         val source = actionSources.load(action, spec, sessionId, resultId)
-        val permission = AndroidAgentPermissionMode.fromWireValue(spec.permissionProfile)
-        val toolPlan = agentTurnService.toolPlan(sessionId, resultEgressAuthorized = true, permissionMode = permission)
         val admission = applicationRuntime.loadConversation(sessionId, lastOnly = true)
         val descriptor = AndroidCanonicalTurnDescriptor(
             sessionId, action.name, identity.getValue("submission_id").jsonPrimitive.content,
@@ -168,16 +166,15 @@ class ScheduledActionWorker @AssistedInject constructor(
                 route = if (model.model.source == ModelInfo.ModelSource.Local) AndroidContextRoute.Local else AndroidContextRoute.Cloud,
                 messages = listOf(buildJsonObject { put("role", "user"); put("content", spec.prompt) }),
                 components = listOf(it.component),
-                tools = model.modelFacingTools(toolPlan.tools),
                 budget = AgentCoreContextPrepareBudget(model.parameters.maxContextTokens, model.parameters.maxCompletionTokens),
             ))
             prepared.modelReferences().also { used -> actionSources.validateForUse(it, sessionId, used) }
         }.orEmpty()
         agentTurnService.start(AndroidAgentTurnRequest(
-            model = model, sessionId = sessionId, input = spec.prompt, tools = toolPlan.tools, toolPlan = toolPlan,
+            model = model, sessionId = sessionId, input = spec.prompt,
             inputOrigin = DeviceAgentInputOrigin.SCHEDULED_ACTION,
             preparedReferences = references,
-            canonicalTurn = descriptor, resultEgressAuthorized = true,
+            canonicalTurn = descriptor,
         )).events.collect { event ->
             if (event is DeviceAgentCoordinatorEvent.JournalPublications) {
                 val text = CanonicalConversationProjector.project(conversationRepo.getProjectionWindow(sessionId, null).projection)

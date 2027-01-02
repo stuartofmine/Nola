@@ -63,7 +63,6 @@ fun ChatMoreSettingsScreen(
     hostMcpServers: List<McpServerConfig> = emptyList(),
     hostComputerUseStatus: HostComputerUseStatus? = null,
     hostNativeBrowserStatus: HostNativeBrowserStatus? = null,
-    agentModeEnabled: Boolean,
     permissionMode: AndroidAgentPermissionMode,
     hybridDeviceToolsEnabled: Boolean,
     hybridDeviceCapabilities: Set<String>,
@@ -75,7 +74,6 @@ fun ChatMoreSettingsScreen(
     reasoningEfforts: List<String> = emptyList(),
     conversationId: String?,
     generationOverride: ConversationGenerationOverride,
-    onAgentModeChange: (Boolean) -> Unit,
     onPermissionModeChange: suspend (AndroidAgentPermissionMode) -> Unit,
     onHybridDeviceToolsChange: (Boolean) -> Unit,
     onHybridDeviceCapabilityChange: (String, Boolean) -> Unit,
@@ -107,7 +105,6 @@ fun ChatMoreSettingsScreen(
     val currentModelId by rememberUpdatedState(modelKey)
     var localResponseStyle by rememberSaveable(responseStyleOverride) { mutableStateOf(responseStyleOverride) }
     var responseStyleSaving by remember { mutableStateOf(false) }
-    var localAgentMode by rememberSaveable(agentModeEnabled) { mutableStateOf(agentModeEnabled) }
     var localPermissionMode by rememberSaveable(permissionMode) { mutableStateOf(permissionMode) }
     var permissionSaving by remember { mutableStateOf(false) }
     var compactSaving by remember { mutableStateOf(false) }
@@ -357,8 +354,6 @@ fun ChatMoreSettingsScreen(
 
                         NolaSectionTitle(title = stringResource(R.string.chat_execution_context_section))
                         NolaCard {
-                            NolaToggleRow(stringResource(R.string.settings_agent_mode), localAgentMode, inset = 0.dp, onCheckedChange = { localAgentMode = it; onAgentModeChange(it) })
-                            Spacer(Modifier.height(NolaSpacing.md))
                             PermissionModeSelector(localPermissionMode, onSelected = { mode ->
                                 launchRollbackSave(permissionSaving, { permissionSaving = it }, localPermissionMode, mode, { localPermissionMode = it }, onPermissionModeChange)
                             }, enabled = !permissionSaving)

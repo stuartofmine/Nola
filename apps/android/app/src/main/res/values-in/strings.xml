@@ -173,16 +173,7 @@
     <string name="chat_context_tab_overview">Ikhtisar</string>
     <string name="chat_context_tab_knowledge">Pengetahuan</string>
     <string name="chat_context_tab_tools">Alat</string>
-    <string name="chat_metric_active">Aktif</string>
-    <string name="chat_metric_session">Sesi</string>
-    <string name="chat_metric_long_term">Jangka panjang</string>
-    <string name="chat_metric_preferences">Preferensi</string>
-    <string name="chat_metric_mcp">MCP</string>
-    <string name="chat_metric_skills">Keterampilan</string>
-    <string name="chat_metric_documents">Dokumen</string>
     <string name="chat_metric_data_sources">Sumber Data</string>
-    <string name="chat_metric_scaffold">Buat kerangka</string>
-    <string name="chat_tokens_estimate_format">~%1$d token</string>
     <string name="chat_raw_memory_search">Pencarian memori mentah</string>
     <string name="chat_memory_search_placeholder">Cari kata kunci untuk snapshot ringkas...</string>
     <string name="chat_score_format">Skor %1$s</string>
@@ -317,7 +308,6 @@
     <string name="settings_notification_permissions_allowed">Diizinkan oleh Android</string>
     <string name="settings_notification_permissions_blocked">Diblokir di Pengaturan Android</string>
     <string name="settings_response_style">Gaya Respons</string>
-    <string name="settings_agent_mode">Mode Agen</string>
     <string name="settings_data_management">Manajemen Data</string>
     <string name="settings_local_data_size">Ukuran Data Lokal</string>
     <string name="settings_export_data">Ekspor arsip yang dapat dibaca</string>
@@ -684,7 +674,6 @@
     <string name="chat_task_guidance_send">Kirim panduan</string>
     <string name="chat_task_cancel">Batalkan tugas</string>
     <string name="models_web_host_setup_title">Masukkan alamat dan token</string>
-    <string name="models_web_host_setup_start">Di komputer, buka Koneksi di Nola. Izinkan perangkat lain mengontrol komputer ini dan buat kode QR untuk ponsel.</string>
     <string name="models_web_host_checking">Memverifikasi komputer…</string>
     <string name="models_save_and_verify">Verifikasi dan hubungkan</string>
     <string name="models_cancel_host_verification">Batalkan verifikasi</string>
@@ -916,7 +905,6 @@
     <string name="expert_mention_needs_text">Tulis apa yang ingin Anda minta dilakukan oleh ahli.</string>
     <string name="expert_mention_plain">Gunakan sebagai teks biasa</string>
     <string name="expert_mention_upgrade_host">Perbarui Host yang terhubung untuk menyebut pakar, atau kirim teks biasa.</string>
-    <string name="chat_permission_install_github_skill">Unduh dan aktifkan Skill dari %1$s untuk obrolan mendatang di ponsel ini.</string>
     <string name="harness_plugins">Plugin</string>
     <string name="harness_device_note">Hubungkan komputer yang menjalankan plugin Anda untuk menggunakannya di sini.</string>
     <string name="harness_connect">Hubungkan komputer</string>
@@ -1417,7 +1405,6 @@
     <string name="chat_setup_title">Bagaimana Anda ingin mengobrol?</string>
     <string name="chat_setup_host">Hubungkan ke Nola di komputer Anda</string>
     <string name="chat_setup_host_body">Kirim pesan di sini. Tugas berjalan di komputer Anda.</string>
-    <string name="models_web_host_setup_lan">Di jaringan tepercaya yang sama, Anda dapat memasukkan alamat dan token akses komputer, atau menempelkan penyiapan koneksi.</string>
     <string name="models_web_host_clear_link">Hapus tautan</string>
     <string name="models_presets_unavailable">Daftar penyedia tidak tersedia. Anda dapat memasukkan alamat secara manual.</string>
     <string name="models_key_needed">Masukkan kunci API penyedia Anda untuk melihat model yang tersedia.</string>

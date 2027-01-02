@@ -1270,7 +1270,6 @@ internal fun buildWebHostAgentRequestBody(
     maxIterations: Int,
     timezone: String,
     language: String,
-    agentMode: Boolean,
     responseStyle: String,
     customSystemPrompt: String,
     nativeAppHostId: String,
@@ -1303,7 +1302,6 @@ internal fun buildWebHostAgentRequestBody(
     put("max_iterations", maxIterations)
     put("timezone", timezone)
     putIfNotBlank("language", language)
-    put("agent_mode", agentMode)
     putIfNotBlank("response_style", responseStyle)
     putIfNotBlank("custom_system_prompt", customSystemPrompt)
     putIfNotBlank("native_app_host_id", nativeAppHostId)

@@ -9,10 +9,8 @@ import com.nola.core.AndroidContextRequest
 import com.nola.core.AndroidContextRoute
 import com.nola.core.AndroidPreparedContext
 import com.nola.core.PersonalIntelligenceCore
-import com.nola.core.toContextUsage
 import com.nola.data.repository.ContextRepository
 import com.nola.data.repository.contextComponent
-import com.nola.data.repository.skillContextComponent
 import com.nola.domain.model.ContextUsage
 import com.nola.domain.model.Conversation
 import com.nola.domain.model.ConversationMessage
@@ -36,18 +34,10 @@ internal data class ChatContextPreparationRequest(
     val messages: List<ConversationMessage>,
     val currentUserText: String,
     val route: AndroidContextRoute,
-    val tools: List<JsonElement> = emptyList(),
-    val mode: String = "normal",
     val responseStyle: String,
     val parameters: ModelParameters,
-    val uploadedSkills: List<UploadedContent>,
     val uploadedDocuments: List<UploadedContent>,
     val access: com.nola.data.local.AndroidConversationAccess = com.nola.data.local.AndroidConversationAccess(),
-)
-
-internal data class ChatContextPreparationResult(
-    val prepared: AndroidPreparedContext,
-    val usage: ContextUsage,
 )
 
 class ChatContextPreparer @Inject constructor(
@@ -72,15 +62,13 @@ class ChatContextPreparer @Inject constructor(
     internal suspend fun prepare(
         request: ChatContextPreparationRequest,
         terminal: ConversationArchiveWriter.CanonicalSnapshot? = null,
-        usageOnly: Boolean = false,
-    ): ChatContextPreparationResult {
+    ): AndroidPreparedContext {
         val conversation = request.conversation
         require(terminal == null || (conversation === terminal.conversation && request.messages === terminal.messages))
         val builtContext = contextRepository.buildContext(
             sessionMemory = conversation.sessionMemory,
             compactedEntries = conversation.compactedMemoryEntries,
             access = request.access,
-            readOnly = usageOnly,
         )
         val personalContext = if ("personal_intelligence" in request.access.blockedContextKinds) null else intelligence.recallContext(request.currentUserText)
         val payload = extractConversationPayload(request.messages)
@@ -99,28 +87,21 @@ class ChatContextPreparer @Inject constructor(
             systemPrompt = systemPrompt,
             builtComponents = builtContext,
             personalContext = personalContext,
-            uploadedSkills = request.uploadedSkills,
             uploadedDocuments = if ("document" in request.access.blockedContextKinds) emptyList() else request.uploadedDocuments,
             attachments = payload.attachments,
         ).filterNot { it.kind in request.access.blockedContextKinds }
-        val prepared = archiveWriter.prepare(
-            conversationId = conversation.id, terminal = terminal, usageOnly = usageOnly,
+        return archiveWriter.prepare(
+            conversationId = conversation.id, terminal = terminal,
             projectMessages = { extractConversationPayload(it).messages }, request = AndroidContextRequest(
                 route = request.route,
                 messages = payload.messages,
                 components = components,
-                tools = request.tools,
                 budget = budget(request.parameters),
-                mode = request.mode,
                 existingSummary = conversation.sessionMemory.takeIf(String::isNotBlank),
                 userPrefs = mapOf(
                     "enable_thinking" to request.parameters.enableThinking.toString(),
                 ),
             ),
-        )
-        return ChatContextPreparationResult(
-            prepared = prepared,
-            usage = prepared.output.toContextUsage(),
         )
     }
 
@@ -166,7 +147,6 @@ internal fun assembleChatContextComponents(
     systemPrompt: String?,
     builtComponents: List<AgentCoreContextComponent>,
     personalContext: String?,
-    uploadedSkills: List<UploadedContent>,
     uploadedDocuments: List<UploadedContent>,
     attachments: List<AgentCoreContextComponent>,
 ): List<AgentCoreContextComponent> = buildList {
@@ -177,22 +157,9 @@ internal fun assembleChatContextComponents(
     personalContext?.takeIf(String::isNotBlank)?.let { memory ->
         add(contextComponent("personal_intelligence", "personal-recall", memory))
     }
-    val existingSkillComponentIds = builtComponents
-        .filter { it.kind == "skill" }
-        .mapTo(mutableSetOf()) { it.id }
-    val existingSkillTitles = builtComponents
-        .filter { it.kind == "skill" }
-        .mapNotNullTo(mutableSetOf()) { it.source?.title }
     val existingDocumentTitles = builtComponents
         .filter { it.kind == "document" }
         .mapNotNullTo(mutableSetOf()) { it.source?.title }
-    uploadedSkills.forEach { skill ->
-        if (!skill.enabled || skill.name.isBlank()) return@forEach
-        val skillId = skill.resourceId?.trim()?.takeIf(String::isNotEmpty) ?: skill.name
-        if (existingSkillComponentIds.add("skill:$skillId") && existingSkillTitles.add(skill.name)) {
-            add(skillContextComponent(skill, skillId))
-        }
-    }
     uploadedDocuments
         .filter { it.enabled && it.content.isNotBlank() }
         .filter { document -> existingDocumentTitles.add(document.name) }

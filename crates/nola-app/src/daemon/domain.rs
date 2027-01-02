@@ -339,12 +339,11 @@ pub(crate) fn github_skills_search(store: &Store, query: &str, limit: Option<usi
 pub(crate) fn github_skills_install(
     store: &Store, suite: &ModulesSuite, source: &str, skill_path: Option<&str>, git_ref: Option<&str>, name: Option<&str>,
 ) -> SourceResult {
-    let _ = nola_modules::resolve_github_skill_install_spec(source, skill_path, git_ref, name, &suite.workspace_root.join(".nola/skills"))?;
     ensure_github_skill_network_allowed(store)?;
     Ok(json!({"ok": true, "installed": nola_modules::install_github_skill(suite, source, skill_path, git_ref, name)?}))
 }
 
-pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domain: &str, args: &Value) -> SourceResult {
+pub(crate) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domain: &str, args: &Value) -> SourceResult {
     let (op, payload) = extract_sub_command(args);
     match (domain, op) {
         // --- Model Domain ---

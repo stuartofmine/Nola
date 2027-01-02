@@ -414,14 +414,9 @@ struct ChatContextSheet: View {
                     }
                     promptCacheHitRateCard(cachePresentation, limit: contextUsage.estimatedTokenLimit, promptCacheStatus: contextUsage.promptCacheStatus)
                     contextDiagnosticsDisclosure(usage: contextUsage, cache: cachePresentation)
-                    if let lastCompactedAt = contextUsage.lastCompactedAt {
-                        Text("\(String(localized: "chat.context.last_compact.prefix"))\(lastCompactedAt.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
                     compactContextButton(identifier: "chat.context.compact.now")
                     if let errorMessage, !errorMessage.isEmpty { Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor) }
                     else if let noticeMessage, !noticeMessage.isEmpty { Text(noticeMessage).font(.footnote).foregroundColor(.secondary) }
-                    ForEach(contextUsage.suggestionDetails, content: contextSuggestionCard)
                 }.padding(.vertical, 4)
             } else {
                 Text(String(localized: "chat.context.usage.empty")).font(.subheadline).foregroundColor(.secondary)
@@ -705,14 +700,6 @@ struct ChatContextSheet: View {
                               value: String(localized: usage.contextIsEstimated ? "chat.context.metric.estimated_request" : "chat.context.metric.measured_request"))
                 if let req = usage.cacheDiagnosticRequestID { contextMetric(title: String(localized: "chat.context.metric.cache_request"), value: req) }
                 if let att = usage.cacheDiagnosticAttemptID { contextMetric(title: String(localized: "chat.context.metric.cache_attempt"), value: att) }
-                if usage.hasEstimatedBreakdown {
-                    contextMetric(title: String(localized: "chat.context.metric.active"), value: "\(usage.activeMessageTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.memory"), value: "\(usage.longTermMemoryTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.preferences"), value: "\(usage.userPreferencesTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.mcp"), value: "\(usage.mcpServersTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.skills"), value: "\(usage.uploadedSkillsTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.documents"), value: "\(usage.uploadedDocumentsTokens)")
-                }
                 if let status = usage.promptCacheStatus { contextMetric(title: String(localized: "chat.context.metric.prompt_cache"), value: promptCacheStatusLabel(status)) }
                 contextMetric(title: String(localized: "chat.context.metric.cache_hit_rate"),
                               value: cache.hitRatePercent.map { ($0 / 100).formatted(.percent.precision(.fractionLength(1))) } ?? String(localized: "chat.context.metric.cache_unknown"))
@@ -720,10 +707,6 @@ struct ChatContextSheet: View {
                 if let v = usage.cacheUnreportedRequests, v > 0 { contextMetric(title: String(localized: "chat.context.metric.cache_unreported"), value: v.formatted()) }
                 if let v = usage.cachedInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_read"), value: ApplePromptUsage.tokens(v, of: usage.estimatedTokenLimit)) }
                 if let v = usage.cacheWriteInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_write"), value: ApplePromptUsage.tokens(v, of: usage.estimatedTokenLimit)) }
-                if usage.hasEstimatedBreakdown {
-                    contextMetric(title: String(localized: "chat.context.metric.supplemental"), value: "\(usage.supplementalTokens)")
-                    contextMetric(title: String(localized: "chat.context.metric.archived"), value: "\(usage.archivedMessageCount)")
-                }
             }.padding(.top, 8)
         } label: {
             Text(String(localized: "chat.context.diagnostics.header")).font(.subheadline.weight(.medium))
@@ -803,27 +786,6 @@ struct ChatContextSheet: View {
         case "miss": String(localized: "chat.context.cache.miss")
         case "stable_candidate": String(localized: "chat.context.cache.candidate")
         default: String(localized: "chat.context.cache.unknown")
-        }
-    }
-
-    private func contextSuggestionCard(_ suggestion: ConversationContextUsage.ContextSuggestion) -> some View {
-        let tint: Color = switch suggestion.severity {
-        case .high: DesignTokens.dangerColor; case .medium: DesignTokens.warningColor
-        case .low: DesignTokens.primaryColor; case .info: .secondary
-        }
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Text(suggestion.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                Spacer()
-                if suggestion.estimatedSavingsTokens > 0 {
-                    Text("~\(suggestion.estimatedSavingsTokens) \(String(localized: "chat.context.tokens"))").font(.caption).monospacedDigit().foregroundColor(.secondary)
-                }
-            }
-            if !suggestion.detail.isEmpty { Text(suggestion.detail).font(.footnote).foregroundStyle(.primary) }
-        }
-        .padding(.leading, suggestion.severity == .info ? 0 : 12)
-        .overlay(alignment: .leading) {
-            if suggestion.severity != .info { Capsule().fill(tint).frame(width: 3) }
         }
     }
 
@@ -1419,7 +1381,7 @@ private struct IOSPlanTodoNode: Identifiable, Sendable { let id, content, status
 struct GitHubSkillSourceLink: View {
     let reference: String?
     var body: some View {
-        if let source = IOSGitHubSkillPackages.sourceURL(reference: reference) {
+        if let source = GitHubSkillSource.url(reference) {
             Link(destination: source) {
                 Label("GitHub · " + source.pathComponents.dropFirst().prefix(2).joined(separator: "/"), systemImage: "link")
             }

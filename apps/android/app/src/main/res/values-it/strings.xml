@@ -173,16 +173,7 @@
     <string name="chat_context_tab_overview">Panoramica</string>
     <string name="chat_context_tab_knowledge">Conoscenza</string>
     <string name="chat_context_tab_tools">Strumenti</string>
-    <string name="chat_metric_active">Attivo</string>
-    <string name="chat_metric_session">Sessione</string>
-    <string name="chat_metric_long_term">Lungo termine</string>
-    <string name="chat_metric_preferences">Preferenze</string>
-    <string name="chat_metric_mcp">MCP</string>
-    <string name="chat_metric_skills">Competenze</string>
-    <string name="chat_metric_documents">Documenti</string>
     <string name="chat_metric_data_sources">Origini dati</string>
-    <string name="chat_metric_scaffold">Genera struttura</string>
-    <string name="chat_tokens_estimate_format">~%1$d token</string>
     <string name="chat_raw_memory_search">Ricerca grezza nella memoria</string>
     <string name="chat_memory_search_placeholder">Cerca parole chiave per gli snapshot compatti...</string>
     <string name="chat_score_format">Punteggio %1$s</string>
@@ -317,7 +308,6 @@
     <string name="settings_notification_permissions_allowed">Consentito da Android</string>
     <string name="settings_notification_permissions_blocked">Bloccato nelle Impostazioni di Android</string>
     <string name="settings_response_style">Stile di risposta</string>
-    <string name="settings_agent_mode">Modalità agente</string>
     <string name="settings_data_management">Gestione dati</string>
     <string name="settings_local_data_size">Dimensione dati locali</string>
     <string name="settings_export_data">Esporta archivio leggibile</string>
@@ -684,7 +674,6 @@
     <string name="chat_task_guidance_send">Invia indicazioni</string>
     <string name="chat_task_cancel">Annulla attività</string>
     <string name="models_web_host_setup_title">Inserisci indirizzo e token</string>
-    <string name="models_web_host_setup_start">Sul computer, apri Connessioni in Nola. Consenti ad altri dispositivi di controllare questo computer e genera un codice QR per il telefono.</string>
     <string name="models_web_host_checking">Verifica del computer…</string>
     <string name="models_save_and_verify">Verifica e connetti</string>
     <string name="models_cancel_host_verification">Annulla verifica</string>
@@ -916,7 +905,6 @@
     <string name="expert_mention_needs_text">Scrivi cosa vorresti che facesse l\'esperto.</string>
     <string name="expert_mention_plain">Usa come testo semplice</string>
     <string name="expert_mention_upgrade_host">Aggiorna l\'Host connesso per menzionare gli esperti oppure invia testo normale.</string>
-    <string name="chat_permission_install_github_skill">Scarica e attiva una Skill da %1$s per le chat future su questo telefono.</string>
     <string name="harness_plugins">Plugin</string>
     <string name="harness_device_note">Collega il computer che esegue i tuoi plugin per usarli qui.</string>
     <string name="harness_connect">Connetti un computer</string>
@@ -1417,7 +1405,6 @@
     <string name="chat_setup_title">Come vorresti chattare?</string>
     <string name="chat_setup_host">Connettiti a Nola sul tuo computer</string>
     <string name="chat_setup_host_body">Invia messaggi qui. Le attività vengono eseguite sul tuo computer.</string>
-    <string name="models_web_host_setup_lan">Sulla stessa rete attendibile, puoi inserire l\'indirizzo e il token di accesso del computer oppure incollare la configurazione di connessione.</string>
     <string name="models_web_host_clear_link">Cancella collegamento</string>
     <string name="models_presets_unavailable">L\'elenco dei provider non è disponibile. Puoi inserire l\'indirizzo manualmente.</string>
     <string name="models_key_needed">Inserisci la chiave API del tuo provider per vedere i modelli disponibili.</string>

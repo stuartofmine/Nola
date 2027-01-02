@@ -16,7 +16,6 @@ struct IOSContextUsageEvidence {
     var cacheUnreportedRequests: UInt64? = nil
     var hasCommittedTokenTotals = true
     var isEstimated = false
-    var measuredRequestID: String? = nil
     var cacheDiagnosticRequestID: String? = nil
     var cacheDiagnosticAttemptID: String? = nil
     var contextWindowTokens: Int? = nil
@@ -35,7 +34,6 @@ struct IOSContextUsageEvidence {
             cacheReportedRequests: totals?.reported_requests,
             cacheUnreportedRequests: totals?.unreported_requests,
             hasCommittedTokenTotals: limitTokens > 0, isEstimated: usage.estimated,
-            measuredRequestID: usage.measurement?.request_id,
             cacheDiagnosticRequestID: usage.promptCacheMeasurement?.request_id,
             cacheDiagnosticAttemptID: usage.promptCacheMeasurement?.attempt_id,
             contextWindowTokens: Int(exactly: usage.windowTokens), breakdown: usage.breakdown)

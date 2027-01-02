@@ -137,19 +137,9 @@ class MemoryProfileDataStore @Inject constructor(
         return AndroidApplicationRuntime.SkillEditorSnapshot(record, rev)
     }
 
-    internal val githubSkillPackages: File get() = applicationRuntime.databaseFile.let { File(it.parentFile, "${it.nameWithoutExtension}.skill-packages") }
-
-    internal suspend fun githubSkillPackage(operation: String, vararg arguments: Pair<String, String>): JsonObject = withContext(Dispatchers.IO) {
-        val body = buildJsonObject { put("operation", operation); arguments.forEach { (k, v) -> put(k, v) } }
-        val result = requireNotNull(AgentCoreNative.nativeGithubSkillPackage(githubSkillPackages.absolutePath.encodeToByteArray(), body.toString().encodeToByteArray())) {
-            "The GitHub Skill package service is unavailable"
-        }
-        val response = NolaJson.Default.parseToJsonElement(result.decodeToString()).jsonObject
-        check(response.str("ok") == "true") { response.str("error") ?: "GitHub Skill package request failed" }
-        response.getValue("value").jsonObject
-    }
-
-    internal suspend fun registerGithubSkill(prepared: JsonObject) = withContext(Dispatchers.IO) { applicationRuntime.registerGithubSkill(prepared); bumpRevision() }
+    internal suspend fun searchGithubSkills(query: String, limit: Int): JsonObject = withContext(Dispatchers.IO) { applicationRuntime.searchGithubSkills(query, limit) }
+    internal suspend fun installGithubSkill(source: String, skillPath: String?): JsonObject =
+        withContext(Dispatchers.IO) { applicationRuntime.installGithubSkill(source, skillPath).also { bumpRevision() } }
     val skillCatalog: Flow<List<UploadedContent>> = revisionFlow { applicationRuntime.listSkills() }
     suspend fun skills(): List<UploadedContent> = withContext(Dispatchers.IO) { applicationRuntime.listSkills() }
 

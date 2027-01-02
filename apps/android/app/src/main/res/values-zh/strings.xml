@@ -171,16 +171,7 @@
     <string name="chat_context_tab_overview">概览</string>
     <string name="chat_context_tab_knowledge">知识</string>
     <string name="chat_context_tab_tools">工具</string>
-    <string name="chat_metric_active">活跃</string>
-    <string name="chat_metric_session">会话</string>
-    <string name="chat_metric_long_term">长期</string>
-    <string name="chat_metric_preferences">偏好</string>
-    <string name="chat_metric_mcp">MCP</string>
-    <string name="chat_metric_skills">技能</string>
-    <string name="chat_metric_documents">文档</string>
     <string name="chat_metric_data_sources">数据源</string>
-    <string name="chat_metric_scaffold">脚手架</string>
-    <string name="chat_tokens_estimate_format">~%1$d 个 token</string>
     <string name="chat_raw_memory_search">原始记忆搜索</string>
     <string name="chat_memory_search_placeholder">搜索压缩快照关键词...</string>
     <string name="chat_score_format">分数 %1$s</string>
@@ -315,7 +306,6 @@
     <string name="settings_notification_permissions_allowed">Android 已允许</string>
     <string name="settings_notification_permissions_blocked">已在 Android 设置中关闭</string>
     <string name="settings_response_style">回复风格</string>
-    <string name="settings_agent_mode">Agent 模式</string>
     <string name="settings_data_management">数据管理</string>
     <string name="settings_local_data_size">本地数据大小</string>
     <string name="settings_export_data">导出可读资料包</string>
@@ -686,7 +676,6 @@
     <string name="chat_task_guidance_send">发送引导</string>
     <string name="chat_task_cancel">取消任务</string>
     <string name="models_web_host_setup_title">手动填写地址和令牌</string>
-    <string name="models_web_host_setup_start">在电脑的 Nola「连接」页，选择让其他设备控制本机，为「手机或平板」生成二维码。</string>
     <string name="models_web_host_checking">正在验证电脑…</string>
     <string name="models_save_and_verify">验证并连接</string>
     <string name="models_cancel_host_verification">取消验证</string>
@@ -925,7 +914,6 @@
     <string name="expert_mention_needs_text">写下想请专家做的事。</string>
     <string name="expert_mention_plain">转为普通文字</string>
     <string name="expert_mention_upgrade_host">请更新所连接的宿主机以使用专家提及，也可以发送普通文字。</string>
-    <string name="chat_permission_install_github_skill">从 %1$s 下载并启用技能，供这台手机以后的聊天使用。</string>
     <string name="harness_plugins">插件</string>
     <string name="harness_device_note">连接运行插件的电脑，就能在这里使用它的插件。</string>
     <string name="harness_connect">连接电脑</string>
@@ -1430,7 +1418,6 @@
     <string name="chat_setup_title">想用哪种方式对话？</string>
     <string name="chat_setup_host">连接电脑上的 Nola</string>
     <string name="chat_setup_host_body">在手机上发消息，任务在电脑上运行。</string>
-    <string name="models_web_host_setup_lan">在同一可信网络内，也可输入电脑地址和访问令牌，或直接粘贴连接配置。</string>
     <string name="models_web_host_clear_link">清除链接</string>
     <string name="models_presets_unavailable">暂时无法读取服务商列表。你也可以手动填写地址。</string>
     <string name="models_key_needed">填入服务商提供的 API 密钥，就能获取可用模型。</string>

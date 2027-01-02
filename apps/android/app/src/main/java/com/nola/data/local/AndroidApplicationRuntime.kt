@@ -282,20 +282,29 @@ class AndroidApplicationRuntime(
 
     internal fun sideAnswer(id: String, question: String, locale: String): String {
         // This is a billable, transient request. Never replay it from pending commands.
-        // Retain the shared application handle for the call without holding up approvals.
-        val request = transportEnvelope(cmd("conversation_side_question") {
+        return decodeSideAnswer(awaitNetwork(cmd("conversation_side_question") {
             put("conversation_id", id); put("question", question); put("locale", locale)
-        })
+        }), id)
+    }
+
+    /** Runs a command that waits for the network without the lock: no page could read anything until it ends. It is not repeated after a crash. */
+    private fun awaitNetwork(command: JsonObject): JsonObject {
+        val request = transportEnvelope(command)
         val retained = rwLock.read {
-            check(handle != 0L)
+            check(handle != 0L) { "Nola Application runtime is closed" }
             AgentCoreNative.nativeMobileMcpRetain(handle).also { check(it != 0L) }
         }
-        return try {
-            decodeSideAnswer(terminalResult(transmitEnvelope(request, target = retained)).jsonObject, id)
-        } finally {
-            AgentCoreNative.nativeApplicationFree(retained)
-        }
+        return try { terminalResult(transmitEnvelope(request, target = retained)).jsonObject }
+        finally { AgentCoreNative.nativeApplicationFree(retained) }
     }
+
+    internal fun searchGithubSkills(query: String, limit: Int): JsonObject =
+        awaitNetwork(cmd("skill") { put("command", cmd("github_search") { put("query", query); put("limit", limit) }) })
+
+    /** Core downloads the Skill and adds it for every chat on this phone. */
+    internal fun installGithubSkill(source: String, skillPath: String?): JsonObject = try {
+        awaitNetwork(cmd("skill") { put("command", cmd("github_install") { put("source", source); skillPath?.let { put("skill_path", it) } }) })
+    } finally { committedWrites.update { it + 1L } }
 
     internal fun promoteSideQuestion(id: String, question: String, answer: String, locale: String): String {
         val result = exec("conversation_side_question_promote") {
@@ -737,32 +746,13 @@ class AndroidApplicationRuntime(
 
     fun createUserSkill(skill: UploadedContent): SkillEditorSnapshot = decodeSkillEditor(writeNewSkill(skill))
 
-    internal fun registerGithubSkill(prepared: JsonObject): SkillEditorSnapshot {
-        require(prepared.reqStr("status") == "prepared")
-        val id = prepared.reqStr("id"); val reference = prepared.reqStr("instructions_ref")
-        require(reference.startsWith("nola://github-skills/"))
-        val skill = UploadedContent(
-            resourceId = id, name = prepared.str("name") ?: id, content = prepared.reqStr("content"),
-            description = prepared.reqStr("description"), version = prepared.reqStr("version"),
-        )
-        fun enableExisting(editor: SkillEditorSnapshot): SkillEditorSnapshot {
-            require(editor.record.str("source") == "user" && editor.record.str("instructions_ref") == reference) {
-                "The Skill ID $id is already in use by another source or revision"
-            }
-            return if (editor.record.reqStr("enabled") == "true") editor else setSkillEnabled(editor, true)
-        }
-        skillEditor(id)?.let { return enableExisting(it) }
-        return try { decodeSkillEditor(writeNewSkill(skill, reference)) }
-        catch (error: RejectedMutation) { enableExisting(skillEditor(id) ?: throw error) }
-    }
-
-    private fun writeNewSkill(skill: UploadedContent, packageReference: String? = null): JsonElement {
+    private fun writeNewSkill(skill: UploadedContent): JsonElement {
         val id = skill.resourceId ?: UUID.randomUUID().toString(); val now = System.currentTimeMillis()
         return mutateDomain("skill", "create_user") {
             put("input", buildJsonObject {
                 put("id", id); put("source", "user"); put("version", skill.version ?: "user")
                 put("display_name", skill.name); put("summary", skill.description); put("category", "user")
-                put("instructions_ref", packageReference ?: "nola://android/skills/$id"); put("instructions_text", skill.content)
+                put("instructions_ref", "nola://android/skills/$id"); put("instructions_text", skill.content)
                 put("required_tools", JsonArray(skill.requiredTools.map { buildJsonObject { put("provider", "builtin"); put("tool_name", it) } }))
                 put("default_mode", JsonNull); put("enabled", skill.enabled); put("created_at_ms", now); put("updated_at_ms", now)
             })

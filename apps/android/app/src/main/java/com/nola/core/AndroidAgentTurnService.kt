@@ -24,13 +24,11 @@ import kotlinx.serialization.json.*
 
 data class AndroidAgentTurnRequest(
     val model: AndroidTurnModelSnapshot, val sessionId: String, val input: String,
-    val history: List<AgentCoreMessage> = emptyList(), val tools: List<JsonElement>, val toolPlan: AgentCoreAndroidToolPlan,
     val inputOrigin: DeviceAgentInputOrigin = DeviceAgentInputOrigin.INTERACTIVE_USER,
     val preparedReferences: List<AgentCoreMessage> = emptyList(),
     val responseStyle: String? = null, val customSystemPrompt: String? = null, val enableThinking: Boolean? = null,
     val attachments: List<ModelAttachment> = emptyList(), val canonicalTurn: AndroidCanonicalTurnDescriptor,
-    val resultEgressAuthorized: Boolean = false,
-    val delegationEnabled: Boolean = false, val planMode: Boolean? = null,
+    val planMode: Boolean? = null,
     val goalInstruction: JsonObject? = null,
 )
 
@@ -56,13 +54,13 @@ class AndroidAgentTurnService @Inject constructor(
     private val modelService: ModelService, private val modelRepository: ModelRepository,
     private val modelParametersStore: ModelParametersStore, private val preferences: PreferenceDataStore,
     private val openAiProvider: OpenAiProvider, private val localLlamaProvider: LocalLlamaProvider,
-    private val deviceModelStore: DeviceModelStore, private val memoryProfileDataStore: MemoryProfileDataStore,
+    private val deviceModelStore: DeviceModelStore,
     internal val dataTools: AndroidConversationDataTools,
     private val applicationRuntime: AndroidApplicationRuntime, private val automations: ScheduledActionRepository,
     @ApplicationContext context: Context,
 ) {
     internal val permissionBroker = AndroidAgentPermissionBroker(context)
-    internal val hostExecutor = AndroidAgentHostExecutor(context, memoryProfileDataStore)
+    internal val hostExecutor = AndroidAgentHostExecutor(context)
     private val applicationContext = context.applicationContext
     private val defaultModel = com.nola.data.local.AppDefaultModel(preferences, applicationRuntime)
 
@@ -72,17 +70,6 @@ class AndroidAgentTurnService @Inject constructor(
             record.settingsJson?.let { NolaJson.Default.parseToJsonElement(it).jsonObject["agentRoomOwner"] } !is JsonObject &&
             applicationRuntime.loadConversationProjectionWindowV1(id, limit = 1).projection.taskChildOwner == null
     }
-
-    fun toolPlan(
-        sessionId: String, resultEgressAuthorized: Boolean,
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto, accessConversationId: String = sessionId,
-    ): AgentCoreAndroidToolPlan = AgentCoreToolCatalog.plan(
-        blockedTools = applicationRuntime.conversationAccess(accessConversationId).blockedTools,
-        executionMode = AndroidAgentExecutionMode.DeviceLocal, permissionMode = permissionMode,
-        permissionBroker = permissionBroker, executor = hostExecutor, identity = permissionBroker.runtimeIdentity(sessionId),
-        resultEgressAuthorized = resultEgressAuthorized,
-        uiToolSchema = applicationRuntime.execute(buildJsonObject { put("type", "read_ui_capability") }).jsonObject.getValue("model_tool"),
-    )
 
     suspend fun start(request: AndroidAgentTurnRequest): AndroidAgentTurnHandle {
         check(CoreAgentTurnClient.isAvailable) { "Rust Core agent turn runtime is unavailable" }

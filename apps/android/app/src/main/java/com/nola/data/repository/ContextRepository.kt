@@ -21,7 +21,6 @@ interface ContextRepository {
         sessionMemory: String,
         compactedEntries: List<CompactedMemoryEntry>,
         access: com.nola.data.local.AndroidConversationAccess = com.nola.data.local.AndroidConversationAccess(),
-        readOnly: Boolean = false,
     ): List<AgentCoreContextComponent>
 
     suspend fun searchMemory(
@@ -41,15 +40,8 @@ class ContextRepositoryImpl @Inject constructor(
         sessionMemory: String,
         compactedEntries: List<CompactedMemoryEntry>,
         access: com.nola.data.local.AndroidConversationAccess,
-        readOnly: Boolean,
     ): List<AgentCoreContextComponent> {
         val profile = memoryProfileDataStore.contextProfile(access.blockedContextKinds)
-        val resourcePrincipalId = if (readOnly) requireNotNull(memoryProfileDataStore.resourcePrincipalId())
-            else memoryProfileDataStore.getOrCreateResourcePrincipalId()
-        val enabledSkills = profile.uploadedSkills.filter {
-            it.enabled && it.content.isNotBlank() &&
-                AndroidManagedResourceAccess.canReadContent(it, resourcePrincipalId)
-        }
         val documents = if ("document" in access.blockedContextKinds) emptyList() else profile.uploadedDocuments.filter { it.enabled && it.content.isNotBlank() }
         return buildList {
             if ("user_preference" !in access.blockedContextKinds) profile.userPreferences.forEachIndexed { index, preference ->
@@ -83,10 +75,6 @@ class ContextRepositoryImpl @Inject constructor(
                 compactedEntries.forEach { entry ->
                     add(contextComponent("session_memory", "compacted-${entry.id}", entry.summary))
                 }
-            }
-            enabledSkills.forEach { skill ->
-                val skillId = skill.resourceId?.trim()?.takeIf(String::isNotEmpty) ?: skill.name
-                add(skillContextComponent(skill, skillId))
             }
             documents.forEachIndexed { index, document ->
                 add(
@@ -157,36 +145,3 @@ internal fun contextComponent(
     content: String,
     source: AgentCoreContextComponentSource? = null,
 ) = AgentCoreContextComponent(kind, id, JsonPrimitive(content), source)
-
-internal fun skillContextComponent(skill: UploadedContent, skillId: String): AgentCoreContextComponent {
-    val summary = skill.description.trim()
-        .ifEmpty {
-            skill.content.lineSequence()
-                .map(String::trim)
-                .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
-                ?.take(240)
-                .orEmpty()
-        }
-        .ifEmpty { skill.name }
-    val metadata = buildJsonObject {
-        put("schema_version", 1)
-        put("type", "available_skill")
-        put("id", skillId)
-        put("name", skill.name)
-        put("summary", summary)
-        put("usage_contract", "Metadata summary only; call skill_invoke before claiming Skill instructions.")
-        put(
-            "invocation",
-            buildJsonObject {
-                put("tool", "skill_invoke")
-                put("arguments", buildJsonObject { put("skill", skill.name) })
-            },
-        )
-    }.toString()
-    return contextComponent(
-        kind = "skill",
-        id = "skill:$skillId",
-        content = metadata,
-        source = AgentCoreContextComponentSource(platform = "android", title = skill.name),
-    )
-}

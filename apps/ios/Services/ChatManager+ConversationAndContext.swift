@@ -326,50 +326,22 @@ extension ChatManager {
         return convId
     }
 
-    public func contextUsage(for conversationId: UUID? = nil) async -> ConversationContextUsage? {
-        guard let resolvedId = conversationId ?? currentConversationId else { return nil }
-        // Missing committed occupancy is unknown, not a history/summary token
-        // estimate. In particular, never carry the previous Run's totals into
-        // a newly admitted Run that has not published usage yet.
-        var breakdown = ConversationContextUsage.withoutBreakdown()
-        if let ctx = effectiveContextManager,
-           let observed = restoredCoreContextUsageEvidence(conversationId: resolvedId), observed.hasCommittedTokenTotals {
-            do {
-                let budget = AgentCoreContextPrepareBudget(contextWindowTokens: observed.contextWindowTokens,
-                                                           promptTokenLimit: observed.limitTokens)
-                breakdown = try await ctx.estimateContextUsage(for: resolvedId, budget: budget)
-            } catch {
-                logger.log(.warn, "ChatManager", "Context breakdown unavailable; committed totals are preserved", metadata: ["error": error.localizedDescription])
-            }
-        }
-        // Re-read after the asynchronous breakdown: a newer Run or auxiliary
-        // receipt may have committed while it was loading. Never publish the
-        // earlier Run's occupancy or hide durable totals if the estimate fails.
-        return committedContextUsage(for: resolvedId, breakdown: breakdown)
-    }
-
-    /// The settings summary needs only Core's totals. Building the detailed
-    /// component breakdown reads the transcript and belongs to the context page.
-    func committedContextUsage(
-        for conversationID: UUID, breakdown: ConversationContextUsage = .withoutBreakdown()
-    ) -> ConversationContextUsage? {
+    /// Missing committed occupancy is unknown. Never carry the totals of the
+    /// previous Run into a newly admitted one that has not published usage yet.
+    func committedContextUsage(for conversationID: UUID) -> ConversationContextUsage? {
         guard let exact = restoredCoreContextUsageEvidence(conversationId: conversationID) else { return nil }
-        var result = breakdown.replacingTokenTotals(
-            usedTokens: exact.usedTokens,
-            limitTokens: exact.limitTokens,
-            cacheInputTokens: exact.cacheInputTokens,
-            cachedInputTokens: exact.cachedInputTokens,
-            cacheWriteInputTokens: exact.cacheWriteInputTokens,
-            promptCacheStatus: exact.promptCacheStatus,
-            cacheHitRateBps: exact.cacheHitRateBps,
-            cacheReportedRequests: exact.cacheReportedRequests,
-            cacheUnreportedRequests: exact.cacheUnreportedRequests,
-            hasCommittedTokenTotals: exact.hasCommittedTokenTotals,
-            contextIsEstimated: exact.isEstimated,
-            measuredRequestID: exact.measuredRequestID,
-            cacheDiagnosticRequestID: exact.cacheDiagnosticRequestID,
-            cacheDiagnosticAttemptID: exact.cacheDiagnosticAttemptID
-        )
+        var result = ConversationContextUsage(estimatedTokenLimit: max(0, exact.limitTokens), totalTokens: max(0, exact.usedTokens))
+        result.cacheInputTokens = exact.cacheInputTokens
+        result.cachedInputTokens = exact.cachedInputTokens
+        result.cacheWriteInputTokens = exact.cacheWriteInputTokens
+        result.promptCacheStatus = exact.promptCacheStatus
+        result.cacheHitRateBps = exact.cacheHitRateBps
+        result.cacheReportedRequests = exact.cacheReportedRequests
+        result.cacheUnreportedRequests = exact.cacheUnreportedRequests
+        result.hasCommittedTokenTotals = exact.hasCommittedTokenTotals
+        result.contextIsEstimated = exact.isEstimated
+        result.cacheDiagnosticRequestID = exact.cacheDiagnosticRequestID
+        result.cacheDiagnosticAttemptID = exact.cacheDiagnosticAttemptID
         result.contextWindowTokens = exact.contextWindowTokens
         result.coreBreakdown = exact.breakdown
         return result
@@ -482,7 +454,7 @@ extension ChatManager {
                 : String(localized: "chat.context.host.no_history")
             return (convId, notice)
         }
-        _ = try await ctx.compactConversation(
+        try await ctx.compactConversation(
             for: convId,
             maxTokens: currentContextTokenLimit(),
             preserveRecentMessages: preserveRecentMessages,

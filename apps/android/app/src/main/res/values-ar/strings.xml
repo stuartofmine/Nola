@@ -173,16 +173,7 @@
     <string name="chat_context_tab_overview">نظرة عامة</string>
     <string name="chat_context_tab_knowledge">المعرفة</string>
     <string name="chat_context_tab_tools">الأدوات</string>
-    <string name="chat_metric_active">نشط</string>
-    <string name="chat_metric_session">الجلسة</string>
-    <string name="chat_metric_long_term">طويل الأمد</string>
-    <string name="chat_metric_preferences">التفضيلات</string>
-    <string name="chat_metric_mcp">MCP</string>
-    <string name="chat_metric_skills">المهارات</string>
-    <string name="chat_metric_documents">المستندات</string>
     <string name="chat_metric_data_sources">مصادر البيانات</string>
-    <string name="chat_metric_scaffold">إنشاء الهيكل</string>
-    <string name="chat_tokens_estimate_format">~%1$d توكن</string>
     <string name="chat_raw_memory_search">بحث خام في الذاكرة</string>
     <string name="chat_memory_search_placeholder">البحث عن كلمات مفتاحية للقطات المضغوطة...</string>
     <string name="chat_score_format">النتيجة %1$s</string>
@@ -317,7 +308,6 @@
     <string name="settings_notification_permissions_allowed">مسموح به من Android</string>
     <string name="settings_notification_permissions_blocked">محظور في إعدادات Android</string>
     <string name="settings_response_style">نمط الاستجابة</string>
-    <string name="settings_agent_mode">وضع الوكيل</string>
     <string name="settings_data_management">إدارة البيانات</string>
     <string name="settings_local_data_size">حجم البيانات المحلية</string>
     <string name="settings_export_data">تصدير أرشيف قابل للقراءة</string>
@@ -684,7 +674,6 @@
     <string name="chat_task_guidance_send">إرسال توجيهات</string>
     <string name="chat_task_cancel">إلغاء المهمة</string>
     <string name="models_web_host_setup_title">أدخل العنوان والرمز المميز</string>
-    <string name="models_web_host_setup_start">على الكمبيوتر، افتح الاتصالات في Nola. اسمح للأجهزة الأخرى بالتحكم في هذا الكمبيوتر وأنشئ رمز QR للهاتف.</string>
     <string name="models_web_host_checking">جارٍ التحقق من الكمبيوتر…</string>
     <string name="models_save_and_verify">التحقق والاتصال</string>
     <string name="models_cancel_host_verification">إلغاء التحقق</string>
@@ -916,7 +905,6 @@
     <string name="expert_mention_needs_text">اكتب ما تود أن يفعله الخبير.</string>
     <string name="expert_mention_plain">استخدام كنص عادي</string>
     <string name="expert_mention_upgrade_host">حدّث المضيف المتصل للإشارة إلى الخبراء، أو أرسل نصًا عاديًا.</string>
-    <string name="chat_permission_install_github_skill">نزّل وفعّل Skill من %1$s للدردشات المستقبلية على هذا الهاتف.</string>
     <string name="harness_plugins">الإضافات</string>
     <string name="harness_device_note">وصّل الكمبيوتر الذي يشغّل إضافاتك لاستخدامها هنا.</string>
     <string name="harness_connect">ربط جهاز كمبيوتر</string>
@@ -1417,7 +1405,6 @@
     <string name="chat_setup_title">كيف تود الدردشة؟</string>
     <string name="chat_setup_host">الاتصال بـ Nola على جهاز الكمبيوتر الخاص بك</string>
     <string name="chat_setup_host_body">أرسل الرسائل هنا. تعمل المهام على جهاز الكمبيوتر الخاص بك.</string>
-    <string name="models_web_host_setup_lan">على نفس الشبكة الموثوقة، يمكنك إدخال عنوان الكمبيوتر ورمز الوصول، أو لصق إعدادات الاتصال.</string>
     <string name="models_web_host_clear_link">مسح الرابط</string>
     <string name="models_presets_unavailable">قائمة المزوّدين غير متاحة. يمكنك إدخال العنوان يدويًا.</string>
     <string name="models_key_needed">أدخل مفتاح API الخاص بمزوّد الخدمة لعرض النماذج المتاحة.</string>

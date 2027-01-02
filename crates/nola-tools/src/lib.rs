@@ -248,6 +248,8 @@ pub trait ToolHandler: Send + Sync {
     /// Optional discovery hint for a configured capability, evaluated once per
     /// turn without access to user text. Normal access checks still apply.
     fn expose_for_session(&self, _session: &str) -> bool { false }
+    /// What a model has to know from the start to use this tool well, such as the Skills it can load.
+    fn briefing(&self, _ctx: &ToolContext) -> Option<nola_types::FrozenSystemBlock> { None }
     fn spec(&self) -> ToolSpec;
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult;
 }
@@ -440,6 +442,10 @@ impl ToolRegistry {
         self.execute_scoped(name, ctx, args, &BTreeSet::new())
     }
 
+    pub fn briefings(&self, ctx: &ToolContext) -> Vec<nola_types::FrozenSystemBlock> {
+        self.order.iter().filter_map(|name| self.handlers.get(name)?.briefing(ctx)).collect()
+    }
+
     pub fn bot_allows(&self, name: &str, limits: &nola_types::conversation_access::BotCapabilities) -> bool {
         if limits.inherits_all() { return true; }
         if let Some(ids) = &limits.data_sources {
@@ -457,7 +463,7 @@ impl ToolRegistry {
                 };
             }
         }
-        if matches!(name, "github_skill" | "device_github_skill_find" | "device_github_skill_install") && limits.skills.is_some() {
+        if name == "github_skill" && limits.skills.is_some() {
             return false;
         }
         if matches!(name, "skill_load" | "skill_skip") && limits.skills.as_ref().is_some_and(BTreeSet::is_empty) {

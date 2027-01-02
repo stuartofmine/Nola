@@ -27,7 +27,6 @@ import com.nola.data.local.readUiSurfaceChanges
 import com.nola.data.local.submitUiInteraction
 
 import com.nola.agent.context.ChatContextPreparationRequest
-import com.nola.agent.context.ChatContextPreparationResult
 import com.nola.agent.context.ChatContextPreparer
 import android.content.Context
 import com.nola.util.DiagnosticLog as Log
@@ -52,7 +51,6 @@ import com.nola.core.AgentCoreMessage
 import com.nola.core.DeviceAgentCoordinatorEvent
 import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.decodeAgentCoreTaskProjection
-import com.nola.core.AgentCoreAndroidToolPlan
 import com.nola.core.AndroidContextRoute
 import com.nola.core.AndroidPreparedContext
 import com.nola.core.AndroidAgentPermissionAction
@@ -62,7 +60,6 @@ import com.nola.core.AndroidConversationDataTools
 import com.nola.core.AndroidAgentTurnRequest
 import com.nola.core.AndroidAgentTurnService
 import com.nola.core.modelReferences
-import com.nola.core.modelFacingTools
 import com.nola.core.AndroidCanonicalTurnDescriptor
 import com.nola.core.IntelligenceEvent
 import com.nola.core.IntelligenceIngestRequest
@@ -169,28 +166,6 @@ internal fun conversationPermissionMode(
     default: com.nola.core.AndroidAgentPermissionMode,
 ): com.nola.core.AndroidAgentPermissionMode =
     if (stored == null) default else com.nola.core.AndroidAgentPermissionMode.fromWireValue(stored)
-
-private fun List<JsonObject>.dropLastUserMessage(): List<JsonObject> {
-    val lastUserIndex = indexOfLast { message ->
-        message["role"]?.jsonPrimitive?.contentOrNull == "user"
-    }
-    if (lastUserIndex < 0) return this
-    return filterIndexed { index, _ -> index != lastUserIndex }
-}
-
-private fun agentCoreMessage(message: JsonObject): AgentCoreMessage? {
-    val role = message["role"]?.jsonPrimitive?.contentOrNull ?: return null
-    val content = message["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-    val toolCalls = message["tool_calls"]?.jsonArray?.mapNotNull { it as? JsonObject }.orEmpty()
-    if (content.isBlank() && toolCalls.isEmpty()) return null
-    return AgentCoreMessage(
-        role = role,
-        content = content,
-        name = message["name"]?.jsonPrimitive?.contentOrNull,
-        toolCallId = message["tool_call_id"]?.jsonPrimitive?.contentOrNull,
-        toolCalls = toolCalls,
-    )
-}
 
 @HiltViewModel
 class ChatViewModel @Inject constructor(
@@ -1631,7 +1606,6 @@ class ChatViewModel @Inject constructor(
             }
         }
         launchCancellable(onError = { Log.w("ChatViewModel", "loadPreferences failed", it) }) {
-            val agentMode = prefs.isAgentModeEnabled.first()
             val documents = memoryProfileDataStore.documentEditor()
             val profile = chatRepo.getMemoryProfile().copy(uploadedDocuments = documents.documents)
             documentEditorSnapshot = documents; memoryEditorSnapshot = profile
@@ -1639,7 +1613,6 @@ class ChatViewModel @Inject constructor(
             val dataSources = buildDataSources(profile.uploadedDocuments, mcpServers = profile.mcpServers, customDataSources = profile.customDataSources)
             updateChat {
                 it.copy(
-                    agentMode = agentMode,
                     longTermMemory = profile.longTermMemory.joinToString("\n"),
                     userPreferences = profile.userPreferences.joinToString("\n"), uploadedSkills = profile.uploadedSkills,
                     uploadedDocuments = profile.uploadedDocuments, mcpServers = profile.mcpServers, dataSources = dataSources, customDataSources = profile.customDataSources,
@@ -3039,11 +3012,6 @@ class ChatViewModel @Inject constructor(
                 conversationListError.value = error.message ?: error.toString()
             }
         }
-    }
-
-    fun setAgentMode(enabled: Boolean) {
-        updateChat { it.copy(agentMode = enabled) }
-        viewModelScope.launch { prefs.setAgentModeEnabled(enabled) }
     }
 
     private suspend fun syncConversationControlState(
@@ -4793,13 +4761,11 @@ class ChatViewModel @Inject constructor(
                             processingState = ProcessingState.Streaming, conversationId = convId)
                     }
                     if (usesCanonicalDeviceCore) {
-                        val toolPlan = localToolPlan(convId, turnState)
-                        val modelTools = turnModel?.modelFacingTools(toolPlan.tools) ?: toolPlan.tools
                         val contextRoute = if (model.source == ModelInfo.ModelSource.Local) AndroidContextRoute.Local else AndroidContextRoute.Cloud
-                        val prepared = prepareFinalContext(conv, activeMessages + userMsg, text, contextRoute, modelTools, turnState = turnState)
+                        val prepared = prepareFinalContext(conv, activeMessages + userMsg, text, contextRoute, turnState)
                         withContext(Dispatchers.IO) { contextPreparer.recordDataSourceUsage(prepared, convId, model.coreModelName()) }
                         runDeviceAgentResponse(
-                            input = text, convId = convId, prepared = prepared, state = turnState, toolPlan = toolPlan, attachments = modelAttachments,
+                            input = text, convId = convId, prepared = prepared, state = turnState, attachments = modelAttachments,
                             canonicalTurn = AndroidCanonicalTurnDescriptor(
                                 conversationId = convId, conversationTitle = conv.title.orEmpty(), submissionId = submissionId,
                                 userMessageId = userMsg.id,
@@ -4912,7 +4878,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private suspend fun runDeviceAgentResponse(
-        input: String, convId: String, prepared: AndroidPreparedContext?, state: ChatUiState, toolPlan: AgentCoreAndroidToolPlan,
+        input: String, convId: String, prepared: AndroidPreparedContext?, state: ChatUiState,
         attachments: List<com.nola.domain.model.ModelAttachment>, canonicalTurn: AndroidCanonicalTurnDescriptor,
         modelSnapshot: com.nola.core.AndroidTurnModelSnapshot? = null, goalInstruction: JsonObject? = null,
     ) {
@@ -4921,14 +4887,11 @@ class ChatViewModel @Inject constructor(
             model = modelSnapshot ?: agentTurnService.captureModel(
                 checkNotNull(state.currentModel) { context.getString(R.string.chat_error_select_model_before_starting) }, state.effectiveGenerationParameters),
             sessionId = convId, input = input,
-            history = prepared?.modelInput?.canonicalMessages?.dropLastUserMessage()?.mapNotNull(::agentCoreMessage).orEmpty(),
-            tools = modelSnapshot?.modelFacingTools(prepared?.modelInput?.tools ?: toolPlan.tools) ?: prepared?.modelInput?.tools ?: toolPlan.tools,
-            toolPlan = toolPlan,
             preparedReferences = prepared?.modelReferences().orEmpty().filterNot { it.contextKind == "attachment" },
             responseStyle = state.responseStyle, customSystemPrompt = state.currentParameters.customSystemPrompt,
             enableThinking = state.currentParameters.enableThinking, attachments = attachments,
             canonicalTurn = canonicalTurn, goalInstruction = goalInstruction,
-            resultEgressAuthorized = state.agentMode, delegationEnabled = state.agentMode, planMode = state.planMode,
+            planMode = state.planMode,
         )), convId, canonicalTurn)
     }
 
@@ -5021,7 +4984,7 @@ class ChatViewModel @Inject constructor(
             hostSessionId(config.expectedHostId, reference) != remoteId) return false
         if (reference["handoff"] == JsonPrimitive(true) && continuity.ownerHostId(owner) != config.expectedHostId) return false
         val state = _uiState.value
-        return remoteUiForeground && agentPermissionBroker.isForeground() && state.agentMode &&
+        return remoteUiForeground && agentPermissionBroker.isForeground() &&
             state.conversationId == owner && state.v2SessionId == remoteId && remoteObservationConfiguration == config &&
             state.pairedHostIdentity == config.expectedHostId && state.currentModel?.source == ModelInfo.ModelSource.WebHost
     }
@@ -5067,18 +5030,15 @@ class ChatViewModel @Inject constructor(
         val grants = prefs.hostDeviceGrants.first().takeIf { it.enabled && it.identity.isNotBlank() && it.identity == hostId }
         val capabilities = grants?.capabilities.orEmpty()
         executionSession.sourceOffer = null
-        val sourceTools = if (AndroidConversationDataTools.CAPABILITY in capabilities &&
-            canShareSources(convId, configuration, remoteConvId)) {
-            agentTurnService.dataTools.schemas(convId, null, hostId).takeIf {
-                canShareSources(convId, configuration, remoteConvId)
-            }.orEmpty()
-        } else emptyList()
-        val tools = webAgentProvider.contextToolSchemas(remoteConvId, grants != null, capabilities, permission, configuration)
+        val sharesSources = AndroidConversationDataTools.CAPABILITY in capabilities && canShareSources(convId, configuration, remoteConvId)
+        val deviceTools = if (capabilities.isEmpty()) emptyList()
+            else agentTurnService.dataTools.offers(convId, hostId, capabilities, sharesSources)
+        val sourceTools = deviceTools.filter { it["capability"] == JsonPrimitive(AndroidConversationDataTools.CAPABILITY) }
         val request = webAgentProvider.prepareAgentRequest(
-            input = input.copy(tools = tools), conversationId = remoteConvId, agentMode = state.agentMode,
+            input = input, conversationId = remoteConvId,
             responseStyle = state.responseStyle,
             customSystemPrompt = if (borrowed) "" else state.currentParameters.customSystemPrompt,
-            hybridDeviceToolsEnabled = grants != null, hybridDeviceCapabilities = capabilities, sourceTools = sourceTools,
+            deviceTools = deviceTools,
             executionBackend = if (borrowed) null else state.currentExecutionBackend, submissionId = submissionId, currentUserDisplayText = userMessage.text,
             configuration = configuration, queuedUserCommandId = queuedUserCommandId, queuedMessageId = queuedMessageId,
             expectedConfigurationRevision = expectedConfigurationRevision.takeIf { convId == remoteConvId },
@@ -5102,7 +5062,7 @@ class ChatViewModel @Inject constructor(
                 // The Host already bound a digest. If access changed while preparing, cancel
                 // that exact submission through receipt reconciliation instead of altering it.
                 val unchanged = runCancellable {
-                    agentTurnService.dataTools.schemas(convId, null, hostId) == sourceTools &&
+                    agentTurnService.dataTools.offers(convId, hostId, capabilities, sources = true) == deviceTools &&
                         canShareSources(convId, configuration, remoteConvId)
                 }.getOrDefault(false)
                 if (!unchanged) throw SourceOfferChanged(context.getString(R.string.data_sources_status_unavailable))
@@ -5695,6 +5655,7 @@ class ChatViewModel @Inject constructor(
                     message = context.getString(R.string.chat_permission_hybrid_run_format, BuiltinToolNames.label(event.toolName, null, context.resources.configuration.locales[0]) ?: event.toolName),
                     nonce = event.nonce, hostId = event.hostId, clientId = event.clientId, sessionId = event.sessionId,
                     expiresAt = event.expiresAt, protocolVersion = event.protocolVersion, deviceBridge = true,
+                    targetPreview = event.targetPreview,
                 ))
             }
             is SseEvent.Error -> {
@@ -5778,13 +5739,16 @@ class ChatViewModel @Inject constructor(
             }
             val platformRequest = AndroidAgentPermissionRequest(
                 allowConversation = false, requestId = deviceRequest.id, callId = deviceRequest.id, toolName = deviceRequest.toolName,
-                capability = deviceRequest.capability, authorization = "agent_approval", allowsInstruction = false,
+                capability = deviceRequest.capability, allowsInstruction = false,
                 rationale = request.reason, scope = deviceRequest.args.entries.joinToString(limit = 6) { "${it.key}=${it.value}" },
             )
-            val stateSnapshot = _uiState.value
             executionScope.launch {
-                val bridgePlan = stateSnapshot.conversationId?.let { localToolPlan(it, stateSnapshot) }
-                if (bridgePlan == null || !agentPermissionBroker.bindPermissionRequest(platformRequest, bridgePlan)) { completeBridge(platformRequest.requestId, false); return@launch }
+                // The person may have taken this ability back since the computer was told of it.
+                val grants = prefs.hostDeviceGrants.first()
+                if (!grants.enabled || grants.identity != deviceRequest.hostId || deviceRequest.capability !in grants.capabilities) {
+                    completeBridge(platformRequest.requestId, false); return@launch
+                }
+                agentPermissionBroker.bind(platformRequest)
                 when (val action = agentPermissionBroker.actionFor(platformRequest, userApproved = true)) {
                     is AndroidAgentPermissionAction.Immediate -> completeBridge(action.requestId, action.allow)
                     is AndroidAgentPermissionAction.Unavailable -> completeBridge(action.requestId, false)
@@ -6696,10 +6660,6 @@ class ChatViewModel @Inject constructor(
         completeLocalAgentPermission(decision.withConversationScope(decision.isAllowed && permissionSession.shouldRememberLocalGrant()))
     }
 
-    fun completeLocalHealthPermission(requestId: String, granted: Boolean) = withPermissionOwner(requestId) {
-        completeLocalAgentPermission(localPermissionDecision(requestId, granted))
-    }
-
     private fun completeLocalAgentPermission(decision: AndroidAgentPermissionDecision) {
         launchedAgentPermissionTracker.clearIf(decision.requestId)
         if (permissionSession.hasDeviceToolRequest(decision.requestId)) { completeBridgeDevicePermission(decision); return }
@@ -6794,8 +6754,7 @@ class ChatViewModel @Inject constructor(
                                 "calendar" in grants.capabilities && AndroidConversationDataTools.CAPABILITY !in grants.capabilities
                             ) { context.getString(R.string.data_sources_status_unavailable) }
                         }
-                        val bridgePlan = localToolPlan(stateSnapshot.conversationId ?: request.sessionId, stateSnapshot)
-                        withContext(Dispatchers.IO) { agentHostExecutor.execute(hostCall, bridgePlan) }
+                        agentHostExecutor.execute(hostCall)
                     }, context)
                     payload["output"] = result.output
                     payload["error"] = result.isError
@@ -6823,124 +6782,50 @@ class ChatViewModel @Inject constructor(
         _uiState.update { it.applyTraceProjection(projection) }
     }
 
-    private suspend fun checkAutoCompact(convId: String, mode: String = "normal") {
+    /** After a reply: what Core measured, and older messages put away once the chat is nearly full. */
+    private suspend fun checkAutoCompact(convId: String) {
         val session = executionSession
         val state = _uiState.value
-        if (session.retired || state.conversationId != convId) return
+        fun current() = !session.retired && executionSession === session && _uiState.value.conversationId == convId
+        if (!current()) return
         val route = when (state.currentModel?.source) { ModelInfo.ModelSource.Local -> AndroidContextRoute.Local; ModelInfo.ModelSource.WebHost -> AndroidContextRoute.Web; else -> AndroidContextRoute.Cloud }
-        val parameters = state.effectiveGenerationParameters
-        val selection = modelSelectionGeneration
-        val answer = state.messages.lastOrNull()
-        val source = withContext(Dispatchers.IO) { contextPreparer.terminalSource(convId, parameters) }
-        val usageOnly = mode == "normal" && route != AndroidContextRoute.Web &&
-            source["conversation_id"] == JsonPrimitive(convId) && source["has_archive_candidates"] == JsonPrimitive(false) &&
-            session.completedForQueue && session.hasCommittedTerminalSeal && !session.successorCancellationRequested &&
-            answer?.role == ChatRole.assistant && answer.id == state.revealResponseId
-
-        suspend fun maintain() {
-            val maintenance = withContext(Dispatchers.IO) {
+        val source = withContext(Dispatchers.IO) { contextPreparer.terminalSource(convId, state.effectiveGenerationParameters) }
+        if (source["has_archive_candidates"] != JsonPrimitive(false)) {
+            val kept = withContext(Dispatchers.IO) {
                 val snapshot = contextPreparer.terminalSnapshot(convId, source) ?: return@withContext null
-                if (usageOnly && snapshot.messages.lastOrNull()?.id != answer?.id) return@withContext null
-                val tools = when (route) {
-                    AndroidContextRoute.Local -> localToolPlan(convId, state).tools
-                    AndroidContextRoute.Web -> webAgentProvider.contextToolSchemas(convId, state.hybridDeviceToolsEnabled, state.hybridDeviceCapabilities, state.permissionMode)
-                    else -> emptyList()
-                }
                 val prompt = snapshot.messages.lastOrNull { it.role == ChatRole.user }?.text.orEmpty()
-                val request = contextRequest(snapshot.conversation, snapshot.messages, prompt, route, tools, mode, state)
-                val result = contextPreparer.prepare(request, terminal = snapshot, usageOnly = usageOnly)
-                if (usageOnly) {
-                    val latest = contextPreparer.terminalSource(convId, parameters)
-                    if (listOf("conversation_id", "source_fingerprint", "context_fingerprint").any {
-                            source[it] == null || source[it] != latest[it]
-                        }) return@withContext null
-                }
+                val prepared = contextPreparer.prepare(contextRequest(snapshot.conversation, snapshot.messages, prompt, route, state), terminal = snapshot)
                 // Core marks every committed maintenance transaction as changed.
-                val refreshed = if (usageOnly || (mode == "normal" && !result.prepared.output.changed)) null else {
-                    val memory = conversationRepo.getConversation(convId)?.sessionMemory
-                    val messages = conversationRepo.getActiveMessages(convId)
-                    if (mode == "force_summary" || memory != snapshot.conversation.sessionMemory || messages.size != snapshot.messages.size) {
-                        memory to messages
-                    } else null
-                }
-                result to refreshed
-            } ?: return
-            if (session.retired || executionSession !== session || _uiState.value.conversationId != convId) return
-            if (usageOnly) {
-                // A new execution disposes this session. A later selection or reload
-                // may also have replaced its displayed state without starting a run.
-                fun matches(now: ChatUiState) = now.conversationId == convId &&
-                    now.messages.lastOrNull()?.id == answer?.id && now.processingState == ProcessingState.Idle &&
-                    now.currentModel == state.currentModel && now.effectiveGenerationParameters == parameters &&
-                    now.responseStyle == state.responseStyle
-                if (selection != modelSelectionGeneration || !matches(displayedState.value) ||
-                    runRegistry.find(session.ownerKey) !== session || !matches(session.state.value)) return
+                if (prepared.output.changed) conversationRepo.getConversation(convId)?.sessionMemory to conversationRepo.getActiveMessages(convId) else null
             }
-            val (result, refreshed) = maintenance
-            applyContextUsage(result)
-            refreshed?.let { (memory, messages) ->
+            if (!current()) return
+            kept?.let { (memory, messages) ->
                 updateConversationState(convId) { it.copy(sessionMemory = memory ?: it.sessionMemory, messages = messages) }
             }
         }
-
-        if (!usageOnly) return maintain()
-        // Only a negative answer from Core rules out a real archive. The next
-        // submission always does its own full preparation, including pending input.
-        runRegistry.scope(session).launch {
-            try {
-                maintain()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                Log.w("NolaAgentProtocol", "Skipped terminal context usage refresh: ${failure.javaClass.simpleName}")
-            }
-        }
+        val usage = conversationRepo.getContextUsage(convId)
+        if (current()) _uiState.update { it.applyCanonicalContextUsage(usage) }
     }
 
     private suspend fun prepareFinalContext(
-        conv: Conversation, messages: List<ConversationMessage>, currentUserText: String,
-        route: AndroidContextRoute, tools: List<JsonElement> = emptyList(), mode: String = "normal", turnState: ChatUiState = _uiState.value,
+        conv: Conversation, messages: List<ConversationMessage>, currentUserText: String, route: AndroidContextRoute, turnState: ChatUiState,
     ): AndroidPreparedContext {
-        val request = contextRequest(conv, messages, currentUserText, route, tools, mode, turnState)
-        val result = withContext(Dispatchers.IO) { contextPreparer.prepare(request) }
-        applyContextUsage(result)
-        return result.prepared
+        val request = contextRequest(conv, messages, currentUserText, route, turnState)
+        return withContext(Dispatchers.IO) { contextPreparer.prepare(request) }
     }
 
     private suspend fun contextRequest(
         conv: Conversation, messages: List<ConversationMessage>, currentUserText: String,
-        route: AndroidContextRoute, tools: List<JsonElement>, mode: String, turnState: ChatUiState,
+        route: AndroidContextRoute, turnState: ChatUiState,
     ): ChatContextPreparationRequest {
         val useWebHost = route == AndroidContextRoute.Web
         return ChatContextPreparationRequest(
-            conversation = conv, messages = messages, currentUserText = currentUserText, route = route, tools = tools, mode = mode,
+            conversation = conv, messages = messages, currentUserText = currentUserText, route = route,
             responseStyle = turnState.responseStyle, parameters = turnState.effectiveGenerationParameters,
             access = withContext(Dispatchers.IO) { applicationRuntime.conversationAccess(conv.id) },
-            uploadedSkills = if (useWebHost) turnState.hostUploadedSkills else turnState.uploadedSkills,
             uploadedDocuments = if (useWebHost) turnState.hostUploadedDocuments else turnState.uploadedDocuments,
         )
     }
-
-    private fun applyContextUsage(result: ChatContextPreparationResult) {
-        _uiState.update { cur ->
-            val prev = cur.contextUsageDetail
-            cur.copy(
-                contextUsage = (result.usage.usagePercent / 100f).coerceIn(0f, 1f),
-                contextTokens = result.usage.totalTokens, contextMaxTokens = result.usage.maxTokens,
-                contextUsageDetail = result.usage.copy(
-                    cachedInputTokens = result.usage.cachedInputTokens ?: prev?.cachedInputTokens,
-                    cacheWriteInputTokens = result.usage.cacheWriteInputTokens ?: prev?.cacheWriteInputTokens,
-                    promptCacheStatus = result.usage.promptCacheStatus ?: prev?.promptCacheStatus,
-                    cacheHitRateBps = result.usage.cacheHitRateBps ?: prev?.cacheHitRateBps,
-                    cacheReportedRequests = result.usage.cacheReportedRequests ?: prev?.cacheReportedRequests,
-                    cacheUnreportedRequests = result.usage.cacheUnreportedRequests ?: prev?.cacheUnreportedRequests,
-                ),
-            )
-        }
-    }
-
-    private suspend fun localToolPlan(convId: String, state: ChatUiState): AgentCoreAndroidToolPlan =
-        withContext(Dispatchers.IO) { agentTurnService.toolPlan(convId, state.agentMode, state.permissionMode) }
 
     private fun String.toModelSource(): ModelInfo.ModelSource? = when (this) {
         "local" -> ModelInfo.ModelSource.Local; "cloud" -> ModelInfo.ModelSource.Cloud; "web-host" -> ModelInfo.ModelSource.WebHost; else -> null
@@ -6959,7 +6844,7 @@ internal suspend fun executeBridgeDeviceCall(
 ): com.nola.core.AndroidAgentHostCallResult {
     fun errorResult(vararg pairs: Pair<String, String>) = com.nola.core.AndroidAgentHostCallResult(request.id, JsonObject(pairs.associate { (k, v) -> k to JsonPrimitive(v) }), isError = true)
     if (!decision.isAllowed) return errorResult("error" to (context?.getString(R.string.chat_error_permission_denied) ?: "Permission denied by user or system"))
-    val hostCall = com.nola.core.AndroidAgentHostCallRequest(request.id, request.toolName, request.capability, request.arguments, decision.scopedUri?.let { uri -> buildJsonObject { put("uri", uri) } })
+    val hostCall = com.nola.core.AndroidAgentHostCallRequest(request.id, request.toolName, request.capability, request.arguments, decision.scopedUri)
     return try { executor(hostCall) } catch (c: CancellationException) { throw c } catch (e: Exception) {
         errorResult("error" to (e.message ?: context?.getString(R.string.chat_error_device_tool_failed) ?: "Device tool execution failed"), "capability" to request.capability, "tool_name" to request.toolName)
     }

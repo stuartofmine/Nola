@@ -136,7 +136,6 @@ data class ChatUiState(
     val contextUsage: Float = 0f,
     val contextTokens: Int = 0,
     val contextMaxTokens: Int = 32000,
-    val agentMode: Boolean = false,
     val planMode: Boolean = false,
     val permissionMode: com.nola.core.AndroidAgentPermissionMode = com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto,
     val permissionSaving: Boolean = false,
@@ -417,6 +416,10 @@ internal fun ChatUiState.applyCanonicalContextUsage(
         contextUsageDetail = (contextUsageDetail ?: ContextUsage(
             totalTokens = used, maxTokens = limit, usagePercent = fraction * 100f, breakdown = ContextBreakdown(),
         )).copy(totalTokens = used, maxTokens = limit, usagePercent = fraction * 100f,
+            breakdown = usage.breakdown.let { parts ->
+                fun part(name: String) = parts?.int("${name}_tokens") ?: 0
+                ContextBreakdown(part("system"), part("tools"), part("memory"), part("history"))
+            },
             contextIsEstimated = usage.estimated, measuredRequestId = usage.measurement?.str("request_id"),
             cacheDiagnosticRequestId = usage.promptCacheMeasurement?.str("request_id"),
             cacheDiagnosticAttemptId = usage.promptCacheMeasurement?.str("attempt_id"),

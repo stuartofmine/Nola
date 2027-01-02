@@ -68,8 +68,6 @@ internal object AndroidCoreAgentTurnRunner {
             after["identity"] == before.getValue("identity") && after.journalNumber("sequence") > before.journalNumber("sequence")
     }
 
-    private val rustNativeTools = setOf("web_search", "web_fetch", "conversation_history", "conversation_recall", "memory_search", "memory_store", "memory_delete", "skill_invoke")
-
     fun buildRouteJson(model: AndroidTurnModelSnapshot, enableThinking: Boolean): JsonObject {
         val cfg = model.openAiConfig ?: return buildJsonObject {
             put("mode", "local_host"); put("model", model.model.id.ifBlank { "local-device" })
@@ -98,22 +96,6 @@ internal object AndroidCoreAgentTurnRunner {
                 cfg.executionCapabilities.chatOutputTokenField.explicitKey?.let { put("chatOutputTokenField", it) }
                 put("streamReasoning", true)
             }
-        }
-    }
-
-    fun buildDeviceToolsJson(toolPlan: AgentCoreAndroidToolPlan): JsonArray = buildJsonArray {
-        for (raw in toolPlan.tools) {
-            val obj = raw as? JsonObject ?: continue
-            val fn = obj.obj("function") ?: obj
-            val name = fn.str("name")?.trim().orEmpty()
-            if (name.isEmpty() || name in rustNativeTools || name in AndroidConversationDataTools.names) continue
-            val effect = obj.str("effect") ?: "read"; val cap = obj.str("capability").orEmpty()
-            val domain = if (cap in setOf("files_read", "files_write", "network")) cap else if (effect == "read") "system" else "process"
-            add(buildJsonObject {
-                put("name", name); put("description", fn.str("description").orEmpty())
-                put("parameters", fn["parameters"] ?: obj["input_schema"] ?: buildJsonObject { put("type", "object"); putJsonObject("properties") {} })
-                put("read_only", effect == "read"); put("domain", domain); put("tier", "core")
-            })
         }
     }
 
@@ -157,12 +139,12 @@ internal object AndroidCoreAgentTurnRunner {
             put("plan_mode", planMode); put("mobile_safe_builtins", true); put("publish_live_journal", true)
             put("persist_user_message", true)
             put("locale", java.util.Locale.getDefault().toLanguageTag())
-            // An advertised device tool plan is not a request to change the Core conversation policy.
-            d.automationSpec?.permissionProfile?.let {
-                require(it == request.toolPlan.permissionMode.wireValue)
-                put("permission_profile", it)
+            d.automationSpec?.permissionProfile?.let { put("permission_profile", it) }
+            // Nobody is there to ask when a scheduled task runs.
+            if (request.inputOrigin == DeviceAgentInputOrigin.INTERACTIVE_USER) {
+                put("device_capabilities", JsonArray(AndroidAgentHostExecutor.capabilities.map(::JsonPrimitive)))
             }
-            put("stream", true); put("route", buildRouteJson(model, enableThinking)); put("device_tools", buildDeviceToolsJson(request.toolPlan))
+            put("stream", true); put("route", buildRouteJson(model, enableThinking))
         }
         val sessionRef = AtomicReference<CoreAgentTurnSession?>(null)
         val cancelledFlag = AtomicBoolean(false)
@@ -172,14 +154,22 @@ internal object AndroidCoreAgentTurnRunner {
         val events = flow {
             if (cancelledFlag.get()) throw CancellationException("Turn cancelled before start")
             val scoped = dataTools.schemas(
-                d.conversationId, modelName, enabled = request.resultEgressAuthorized && model.model.executionCapabilities.toolCalls,
-                automation = d.automationSpec,
+                d.conversationId, modelName, enabled = model.model.executionCapabilities.toolCalls, automation = d.automationSpec,
             )
             val advertised = AndroidConversationDataTools.advertisedSources(scoped)
-            val tools = (reqJson.getValue("device_tools") as JsonArray) + scoped
-            val session = applicationRuntime.startAgentTurn(JsonObject(reqJson + ("device_tools" to JsonArray(tools))))
+            val session = applicationRuntime.startAgentTurn(JsonObject(reqJson + ("device_tools" to JsonArray(scoped))))
             sessionRef.set(session)
             if (cancelledFlag.get()) session.cancel()
+            /** Shows a question and waits for its answer: null when the turn was stopped or the time is over. */
+            suspend fun ask(question: AndroidAgentPermissionRequest, until: Long): AndroidAgentPermissionDecision? {
+                val answer = bridge.register(question.requestId)
+                return try {
+                    // The stop can precede this event's registration on the UI thread.
+                    if (cancelledFlag.get()) return null
+                    permissionBroker.bind(question); emit(DeviceAgentCoordinatorEvent.PermissionRequested(question))
+                    withTimeoutOrNull((until - System.currentTimeMillis()).coerceAtMost(300_000L)) { answer.await() }
+                } finally { permissionBroker.clear(question.requestId); bridge.remove(question.requestId) }
+            }
             try {
                 var terminalEmitted = false
                 val stream = if (request.inputOrigin == DeviceAgentInputOrigin.INTERACTIVE_USER) session.displayEvents() else session.events()
@@ -206,24 +196,26 @@ internal object AndroidCoreAgentTurnRunner {
                                 }
                                 return@collect
                             }
-                            val res = hostExecutor.execute(AndroidAgentHostCallRequest(ev.requestId, ev.toolName, resolveCapability(ev.toolName, request.toolPlan), ev.arguments, null), request.toolPlan)
-                            session.respondDeviceTool(ev.requestId, res.output, res.isError)
+                            // Core asked already, unless this chat may do everything. Android's own question is still open then.
+                            val allowed = permissionBroker.missingPermissions(ev.capability, ev.toolName).isEmpty() ||
+                                ask(AndroidAgentPermissionRequest(
+                                    allowConversation = false, requestId = ev.requestId, callId = ev.requestId, toolName = ev.toolName,
+                                    capability = ev.capability, rationale = ev.toolName, scope = ev.arguments.toString(), allowsInstruction = false,
+                                ), ev.expiresAtMs ?: Long.MAX_VALUE)?.isAllowed == true
+                            if (cancelledFlag.get()) return@collect
+                            if (allowed) {
+                                val result = hostExecutor.execute(AndroidAgentHostCallRequest(ev.requestId, ev.toolName, ev.capability, ev.arguments))
+                                session.respondDeviceTool(ev.requestId, result.output, result.isError)
+                            } else session.respondDeviceTool(ev.requestId, buildJsonObject { put("error", "The person did not allow this") }, true, "permission_denied")
                         }
                         is CoreAgentTurnEvent.LocalModelRequest -> if (!cancelledFlag.get()) handleLocalModelRequest(session, ev, localClient)
                         is CoreAgentTurnEvent.ApprovalRequest -> {
                             check((ev.conversationId == null || ev.conversationId == d.conversationId) && (ev.runId == null || ev.runId == d.submissionId)) { permissionBroker.inactiveApprovalMessage }
-                            val permReq = AndroidAgentPermissionRequest(
+                            val decision = ask(AndroidAgentPermissionRequest(
                                 allowConversation = ev.allowSessionGrant, requestId = ev.requestId, callId = ev.requestId, toolName = ev.tool,
-                                capability = "none", authorization = "none", rationale = ev.reason.ifBlank { ev.tool },
-                                scope = ev.arguments?.toString(), targetPreview = ev.targetPreview, allowsInstruction = false,
-                            )
-                            val deferred = bridge.register(ev.requestId)
-                            val decision = try {
-                                // The stop can precede this event's registration on the UI thread.
-                                if (cancelledFlag.get()) return@collect
-                                permissionBroker.bindCoreConfirmation(permReq); emit(DeviceAgentCoordinatorEvent.PermissionRequested(permReq))
-                                withTimeoutOrNull((ev.expiresAtMs - System.currentTimeMillis()).coerceAtMost(300_000L)) { deferred.await() }
-                            } finally { permissionBroker.clearPermissionRequest(ev.requestId); bridge.remove(ev.requestId) }
+                                capability = ev.capability ?: "none", rationale = ev.reason.ifBlank { ev.tool },
+                                scope = ev.arguments?.toString()?.takeIf { it != "{}" }, targetPreview = ev.targetPreview, allowsInstruction = false,
+                            ), ev.expiresAtMs)
                             if (cancelledFlag.get()) return@collect
                             val accepted = session.respondApproval(ev.requestId, d.conversationId, decision?.decision ?: AndroidAgentPermissionUserDecision.Deny)
                             check(accepted || cancelledFlag.get()) { permissionBroker.inactiveApprovalMessage }
@@ -234,7 +226,7 @@ internal object AndroidCoreAgentTurnRunner {
                                 if (cancelledFlag.get()) return@collect
                                 emit(DeviceAgentCoordinatorEvent.PermissionRequested(AndroidAgentPermissionRequest(
                                     allowConversation = false, requestId = ev.requestId, callId = ev.requestId, toolName = "request_user_input",
-                                    capability = "user_question", authorization = "confirm", rationale = ev.question, scope = null,
+                                    capability = "user_question", rationale = ev.question, scope = null,
                                     questionOptions = ev.options, allowsInstruction = true, originKind = "user_question",
                                 )))
                                 deferred.await()
@@ -273,9 +265,6 @@ internal object AndroidCoreAgentTurnRunner {
         }
         return CoreTurnStartResult(sessionRef, cancelledFlag, bridge, events)
     }
-
-    private fun resolveCapability(toolName: String, toolPlan: AgentCoreAndroidToolPlan): String =
-        toolPlan.tools.asSequence().mapNotNull { it as? JsonObject }.firstOrNull { (it.obj("function") ?: it).str("name") == toolName }?.str("capability").orEmpty()
 
     private fun localModelError(requestId: String, error: String, cancelled: Boolean? = null) = buildJsonObject {
         put("request_id", requestId); put("kind", "error"); cancelled?.let { put("cancelled", it) }; put("error", error)

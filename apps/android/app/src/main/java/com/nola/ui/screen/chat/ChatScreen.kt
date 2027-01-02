@@ -246,7 +246,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 
 const val CHAT_STREAMING_MARKDOWN_TEST_TAG = "chat.streaming.markdown"
 
@@ -1225,9 +1224,6 @@ internal fun ChatScreen(
     val agentDocumentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         viewModel.consumeLaunchedAgentPermission(AndroidAgentPermissionAction.OpenDocument::class.java)?.let { viewModel.completeLocalScopedResource(it.requestId, uri, it.write) }
     }
-    val agentPhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        viewModel.consumeLaunchedAgentPermission(AndroidAgentPermissionAction.PickVisualMedia::class.java)?.let { viewModel.completeLocalScopedResource(it.requestId, uri, write = false, persistable = false) }
-    }
     var sourcePermissionResult by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     val sourceHealthLauncher = rememberLauncherForActivityResult(AndroidHealthDataSource.permissionContract()) { granted ->
         sourcePermissionResult?.complete(granted.any(AndroidHealthDataSource.readPermissions::contains))
@@ -1244,12 +1240,6 @@ internal fun ChatScreen(
             result.await()
         } finally { sourcePermissionResult = null }
     }
-    val agentHealthLauncher = rememberLauncherForActivityResult(AndroidHealthDataSource.permissionContract()) { granted ->
-        viewModel.consumeLaunchedAgentPermission(AndroidAgentPermissionAction.HealthConnect::class.java)?.let {
-            viewModel.completeLocalHealthPermission(it.requestId, granted.any(AndroidHealthDataSource.readPermissions::contains))
-        }
-    }
-
     val visiblePermissionAction = state.agentPermissionAction ?: expertReplies.values.flatten().firstNotNullOfOrNull { it.permissionAction }
     LaunchedEffect(visiblePermissionAction?.requestId) {
         val action = visiblePermissionAction ?: return@LaunchedEffect
@@ -1258,8 +1248,6 @@ internal fun ChatScreen(
             when (action) {
                 is AndroidAgentPermissionAction.RuntimePermissions -> agentRuntimePermissionLauncher.launch(action.permissions.toTypedArray())
                 is AndroidAgentPermissionAction.OpenDocument -> agentDocumentLauncher.launch(action.mimeTypes.toTypedArray())
-                is AndroidAgentPermissionAction.PickVisualMedia -> agentPhotoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                is AndroidAgentPermissionAction.HealthConnect -> agentHealthLauncher.launch(AndroidHealthDataSource.readPermissions)
                 else -> viewModel.clearLaunchedAgentPermission(action.requestId)
             }
         } catch (c: kotlinx.coroutines.CancellationException) { throw c }
@@ -1268,8 +1256,6 @@ internal fun ChatScreen(
             when (action) {
                 is AndroidAgentPermissionAction.RuntimePermissions -> viewModel.completeLocalRuntimePermission(action.requestId, emptyMap())
                 is AndroidAgentPermissionAction.OpenDocument -> viewModel.completeLocalScopedResource(action.requestId, null, action.write)
-                is AndroidAgentPermissionAction.PickVisualMedia -> viewModel.completeLocalScopedResource(action.requestId, null, write = false, persistable = false)
-                is AndroidAgentPermissionAction.HealthConnect -> viewModel.completeLocalHealthPermission(action.requestId, false)
                 else -> Unit
             }
         }
@@ -1410,7 +1396,7 @@ internal fun ChatScreen(
                         selectedPreview = inspectorPreview, onSelectPreview = { inspectorPreview = it },
                     )
                     showMoreSettings -> ChatMoreSettingsScreen(
-                        selectedModel = state.currentModel, contextUsage = state.contextUsageDetail, agentModeEnabled = state.agentMode,
+                        selectedModel = state.currentModel, contextUsage = state.contextUsageDetail,
                         permissionMode = state.permissionMode, hybridDeviceToolsEnabled = state.hybridDeviceToolsEnabled,
                         hybridDeviceCapabilities = state.hybridDeviceCapabilities,
                         pairedHostIdentity = state.pairedHostIdentity.takeIf { it == activeGrantHost }.orEmpty(),
@@ -1419,7 +1405,7 @@ internal fun ChatScreen(
                         hostMcpServers = state.hostMcpServers, hostComputerUseStatus = state.hostComputerUseStatus, hostNativeBrowserStatus = state.hostNativeBrowserStatus,
                         draftParameters = state.currentParameters, reasoningEfforts = state.availableReasoningEfforts,
                         conversationId = state.conversationId, generationOverride = state.generationOverride,
-                        onAgentModeChange = viewModel::setAgentMode, onPermissionModeChange = viewModel::savePermissionMode,
+                        onPermissionModeChange = viewModel::savePermissionMode,
                         onHybridDeviceToolsChange = { viewModel.setHybridDeviceToolsEnabled(state.pairedHostIdentity, it) },
                         onHybridDeviceCapabilityChange = { capability, enabled ->
                             viewModel.setHybridDeviceCapability(state.pairedHostIdentity, capability, enabled)
@@ -1449,7 +1435,7 @@ internal fun ChatScreen(
 
     if (showAccess) key(accessOwner, state.executionHostBinding, state.currentModel?.source, state.pairedHostIdentity, shareSources) {
         ConversationAccessSheet(
-            cacheKey = accessOwner, remote = remoteAccess, shareSources = shareSources, agentMode = state.agentMode,
+            cacheKey = accessOwner, remote = remoteAccess, shareSources = shareSources,
             supportsTools = state.currentModel?.executionCapabilities?.toolCalls == true,
             openModels = { showAccess = false; onOpenModels() }, load = { viewModel.conversationAccess(accessOwner) },
             change = { group, allowed -> viewModel.conversationAccess(accessOwner, group, allowed) },
@@ -4522,19 +4508,11 @@ private fun LocalPermissionCard(request: com.nola.core.AndroidAgentPermissionReq
         }
         return
     }
-    val packageUrl = remember(request.toolName, request.scope) {
-        if (request.toolName == "device_github_skill_install") {
-            request.scope?.let { scope -> runCatching { JSONObject(scope).optString("url") }.getOrNull() }
-                ?.takeIf { it.startsWith("https://github.com/") }
-        } else null
-    }
-    val message = if (packageUrl != null) stringResource(R.string.chat_permission_install_github_skill, packageUrl)
-        else request.rationale.ifBlank { request.scope.orEmpty() }
     PermissionDialog(toolName = request.toolName,
-        message = message,
-        reason = if (packageUrl != null) message else request.rationale.takeIf { it.isNotBlank() },
+        message = request.rationale.ifBlank { request.scope.orEmpty() },
+        reason = request.rationale.takeIf { it.isNotBlank() },
         targetPreview = request.targetPreview,
-        commandPreview = request.scope.takeIf { packageUrl == null },
+        commandPreview = request.scope,
         executionLocation = stringResource(if(request.originKind=="mcp") R.string.mcp_permission_http_server else R.string.permission_location_device),
         dataBoundary = stringResource(if(request.originKind=="mcp") R.string.mcp_permission_server_and_model else R.string.permission_data_device),
         validity = stringResource(R.string.permission_valid_choice), allowLabel = permissionAllowLabel(request.toolName),

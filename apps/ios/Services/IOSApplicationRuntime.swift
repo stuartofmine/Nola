@@ -553,7 +553,10 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             "command": ["type": type, "arguments": arguments],
         ]
         if let expectedRevision { envelopeInput["expected_revision"] = expectedRevision }
-        if expectedRevision == nil, Self.isReadOnlyCommand(type: type, arguments: arguments) {
+        // GitHub answers in seconds, not at once. Nothing else may wait for it.
+        let skillStep = type == "skill" ? (arguments["command"] as? [String: Any])?["type"] as? String : nil
+        let asksGitHub = skillStep == "github_search" || skillStep == "github_install"
+        if expectedRevision == nil, !asksGitHub, Self.isReadOnlyCommand(type: type, arguments: arguments) {
             lock.lock(); defer { lock.unlock() }
             let receipt = try transmitEnvelope(envelopeInput)
             switch receipt["status"] as? String {
@@ -575,7 +578,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }.first { !$0.isEmpty }
             sideQuestion = input.flatMap { ComposerCommand.parse($0)?.command } == .btw
         } else { sideQuestion = type == "conversation_side_question" }
-        if type == "relay_client_start" || sideQuestion {
+        if type == "relay_client_start" || sideQuestion || asksGitHub {
             guard !requestID.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
             let receipt = try transmitEnvelope(envelopeInput)
             return try checkedMutationReceipt(receipt, requestID: requestID)
@@ -789,6 +792,24 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
         let target = (result as? [String: Any]).flatMap { $0["skill"] ?? $0["record"] } ?? result
         return try Self.decodeFoundation(AppleCanonicalSkill.self, from: target)
+    }
+
+    private struct GitHubSkills: Decodable, Sendable { let results: [GitHubSkillSearchResult] }
+    private struct GitHubInstall: Decodable, Sendable { let installed: GitHubSkillInstallResult }
+
+    nonisolated func searchGitHubSkills(_ query: String, limit: Int) async throws -> [GitHubSkillSearchResult] {
+        let found: GitHubSkills = try await runDetached {
+            try $0.executeQuery(AppleDomainEnvelope.skill(AppleDynamicRPCCommand(type: "github_search", ["query": query, "limit": limit])))
+        }
+        return found.results
+    }
+
+    /// Core downloads the Skill and adds it for every chat on this phone.
+    nonisolated func installGitHubSkill(_ source: String, skillPath: String?) async throws -> GitHubSkillInstallResult {
+        let done: GitHubInstall = try await runDetached {
+            try $0.executeMutation(AppleDomainEnvelope.skill(AppleDynamicRPCCommand(type: "github_install", ["source": source, "skill_path": skillPath])))
+        }
+        return done.installed
     }
 
     func createUserSkill(_ input: AppleCanonicalSkill) throws -> AppleCanonicalSkillEditor {
@@ -1181,7 +1202,7 @@ nonisolated extension AppleCanonicalSkill {
         return UserUploadedContextItem(
             id: uuid, name: displayName, content: instructionsText, description: summary, enabled: enabled,
             version: version, requiredTools: tools.isEmpty ? nil : tools,
-            packageReference: IOSGitHubSkillPackages.sourceURL(reference: instructionsRef) == nil ? nil : instructionsRef)
+            packageReference: GitHubSkillSource.url(instructionsRef) == nil ? nil : instructionsRef)
     }
 }
 

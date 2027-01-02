@@ -173,16 +173,7 @@
     <string name="chat_context_tab_overview">概覽</string>
     <string name="chat_context_tab_knowledge">知識</string>
     <string name="chat_context_tab_tools">工具</string>
-    <string name="chat_metric_active">使用中</string>
-    <string name="chat_metric_session">對話</string>
-    <string name="chat_metric_long_term">長期</string>
-    <string name="chat_metric_preferences">偏好</string>
-    <string name="chat_metric_mcp">MCP</string>
-    <string name="chat_metric_skills">技能</string>
-    <string name="chat_metric_documents">文件</string>
     <string name="chat_metric_data_sources">資料來源</string>
-    <string name="chat_metric_scaffold">結構框架</string>
-    <string name="chat_tokens_estimate_format">~%1$d 個 token</string>
     <string name="chat_raw_memory_search">原始記憶搜尋</string>
     <string name="chat_memory_search_placeholder">搜尋壓縮快照關鍵字...</string>
     <string name="chat_score_format">分數 %1$s</string>
@@ -317,7 +308,6 @@
     <string name="settings_notification_permissions_allowed">Android 已允許</string>
     <string name="settings_notification_permissions_blocked">已在 Android 設定中封鎖</string>
     <string name="settings_response_style">回覆風格</string>
-    <string name="settings_agent_mode">Agent 模式</string>
     <string name="settings_data_management">資料管理</string>
     <string name="settings_local_data_size">本機資料大小</string>
     <string name="settings_export_data">匯出可讀封存檔</string>
@@ -684,7 +674,6 @@
     <string name="chat_task_guidance_send">傳送引導</string>
     <string name="chat_task_cancel">取消任務</string>
     <string name="models_web_host_setup_title">手動輸入位址和權杖</string>
-    <string name="models_web_host_setup_start">在電腦的 Nola「連線」頁面，選取允許其他裝置控制本機，為「手機或平板」產生 QR 碼。</string>
     <string name="models_web_host_checking">正在驗證電腦…</string>
     <string name="models_save_and_verify">驗證並連線</string>
     <string name="models_cancel_host_verification">取消驗證</string>
@@ -916,7 +905,6 @@
     <string name="expert_mention_needs_text">寫下你想請專家處理的事項。</string>
     <string name="expert_mention_plain">改為純文字</string>
     <string name="expert_mention_upgrade_host">請更新已連線的主機以提及專家，或直接傳送純文字。</string>
-    <string name="chat_permission_install_github_skill">從 %1$s 下載並啟用 Skill，供這支手機日後的對話使用。</string>
     <string name="harness_plugins">外掛程式</string>
     <string name="harness_device_note">連線執行外掛程式的電腦，即可在此使用這些外掛程式。</string>
     <string name="harness_connect">連接電腦</string>
@@ -1421,7 +1409,6 @@
     <string name="chat_setup_title">想用哪種方式對話？</string>
     <string name="chat_setup_host">連線至電腦上的 Nola</string>
     <string name="chat_setup_host_body">在手機上傳訊息，任務在電腦上執行。</string>
-    <string name="models_web_host_setup_lan">在同一個信任的網路內，也可輸入電腦位址和存取權杖，或直接貼上連線設定。</string>
     <string name="models_web_host_clear_link">清除連結</string>
     <string name="models_presets_unavailable">暫時無法讀取服務商清單。你也可以手動填寫位址。</string>
     <string name="models_key_needed">填入服務商提供的 API 金鑰，即可取得可用模型。</string>

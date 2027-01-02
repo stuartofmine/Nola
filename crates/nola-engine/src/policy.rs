@@ -162,6 +162,19 @@ pub fn is_sensitive_path(path: &str) -> Option<&'static str> {
     is_hard_sensitive_path(path).or_else(|| is_generic_sensitive_name(path))
 }
 
+/// The instructions, templates and examples of an installed Skill. They lie in private folders
+/// but are there to be read. A link out of them resolves to its target and does not count.
+fn is_skill_file(path: &str, workspace_root: &Path) -> bool {
+    let path = resolve_canonical_path(workspace_root, path).to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let parts: Vec<&str> = path.split('/').collect();
+    let inside = parts.iter().position(|part| part.ends_with(".skill-packages")).map(|at| at + 1).or_else(|| {
+        let at = parts.windows(2).position(|pair| pair[0] == ".nola" && matches!(pair[1], "skills" | "plugins"))?;
+        if parts[at + 1] == "skills" { return Some(at + 2); }
+        parts[at + 2..].iter().position(|part| *part == "skills").map(|more| at + more + 3)
+    });
+    inside.and_then(|at| parts.get(at..)).is_some_and(|rest| !rest.is_empty() && is_sensitive_path(&rest.join("/")).is_none())
+}
+
 /// Returns a concise reason if `path` targets protected workspace metadata inside `workspace_root`
 /// (`.git/hooks`, `.git/config`, `.git/info/attributes`, or `.nola`).
 pub fn is_protected_workspace_meta_path(path: &Path, workspace_root: &Path) -> Option<&'static str> {
@@ -185,6 +198,7 @@ pub fn is_protected_workspace_meta_path(path: &Path, workspace_root: &Path) -> O
         comps.get(2).map(String::as_str),
     ) {
         (Some(".nola"), _, _) => Some(".nola"),
+        (Some(first), _, _) if first.ends_with(".skill-packages") => Some("installed Skills"),
         (Some(".git"), Some("hooks"), _) => Some(".git/hooks"),
         (Some(".git"), Some("config"), _) => Some(".git/config"),
         (Some(".git"), Some("info"), Some("attributes")) => Some(".git/info/attributes"),
@@ -3077,7 +3091,9 @@ impl EffectivePolicy {
 
         let resources = extract_resources(tool_name, args, workspace_root);
         let file_paths = extract_file_paths(tool_name, args, workspace_root);
-        let sensitive_reason = file_paths.iter().find_map(|p| is_sensitive_path_in_workspace(p, workspace_root, tool_name))
+        let sensitive_reason = file_paths.iter()
+            .filter(|p| !(spec.read_only && domain == CapabilityDomain::FilesRead && is_skill_file(p, workspace_root)))
+            .find_map(|p| is_sensitive_path_in_workspace(p, workspace_root, tool_name))
             .or_else(|| shell_cmd.and_then(bash_command_sensitive_reason));
         let cwd_within_workspace = arg_str(args, "cwd").is_none_or(|cwd| is_within_ws(workspace_root, cwd));
         let is_pty_exec_action = tool_name == "bash"
@@ -4081,6 +4097,35 @@ pub fn dispatched_work_text(tool_name: &str, args: &Value, full: bool) -> Option
     }
 }
 
+/// The arguments of a call as people read them, one on each line.
+pub fn spoken_arguments(tool_name: &str, args: &Value) -> Option<String> {
+    let clock = |key: &str| {
+        let text = arg_str(args, key)?;
+        Some(chrono::DateTime::parse_from_rfc3339(text).map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_else(|_| text.to_owned()))
+    };
+    let lines: Vec<String> = match tool_name {
+        "device_clipboard_write" => arg_str(args, "content").map(ToOwned::to_owned).into_iter().collect(),
+        "device_create_calendar_event" | "device_search_calendar_events" => {
+            let (start, end) = (clock("start_iso"), clock("end_iso"));
+            // The day is said once when both times are on it.
+            let end = end.map(|end| match start.as_deref().and_then(|start| start.split_once(' ')) {
+                Some((day, _)) => end.strip_prefix(day).map_or(end.clone(), |hour| hour.trim().to_owned()),
+                None => end,
+            });
+            let when: Vec<String> = [start, end].into_iter().flatten().collect();
+            arg_str(args, "title").map(ToOwned::to_owned).into_iter()
+                .chain((!when.is_empty()).then(|| when.join(" – ")))
+                .chain(arg_str(args, "notes").map(ToOwned::to_owned)).collect()
+        }
+        _ => args.as_object()?.iter().filter_map(|(name, value)| match value {
+            Value::Null => None,
+            Value::String(text) => (!text.trim().is_empty()).then(|| format!("{name}: {text}")),
+            other => Some(format!("{name}: {other}")),
+        }).collect(),
+    };
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// What a paired device shows for review: work for other agents in words, any other call as the
 /// tool and its arguments.
 pub fn approval_review_text(tool_name: &str, args: &Value) -> String {
@@ -4194,7 +4239,8 @@ pub fn classify_approval_metadata_for_profile(
         parts.extend(target_preview);
         Some(parts.join(" · ").chars().take(240).collect::<String>())
     } else {
-        dispatched_work_text(&tool_lc, args, false).map(|text| text.chars().take(2_000).collect()).or(target_preview)
+        dispatched_work_text(&tool_lc, args, false).or(target_preview).or_else(|| spoken_arguments(&tool_lc, args))
+            .map(|text| text.chars().take(2_000).collect())
     };
     ApprovalMetadata {
         risk_level: if is_sensitive || is_destructive_or_outbound {

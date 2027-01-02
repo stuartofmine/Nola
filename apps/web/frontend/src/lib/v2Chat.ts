@@ -605,27 +605,6 @@ export interface V2StreamCallbacks {
     onError?: (message: string, canonical?: CanonicalError) => void;
 }
 
-/** What the tool works on, for a request that names no target of its own. */
-export function permissionTarget(prompt: V2PermissionPrompt): string | undefined {
-    const args = asObj(prompt.arguments);
-    if (!args) return typeof prompt.arguments === 'string' ? prompt.arguments.trim() || undefined : undefined;
-    const target = pickTrim(
-        args,
-        'command', 'cmd', 'script',
-        'path', 'file_path', 'filePath', 'target_path', 'target', 'cwd', 'directory',
-        'url', 'uri', 'endpoint', 'href',
-        'query', 'pattern', 'search', 'prompt',
-    );
-    if (target) return target;
-    const pairs = Object.entries(args)
-        .slice(0, 3)
-        .map(([k, v]) => {
-            const rendered = typeof v === 'string' ? v : (JSON.stringify(v) ?? 'undefined');
-            return `${k}: ${rendered.length > 80 ? `${rendered.slice(0, 77)}…` : rendered}`;
-        });
-    return pairs.length ? pairs.join(' · ') : undefined;
-}
-
 function conversationHeaders(signal?: AbortSignal) {
     return api<{conversations: unknown[]}>('/api/chat/conversations?header_only=true', { signal });
 }
