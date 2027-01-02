@@ -991,32 +991,8 @@ nonisolated struct MacAssistantTrace: Identifiable, Codable, Hashable, Sendable 
         self.tool = tool
     }
 
-    var toolSymbol: String {
-        let value = "\(title) \(detail)".lowercased()
-        if value.contains("pty_screenshot") || value.contains("screenshot") || value.contains("capture terminal") || value.contains("截图") {
-            return "camera.viewfinder"
-        }
-        if value.contains("search") || value.contains("find") || value.contains("检索") || value.contains("搜索") {
-            return "magnifyingglass"
-        }
-        if value.contains("read") || value.contains("file") || value.contains("读取") || value.contains("文件") {
-            return "doc.text"
-        }
-        if value.contains("pty") || value.contains("shell") || value.contains("terminal") || value.contains("command") || value.contains("bash") {
-            return "terminal"
-        }
-        if value.contains("edit") || value.contains("write") || value.contains("patch")
-            || value.contains("编辑") || value.contains("写入") {
-            return "pencil.and.outline"
-        }
-        if value.contains("computer") {
-            return "camera.viewfinder"
-        }
-        if value.contains("browser") || value.contains("web") || value.contains("网页") {
-            return "globe"
-        }
-        return "wrench.and.screwdriver"
-    }
+    /// The icon of what the tool does, as Core classes it. Words in its arguments say nothing about that.
+    var toolSymbol: String { MacExecutionStage.from(capabilityID: capabilityID).symbolName }
 
     static func statusDetail(toolName: String, rawDetail: String, state: State) -> String {
         let trimmed = rawDetail.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1274,8 +1250,9 @@ nonisolated enum MacToolTraceDisplayPolicy {
     }
 
     private static func isFileRead(_ trace: MacAssistantTrace) -> Bool {
-        let title = trace.title.lowercased()
-        return title.contains("read") || title.contains("cat") || title.contains("读取") || title.contains("阅读文件")
+        if MacExecutionStage.from(capabilityID: trace.capabilityID) == .reading { return true }
+        // Entries from before Core classed tools carry only a title.
+        return trace.tool == nil && (trace.title.contains("读取") || trace.title.contains("阅读文件"))
     }
 
     private static func safeFileOperationSummary(_ trace: MacAssistantTrace) -> String? {

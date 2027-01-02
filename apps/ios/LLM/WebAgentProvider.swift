@@ -72,7 +72,6 @@ nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable, 
         if sensitive { try c.encode(true, forKey: .sensitive) }
     }
 
-    public nonisolated var isBrowserTool: Bool { name.hasPrefix("chrome_native_") }
     public nonisolated var isComputerTool: Bool { name.hasPrefix("computer_") }
     public nonisolated var redactedArgsPreview: String { Self.redactSensitiveContent(argsPreview) }
     public nonisolated var redactedDisplay: String { Self.redactSensitiveContent(display) }

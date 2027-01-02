@@ -294,16 +294,7 @@ struct HostToolEventCard: View {
     }
 
     private var iconName: String {
-        if commandTool { return "terminal" }
-        let normalized = event.name
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "-", with: "_")
-        if normalized == "pty_screenshot" { return "camera.viewfinder" }
-        if normalized == "pty_exec" || normalized == "pty_write" || normalized == "pty_close" { return "terminal" }
-        if event.isBrowserTool { return "globe.badge.chevron.backward" }
-        if event.isComputerTool { return "display.and.arrow.down" }
-        return "wrench.and.screwdriver"
+        CorePresentationPolicy.stageSymbol(canonicalTool?.executionStage ?? CorePresentationPolicy.toolStage(event.name))
     }
 
     private var waitingForInput: Bool {

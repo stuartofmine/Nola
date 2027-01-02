@@ -25,6 +25,29 @@ nonisolated extension CorePresentationPolicy {
         guard let rank = parts.compactMap({ stageIndex[String($0)] }).min() else { return "working" }
         return stageNames[rank]
     }
+
+    /// The icon of a stage, the same on the Mac and the iPhone.
+    static func stageSymbol(_ stage: String) -> String {
+        switch stage {
+        case "reading": "doc.text"
+        case "searching", "toolLookup": "magnifyingglass"
+        case "editing": "pencil.line"
+        case "git": "arrow.triangle.merge"
+        case "building": "hammer"
+        case "testing": "checkmark.seal"
+        case "inspectingDevice", "inspecting_device": "iphone"
+        case "command": "terminal"
+        case "desktop": "macwindow"
+        case "web": "globe"
+        case "skill": "wand.and.stars"
+        case "memory": "brain.head.profile"
+        case "savingMemory": "bookmark"
+        case "delegating": "arrow.triangle.branch"
+        case "compacting": "arrow.down.right.and.arrow.up.left"
+        case "analyzing": "sparkles"
+        default: "wrench.and.screwdriver"
+        }
+    }
 }
 
 #if canImport(NolaCore)
