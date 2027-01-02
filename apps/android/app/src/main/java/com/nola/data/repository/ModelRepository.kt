@@ -17,7 +17,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -36,8 +35,6 @@ interface ModelRepository {
     suspend fun getApiModelConfigFor(model: ModelInfo, parameters: ModelParameters? = null): ApiModelConfig?
     suspend fun saveApiModelConfig(config: ApiModelConfig, catalog: ApiModelCatalog?): ModelInfo
     suspend fun updateModelExecutionCapabilities(model: ModelInfo, capabilities: ModelExecutionCapabilities)
-    suspend fun getResponseStyle(): String
-    suspend fun saveResponseStyle(style: String)
 }
 
 data class ApiModelConfig(
@@ -111,14 +108,6 @@ class ModelRepositoryImpl @Inject constructor(
             requireNotNull(model.profileRevision) { "The model configuration revision is unavailable" },
             capabilities,
         )
-    }
-
-    override suspend fun getResponseStyle(): String {
-        return memoryProfileDataStore.responseStyle.first()
-    }
-
-    override suspend fun saveResponseStyle(style: String) {
-        memoryProfileDataStore.saveResponseStyle(style)
     }
 }
 

@@ -160,7 +160,6 @@ data class ChatUiState(
     val executionBackends: List<ExecutionBackendDto> = emptyList(),
     val currentExecutionBackend: String = "nola",
     val responseStyleOverride: String? = null,
-    val sessionMemory: String = "",
     val knowledgePoints: String = "",
     val conversationWiki: String = "",
     val longTermMemory: String = "",
@@ -178,7 +177,6 @@ data class ChatUiState(
     val selectedDataSourceIds: List<String> = emptyList(),
     val selectableSourceIds: Set<String> = emptySet(),
     val restrictedSourceActions: Map<String, RestrictedSourceAction> = emptyMap(),
-    val autoCompactTriggerPercent: Int = com.nola.data.local.CorePresentationPolicy.autoCompactDefault,
     val currentParameters: ModelParameters = ModelParameters(),
     val generationOverride: ConversationGenerationOverride = ConversationGenerationOverride(),
     val contextUsageDetail: com.nola.domain.model.ContextUsage? = null,
@@ -235,7 +233,6 @@ data class ChatUiState(
                 return if (owner.key.conversationId == conversationId) "active" else "pending"
         }
     }
-    val responseStyle: String get() = responseStyleOverride ?: currentParameters.responseStyle
     val effectiveGenerationParameters: ModelParameters get() = generationOverride.applyingTo(currentParameters)
     val permissionRequest: HostAgentPermissionRequest?
         get() = hostPermissionQueue.firstOrNull()

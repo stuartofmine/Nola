@@ -5,13 +5,8 @@ import com.nola.core.NolaJson
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.util.hostToolContainsSensitiveData
 import com.nola.util.redactHostToolText
-import java.time.Instant
 import java.util.UUID
 import kotlinx.serialization.*
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonObject
@@ -26,21 +21,14 @@ private val hostToolEventsJson = NolaJson.Default
 enum class ChatRole { user, assistant, system }
 
 @Serializable
-data class CompactedMemoryEntry(
-    val id: String = UUID.randomUUID().toString(),
-    @Serializable(with = CanonicalTimestampSerializer::class) val createdAt: Long = System.currentTimeMillis(),
-    val summary: String, val rawExcerpt: String, @SerialName("archivedMessageIDs") val archivedMessageIds: List<String>,
-)
-
-@Serializable
 data class ExecutionHostBinding(val baseURL: String, val tlsCertificateSHA256: String? = null)
 
 @Serializable
 data class Conversation(
     val id: String = UUID.randomUUID().toString(), val title: String? = null,
     val createdAt: Long = System.currentTimeMillis(), val lastActiveAt: Long = System.currentTimeMillis(),
-    val language: String? = null, val sessionMemory: String = "", val knowledgePoints: String = "", val wiki: String = "",
-    val lastCompactedAt: Long? = null, val selectedPromptTemplateId: String? = null,
+    val language: String? = null, val knowledgePoints: String = "", val wiki: String = "",
+    val selectedPromptTemplateId: String? = null,
     val dataSourceIds: List<String> = emptyList(), val modelSelectionID: String? = null,
     val agentRoomOwner: AgentRoomContextOwner? = null, val configurationRevision: Long = 0,
     val executionHostBinding: ExecutionHostBinding? = null, @Transient val selectedModelInfo: ModelInfo? = null,
@@ -48,7 +36,7 @@ data class Conversation(
     val promptResponseStyle: String? = null, val permissionMode: String? = null,
     val executionBackend: String = "nola", val workspaceRoot: String? = null, val lastUserMessageAt: Long? = null,
     val externalExecutionSessions: Map<String, String> = emptyMap(), val persistenceEnabled: Boolean = true,
-    val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(), @Transient val shelf: ConversationShelf = ConversationShelf(),
+    @Transient val shelf: ConversationShelf = ConversationShelf(),
     val botId: String? = null, val botName: String? = null, val botAvatarColor: String? = null, val botAvatarImage: String? = null,
     val botModelOverride: String? = null, val botReasoningEffort: String? = null, val botEnabled: Boolean? = null,
 )
@@ -140,7 +128,7 @@ data class ModelParameters(
     @SerialName("maxContextLength") val maxContextTokens: Int = 262_144,
     @SerialName("compactThresholdTokens") val compactThresholdTokens: Int? = null,
     val presencePenalty: Double = 0.0, val frequencyPenalty: Double = 0.0, val repetitionPenalty: Double? = null,
-    val seed: Long? = null, val stopSequences: String = "", val responseStyle: String = "casual",
+    val seed: Long? = null, val stopSequences: String = "",
     @SerialName("showThinking") val enableThinking: Boolean = true,
     val enableRetrieval: Boolean = false, val streamOutput: Boolean = true,
     val customSystemPrompt: String = "", val reasoningTier: String? = null, val reasoningPreference: String? = null,
@@ -213,7 +201,7 @@ data class ContextUsage(
 @Serializable
 data class ContextBreakdown(val system: Int = 0, val tools: Int = 0, val memory: Int = 0, val history: Int = 0)
 
-data class MemorySearchHit(val source: String, val preview: String, val score: Float, val timestamp: Long? = null)
+data class ChatSearchHit(val messageId: String, val name: String, val snippet: String)
 
 data class HostAgentToolEvent(
     val id: String, val toolName: String, val args: Map<String, Any> = emptyMap(), val argsPreview: String = "",
@@ -302,9 +290,3 @@ data class HostAgentPermissionRequest(
     /** A short line, or a list written for people. [safeReviewText] has everything. */
     val targetPreview: String? = null,
 )
-
-object CanonicalTimestampSerializer : KSerializer<Long> {
-    override val descriptor = PrimitiveSerialDescriptor("CanonicalTimestamp", PrimitiveKind.STRING)
-    override fun serialize(encoder: Encoder, value: Long) = encoder.encodeString(Instant.ofEpochMilli(value).toString())
-    override fun deserialize(decoder: Decoder): Long = Instant.parse(decoder.decodeString()).toEpochMilli()
-}

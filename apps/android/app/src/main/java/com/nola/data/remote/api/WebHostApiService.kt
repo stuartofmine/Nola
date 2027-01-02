@@ -1270,8 +1270,7 @@ internal fun buildWebHostAgentRequestBody(
     maxIterations: Int,
     timezone: String,
     language: String,
-    responseStyle: String,
-    customSystemPrompt: String,
+    answering: JsonObject,
     nativeAppHostId: String,
     expectedHostId: String = "",
     clientId: String = "",
@@ -1302,8 +1301,7 @@ internal fun buildWebHostAgentRequestBody(
     put("max_iterations", maxIterations)
     put("timezone", timezone)
     putIfNotBlank("language", language)
-    putIfNotBlank("response_style", responseStyle)
-    putIfNotBlank("custom_system_prompt", customSystemPrompt)
+    if (answering.isNotEmpty()) put("answering", answering)
     putIfNotBlank("native_app_host_id", nativeAppHostId)
     if (!conversationId.isNullOrEmpty()) put("conversationId", conversationId)
     putIfNotBlank("expected_host_id", expectedHostId)

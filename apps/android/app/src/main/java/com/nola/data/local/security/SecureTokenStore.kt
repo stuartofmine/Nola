@@ -120,16 +120,6 @@ class SecureTokenStore @Inject constructor(
 
     fun deleteLocalModelApiKey() = deleteSecret(LOCAL_MODEL_API_KEY)
 
-    fun clearAll() {
-        preferences.edit().clear().commit()
-        synchronized(keyLock) {
-            runCatching {
-                val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-                if (store.containsAlias(KEY_ALIAS)) store.deleteEntry(KEY_ALIAS)
-            }
-        }
-    }
-
     private fun saveSecret(name: String, value: String): Boolean = runCatching {
         if (value.isBlank()) {
             deleteSecret(name)

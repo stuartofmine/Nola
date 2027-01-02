@@ -374,7 +374,9 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             let selected = selection.arr_any(&["selected_experts"]).map(Vec::as_slice).unwrap_or_default();
             frozen_system_blocks.extend(crate::turn_context::expert_blocks(store, selected.iter(), "", false)?);
         } else {
-            frozen_system_blocks.push(FrozenSystemBlock { id, text: text.to_string() });
+            // A page that a schedule reads can be longer than the whole window.
+            let most = if route.context_window == 0 { usize::MAX } else { route.context_window / 4 };
+            frozen_system_blocks.push(FrozenSystemBlock { id, text: crate::answering::shortened(text, most) });
         }
     }
     if frozen_system_blocks.is_empty() {

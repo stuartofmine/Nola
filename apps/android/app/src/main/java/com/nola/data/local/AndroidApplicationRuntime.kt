@@ -7,7 +7,6 @@ import com.nola.core.CoreAgentTurnClient
 import com.nola.core.CoreAgentTurnSession
 import com.nola.core.NolaJson
 import com.nola.core.arr
-import com.nola.core.nonBlankExactStr
 import com.nola.core.obj
 import com.nola.core.str
 import com.nola.data.remote.api.RemoteSubmissionIdentity
@@ -44,7 +43,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.EncodeDefault
-import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -67,7 +65,6 @@ import kotlinx.serialization.json.put
 data class AndroidConversationAccess(
     val blockedGroups: Set<String> = emptySet(),
     val blockedTools: Set<String> = emptySet(),
-    val blockedContextKinds: Set<String> = emptySet(),
 )
 
 private const val DEFAULT_PERMISSION_SETTING = "assistant.default_permission_profile"
@@ -121,7 +118,6 @@ class AndroidApplicationRuntime(
         execDomain("automation", "definition") { put("command", cmd(action, block)) }
 
     internal fun intelligenceIngest(input: ByteArray) = rwLock.write { AgentCoreNative.nativeApplicationIntelligenceIngest(handle, input) }
-    internal fun intelligenceRecall(input: ByteArray) = rwLock.read { AgentCoreNative.nativeApplicationIntelligenceRecall(handle, input) }
     internal fun intelligenceSnapshot() = rwLock.read { AgentCoreNative.nativeApplicationIntelligenceSnapshot(handle) }
     internal fun intelligenceClear() = rwLock.write { AgentCoreNative.nativeApplicationIntelligenceClear(handle) }
 
@@ -242,7 +238,7 @@ class AndroidApplicationRuntime(
         }.jsonObject
         check(reply.reqStr("conversation_id") == conversationId)
         fun names(field: String) = reply.getValue(field).jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
-        return AndroidConversationAccess(names("blocked"), names("blocked_tools"), names("blocked_context_kinds"))
+        return AndroidConversationAccess(names("blocked"), names("blocked_tools"))
     }
 
     private inline fun queueAction(action: String, conversationId: String, block: JsonObjectBuilder.() -> Unit = {}): ConversationQueueResponse =
@@ -597,11 +593,6 @@ class AndroidApplicationRuntime(
         execDomain("data_source", "list_usage") { put("limit", limit) }.extractJsonArray("items").map {
             NolaJson.Default.decodeFromJsonElement(DataSourceUsageRecord.serializer(), it)
         }
-
-    fun recallProfileMemories(query: String, limit: Int): List<StructuredMemoryRecord> =
-        execDomain("memory", "recall") {
-            put("input", buildJsonObject { put("query", query); put("limit", limit.coerceIn(1, 50)) })
-        }.extractJsonArray("memories", "items", "records").map(::decodeMemory)
 
     private fun memoryCommitCommand(record: StructuredMemoryRecord): JsonObject {
         val intent = when (record.provenanceKind) {
@@ -1021,14 +1012,28 @@ class AndroidApplicationRuntime(
         } catch (_: RevisionConflict) { false }
     }
 
-    fun prepareContextCompaction(id: String, keepRecentMessages: Int? = null): JsonObject =
-        execDomain("context", "prepare_compaction") {
-            put("conversation_id", id)
-            keepRecentMessages?.let { put("budget", buildJsonObject { put("keep_recent_messages", it) }) }
-        }.jsonObject
-    fun replaceContextSummary(source: JsonObject, summary: String) {
-        check(execDomain("context", "replace_summary") { put("source", source); put("summary", summary); put("committed_at_ms", System.currentTimeMillis()) }.extractOkBoolean())
-    }
+    /** How Nola answers, with the styles that Core offers in the language of the app. */
+    fun answering(): com.nola.domain.model.Answering = query("assistant_defaults") { putLocale() }.jsonObject.answering()
+
+    fun saveAnswering(style: String? = null, instructions: String? = null): com.nola.domain.model.Answering = mutate("assistant_defaults_set") {
+        putLocale(); style?.let { put("response_style", it) }; instructions?.let { put("custom_instructions", it) }
+    }.jsonObject.answering()
+
+    /** What a paired computer hears about the person of this phone. */
+    fun answeringForPairedComputer(id: String?): JsonObject = query("answering_for_paired_computer") { id?.let { put("conversation_id", it) } }.jsonObject
+
+    /** What a chat remembers, its notes and its messages. */
+    fun searchChat(id: String, query: String): List<com.nola.domain.model.ChatSearchHit> = query("search_conversation_text") {
+        putLocale(); put("conversation_id", id); put("query", query)
+    }.jsonArray.map { it.jsonObject }.map { com.nola.domain.model.ChatSearchHit(it.reqStr("message_id"), it.str("name").orEmpty(), it.str("snippet").orEmpty()) }
+
+    private fun JsonObjectBuilder.putLocale() { put("locale", java.util.Locale.getDefault().toLanguageTag()) }
+
+    private fun JsonObject.answering() = com.nola.domain.model.Answering(
+        style = str("response_style").orEmpty(),
+        styles = arr("response_styles").orEmpty().map { it.jsonObject }.map { com.nola.domain.model.Answering.Style(it.str("id").orEmpty(), it.str("name").orEmpty()) },
+        instructions = str("custom_instructions").orEmpty(),
+    )
 
     fun selectConversationExecution(id: String, expectedRevision: Long, selection: JsonObject): ConfigurationCommitResult =
         decodeConfigurationCommit(exec("select_conversation_execution") {

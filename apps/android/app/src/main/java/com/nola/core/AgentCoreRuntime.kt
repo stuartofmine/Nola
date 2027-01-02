@@ -4,11 +4,6 @@ package com.nola.core
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 internal object AgentCoreNative {
     private val loaded: Boolean = runCatching {
@@ -20,12 +15,6 @@ internal object AgentCoreNative {
 
     val isIntelligenceAvailable: Boolean
         get() = loaded && runCatching { nativeIntelligenceAbiVersion() == 1 }.getOrDefault(false)
-
-    val isPromptComposerAvailable: Boolean
-        get() = loaded && runCatching { nativePromptComposerAbiVersion() == 1 }.getOrDefault(false)
-
-    val isMemorySelectionAvailable: Boolean
-        get() = loaded && runCatching { nativeMemorySelectionAbiVersion() == 1 }.getOrDefault(false)
 
     val isApplicationAvailable: Boolean
         get() = loaded && runCatching {
@@ -48,14 +37,9 @@ internal object AgentCoreNative {
     external fun nativeMobileMcpHost(handle: Long, input: ByteArray): ByteArray?
     external fun nativeIntelligenceAbiVersion(): Int
     external fun nativeSoftwareUpdate(input: ByteArray): ByteArray?
-    external fun nativeMemorySelectionAbiVersion(): Int
-    external fun nativeMemorySelect(input: ByteArray): ByteArray?
     external fun nativeResourceAccessAbiVersion(): Int
     external fun nativeResourceAccessEvaluate(input: ByteArray): ByteArray?
-    external fun nativePromptComposerAbiVersion(): Int
-    external fun nativeComposeAgentPrompt(input: ByteArray): ByteArray?
     external fun nativeApplicationIntelligenceIngest(handle: Long, input: ByteArray): ByteArray?
-    external fun nativeApplicationIntelligenceRecall(handle: Long, input: ByteArray): ByteArray?
     external fun nativeApplicationIntelligenceSnapshot(handle: Long): ByteArray?
     external fun nativeApplicationIntelligenceClear(handle: Long): Boolean
     external fun nativeApplicationAbiVersion(): Int
@@ -92,28 +76,6 @@ internal object AgentCoreNative {
     external fun nativeAutomationPlan(input: ByteArray): ByteArray?
     external fun nativeApprovalWords(input: ByteArray): ByteArray?
 }
-
-@Serializable
-data class AgentCoreMessage(
-    val role: String,
-    val content: String,
-    val name: String? = null,
-    @SerialName("tool_call_id") val toolCallId: String? = null,
-    @SerialName("tool_calls") val toolCalls: List<JsonObject> = emptyList(),
-    @SerialName("context_kind") val contextKind: String? = null,
-    @SerialName("context_source_id") val contextSourceId: String? = null,
-    @SerialName("context_system_source") val contextSystemSource: String? = null,
-)
-
-@Serializable
-data class AgentCoreTokenUsage(
-    @SerialName("prompt_tokens") val promptTokens: Int? = null,
-    @SerialName("cached_input_tokens") val cachedInputTokens: Int? = null,
-    @SerialName("cache_write_input_tokens") val cacheWriteInputTokens: Int? = null,
-    @SerialName("completion_tokens") val completionTokens: Int? = null,
-    @SerialName("total_tokens") val totalTokens: Int? = null,
-    @SerialName("reasoning_tokens") val reasoningTokens: Int? = null,
-)
 
 @Serializable
 data class AgentActivePermissionPolicy(

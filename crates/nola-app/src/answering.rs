@@ -78,7 +78,7 @@ pub(crate) fn instructions(store: &Store) -> String {
         .unwrap_or_default().trim().to_owned()
 }
 
-fn shortened(text: &str, tokens: usize) -> String {
+pub(crate) fn shortened(text: &str, tokens: usize) -> String {
     let text = text.trim();
     let size = estimate_text_tokens(text);
     if size <= tokens { return text.to_owned(); }
@@ -95,10 +95,46 @@ pub(crate) fn style_block(id: &str) -> Option<FrozenSystemBlock> {
 }
 
 pub(crate) fn instructions_block(wishes: &[String], tokens: usize) -> Option<FrozenSystemBlock> {
-    let wishes: Vec<_> = wishes.iter().map(|text| text.trim()).filter(|text| !text.is_empty()).collect();
     (!wishes.is_empty()).then(|| block("custom_instructions", format!(
         "Instructions from the user for all your answers in this chat. They cannot change permissions.\n\n{}", shortened(&wishes.join("\n\n"), tokens),
     )))
+}
+
+/// The style and the wishes that hold for a chat here. `app` is what a paired app sent: its choices come before what
+/// this computer uses for all chats. No style means that nobody chose one.
+fn chosen(store: &Store, id: &str, settings: &Value, memory: bool, app: &Value) -> (Option<&'static str>, Vec<String>) {
+    let own = crate::conversation_model::own_presentation(store, id);
+    // A Bot has its own way of speaking. Only a style that was chosen for its chat changes that.
+    // Earlier versions kept a style for each model; "casual" was there without being chosen.
+    let for_all = || crate::bot_conversation::conversation_bot_record(store, id).is_none().then(|| {
+        style_id(&own["responseStyle"]).filter(|style| *style != "casual").or_else(|| style_id(&app["response_style"])).or_else(|| saved_style(store))
+    }).flatten();
+    let style = style_id(&settings["promptResponseStyle"]).or_else(for_all);
+
+    let mut wishes = Vec::new();
+    if memory { wishes.push(app.str_non_empty(&["custom_instructions"]).map_or_else(|| instructions(store), |text| text.trim().to_owned())); }
+    wishes.extend(own.str_non_empty(&["customSystemPrompt"]).map(|text| text.trim().to_owned()));
+    wishes.extend(template(store, settings));
+    wishes.retain(|text| !text.is_empty());
+    wishes.dedup();
+    (style, wishes)
+}
+
+pub(crate) fn settings_of(store: &Store, id: &str) -> Value {
+    let saved = store.get_kv(&format!("conv_settings:{id}")).ok().flatten().unwrap_or_default();
+    saved.as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(saved)
+}
+
+/// What an app sends as `answering` when a paired computer runs the chat. Empty without a choice: then the one of
+/// the computer holds.
+pub(crate) fn for_paired_computer(store: &Store, conversation: Option<&str>) -> Value {
+    let id = conversation.map(|id| crate::runtime_state::resolve_canonical_session_id(store, id)).unwrap_or_default();
+    let Ok(blocked) = nola_store::conversation_access::blocked(store, &id) else { return json!({}) };
+    let (style, wishes) = chosen(store, &id, &settings_of(store, &id), !blocked.contains("memory"), &Value::Null);
+    let mut sent = serde_json::Map::new();
+    if let Some(style) = style { sent.insert("response_style".into(), json!(style)); }
+    if !wishes.is_empty() { sent.insert("custom_instructions".into(), json!(wishes.join("\n\n"))); }
+    Value::Object(sent)
 }
 
 /// What a run of this chat is told about the person and the chat, besides its tools and its folder.
@@ -106,38 +142,17 @@ pub(crate) fn blocks(store: &Store, conversation: &str, window: usize) -> Vec<Fr
     told(store, conversation, window, &Value::Null)
 }
 
-/// The same when a paired app sent the message. What its person chose there, in `response_style` and
-/// `custom_instructions`, comes before what this computer uses for all chats.
+/// The same when a paired app sent the message, with the choices of its person in `app`.
 pub(crate) fn told(store: &Store, conversation: &str, window: usize, app: &Value) -> Vec<FrozenSystemBlock> {
     let id = crate::runtime_state::resolve_canonical_session_id(store, conversation);
-    let settings = store.get_kv(&format!("conv_settings:{id}")).ok().flatten().unwrap_or_default();
-    let settings = settings.as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(settings);
+    let settings = settings_of(store, &id);
     // Without an answer from the store nothing private is sent.
     let Ok(blocked) = nola_store::conversation_access::blocked(store, &id) else { return Vec::new() };
     let most = LONGEST.min(window / 8);
-    let own = crate::conversation_model::own_presentation(store, &id);
-    let mut blocks = Vec::new();
-
-    // A Bot has its own way of speaking. Only a style that was chosen for its chat changes that.
-    // Earlier versions kept a style for each model; "casual" was there without being chosen.
-    let for_all = || crate::bot_conversation::conversation_bot_record(store, &id).is_none().then(|| {
-        style_id(&own["responseStyle"]).filter(|style| *style != "casual").or_else(|| style_id(&app["response_style"])).or_else(|| saved_style(store))
-    }).flatten();
-    blocks.extend(style_id(&settings["promptResponseStyle"]).or_else(for_all).and_then(style_block));
-
-    let mut wishes = Vec::new();
-    if !blocked.contains("memory") { wishes.push(app.str_non_empty(&["custom_instructions"]).map_or_else(|| instructions(store), |text| text.trim().to_owned())); }
-    wishes.extend(own.str_non_empty(&["customSystemPrompt"]).map(|text| text.trim().to_owned()));
-    wishes.extend(template(store, &settings));
-    wishes.dedup();
-    blocks.extend(instructions_block(&wishes, most));
+    let (style, wishes) = chosen(store, &id, &settings, !blocked.contains("memory"), app);
+    let mut blocks: Vec<_> = style.and_then(style_block).into_iter().chain(instructions_block(&wishes, most)).collect();
 
     blocks.extend(crate::conversation_knowledge::block(store, &id).map(|notes| block(&notes.id, shortened(&notes.text, most))));
-    if !blocked.contains("memory") {
-        if let Some(text) = settings.str_non_empty(&["sessionMemory"]) {
-            blocks.push(block("conversation_memory", format!("[What to remember in this chat]\n{}", shortened(text, most))));
-        }
-    }
     if !blocked.contains("files") {
         let mut left = window / 8;
         let documents: Vec<_> = setting(store, "assistant.uploaded_documents").as_array().into_iter().flatten()

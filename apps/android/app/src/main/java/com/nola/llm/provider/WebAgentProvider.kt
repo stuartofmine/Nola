@@ -321,7 +321,7 @@ class WebAgentProvider @Inject constructor(
 
     fun prepareAgentRequest(
         input: ModelInput, conversationId: String? = null,
-        responseStyle: String = "casual", customSystemPrompt: String = "", nativeAppHostId: String = "",
+        answering: JsonObject = JsonObject(emptyMap()), nativeAppHostId: String = "",
         deviceTools: List<JsonObject> = emptyList(),
         executionBackend: String? = "nola", submissionId: String,
         currentUserDisplayText: String? = null, configuration: Config? = config,
@@ -338,7 +338,7 @@ class WebAgentProvider @Inject constructor(
         val body = buildWebHostAgentRequestBody(
             messages = input.copy(attachments = emptyList()).providerMessages(), conversationId = conversationId, allowLocalDevTools = cfg.allowLocalDevTools,
             maxIterations = cfg.maxIterations, timezone = cfg.timezone, language = cfg.language,
-            responseStyle = responseStyle, customSystemPrompt = customSystemPrompt,
+            answering = answering,
             nativeAppHostId = nativeAppHostId.ifBlank { cfg.nativeAppHostId }, expectedHostId = cfg.expectedHostId, clientId = cfg.clientId,
             deviceBridge = deviceBridge, executionBackend = executionBackend,
             submissionId = submissionId, queuedUserCommandId = queuedUserCommandId, queuedMessageId = queuedMessageId,

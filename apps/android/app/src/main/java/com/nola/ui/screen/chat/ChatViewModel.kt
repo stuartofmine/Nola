@@ -25,9 +25,6 @@ import com.nola.data.local.previewUiSurface
 import com.nola.data.local.readUiSurfaceRevision
 import com.nola.data.local.readUiSurfaceChanges
 import com.nola.data.local.submitUiInteraction
-
-import com.nola.agent.context.ChatContextPreparationRequest
-import com.nola.agent.context.ChatContextPreparer
 import android.content.Context
 import com.nola.util.DiagnosticLog as Log
 import android.net.Uri
@@ -47,19 +44,15 @@ import com.nola.llm.provider.LocalModelRuntimeState
 import com.nola.agent.trace.AgentTraceEvent
 import com.nola.agent.trace.AgentTraceProjection
 import com.nola.agent.trace.AgentTraceSession
-import com.nola.core.AgentCoreMessage
 import com.nola.core.DeviceAgentCoordinatorEvent
 import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.decodeAgentCoreTaskProjection
-import com.nola.core.AndroidContextRoute
-import com.nola.core.AndroidPreparedContext
 import com.nola.core.AndroidAgentPermissionAction
 import com.nola.core.AndroidAgentPermissionDecision
 import com.nola.core.AndroidAgentPermissionRequest
 import com.nola.core.AndroidConversationDataTools
 import com.nola.core.AndroidAgentTurnRequest
 import com.nola.core.AndroidAgentTurnService
-import com.nola.core.modelReferences
 import com.nola.core.AndroidCanonicalTurnDescriptor
 import com.nola.core.IntelligenceEvent
 import com.nola.core.IntelligenceIngestRequest
@@ -72,7 +65,6 @@ import com.nola.data.local.datastore.PreferenceDataStore
 import com.nola.data.local.datastore.reportedNameFor
 import com.nola.data.repository.ChatRepository
 import com.nola.data.repository.AgentTraceRepository
-import com.nola.data.repository.ContextRepository
 import com.nola.data.repository.ConversationNotes
 import com.nola.data.repository.ConversationRepository
 import com.nola.data.repository.SavedConversationNotes
@@ -103,7 +95,7 @@ import com.nola.domain.model.HostNativeBrowserHost
 import com.nola.domain.model.HostNativeBrowserStatus
 import com.nola.domain.model.ModelInfo
 import com.nola.domain.model.McpServerConfig
-import com.nola.domain.model.MemorySearchHit
+import com.nola.domain.model.ChatSearchHit
 import com.nola.domain.model.ModelInput
 import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.ProcessingState
@@ -170,7 +162,6 @@ internal fun conversationPermissionMode(
 @HiltViewModel
 class ChatViewModel @Inject constructor(
     private val conversationRepo: ConversationRepository,
-    private val contextRepo: ContextRepository,
     private val chatRepo: ChatRepository,
     private val memoryProfileDataStore: com.nola.data.local.datastore.MemoryProfileDataStore,
     private val modelRepo: ModelRepository,
@@ -185,7 +176,6 @@ class ChatViewModel @Inject constructor(
     private val agentTraceRepository: AgentTraceRepository,
     private val healthDataSource: AndroidHealthDataSource,
     private val agentTurnService: AndroidAgentTurnService,
-    private val contextPreparer: ChatContextPreparer,
     private val applicationRuntime: com.nola.data.local.AndroidApplicationRuntime,
     private val bots: com.nola.data.repository.BotDirectory,
     @ApplicationContext private val context: Context
@@ -1624,17 +1614,15 @@ class ChatViewModel @Inject constructor(
     /** Defaults for new chats. Settings can change them while a draft is open. */
     fun refreshDefaults() {
         launchCancellable(onError = { Log.w("ChatViewModel", "Defaults could not be read", it) }) {
-            val (permission, autoCompact) = withContext(Dispatchers.IO) {
+            val permission = withContext(Dispatchers.IO) {
                 val saved = prefs.takeSavedPermissionDefault()
                 // The old value only covered new chats. Never widen the default for everything else with it.
                 if (saved != null && saved != com.nola.core.AndroidAgentPermissionMode.AllowAll && applicationRuntime.defaultPermissionMode() == null)
                     applicationRuntime.saveDefaultPermissionMode(saved)
-                (applicationRuntime.defaultPermissionMode() ?: com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto) to
-                    memoryProfileDataStore.autoCompactTriggerPercent.first()
+                applicationRuntime.defaultPermissionMode() ?: com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto
             }
             defaultPermissionMode = permission
-            updateChat { it.copy(autoCompactTriggerPercent = autoCompact,
-                permissionMode = if (it.conversationId == null && !it.permissionBlocksSubmission) draftPermissionMode() else it.permissionMode) }
+            updateChat { it.copy(permissionMode = if (it.conversationId == null && !it.permissionBlocksSubmission) draftPermissionMode() else it.permissionMode) }
         }
     }
 
@@ -2115,7 +2103,7 @@ class ChatViewModel @Inject constructor(
                             com.nola.ui.components.BotEditorStrings(context)("missingModel")
                             else if (!remoteBacked && conv.modelSelectionID != null && selectedModel == null)
                                 context.getString(R.string.chat_model_unavailable) else null,
-                        sessionMemory = conv.sessionMemory, knowledgePoints = conv.knowledgePoints, conversationWiki = conv.wiki,
+                        knowledgePoints = conv.knowledgePoints, conversationWiki = conv.wiki,
                         selectedDataSourceIds = conv.dataSourceIds, selectableSourceIds = emptySet(), restrictedSourceActions = emptyMap(),
                         contextUsageDetail = null, currentParameters = params,
                         generationOverride = generationOverride, responseStyleOverride = conv.promptResponseStyle, planMode = control?.planMode ?: false,
@@ -3378,7 +3366,6 @@ class ChatViewModel @Inject constructor(
     }
 
     suspend fun saveResponseStyle(style: String?) {
-        com.nola.domain.model.requireValidPromptResponseStyle(style)
         val conversationId = _uiState.value.conversationId
         val committedRevision = if (conversationId != null) conversationRepo.updateResponseStyle(conversationId, style) else null
         updateChat { current ->
@@ -3387,11 +3374,6 @@ class ChatViewModel @Inject constructor(
                 configurationRevision = committedRevision?.let { maxOf(current.configurationRevision, it) } ?: current.configurationRevision,
             ) else current
         }
-    }
-
-    suspend fun setAutoCompactPercent(percent: Int) {
-        memoryProfileDataStore.saveAutoCompactTriggerPercent(percent)
-        updateChat { it.copy(autoCompactTriggerPercent = percent) }
     }
 
     private var parameterEditorOwner: Pair<String?, ModelInfo>? = null
@@ -3660,14 +3642,6 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun updateSessionMemory(memory: String) {
-        val prev = _uiState.value.sessionMemory; updateChat { it.copy(sessionMemory = memory) }
-        val convId = _uiState.value.conversationId ?: return
-        launchCancellable(onError = { e -> updateConversationState(convId) { c -> c.copy(sessionMemory = if (c.sessionMemory == memory) prev else c.sessionMemory, error = e.userMessage(R.string.chat_save_failed)) } }) {
-            conversationRepo.updateSessionMemory(convId, memory)
-        }
-    }
-
     fun selectExecutionBackend(backendId: String) {
         val state = _uiState.value
         if (state.conversationId != null && state.conversationId == continuity.currentOwner.value) return
@@ -3704,33 +3678,6 @@ class ChatViewModel @Inject constructor(
 
     fun updateLongTermMemory(memory: String) { updateChat { it.copy(longTermMemory = memory) } }
     fun updateUserPreferences(prefs: String) { updateChat { it.copy(userPreferences = prefs) } }
-    fun toggleSkill(skill: UploadedContent, enabled: Boolean) = mutateSkillActivation(skill, false) { memoryProfileDataStore.setSkillEnabled(it, enabled) }
-    fun deleteSkill(skill: UploadedContent) = mutateSkillActivation(skill, true) { memoryProfileDataStore.deleteSkill(it) }
-
-    private val skillMutationMutex = kotlinx.coroutines.sync.Mutex()
-
-    private fun mutateSkillActivation(skill: UploadedContent, deleting: Boolean, operation: suspend (com.nola.data.local.AndroidApplicationRuntime.SkillEditorSnapshot) -> Unit) {
-        launchCancellable {
-            skillMutationMutex.withLock {
-                val access = com.nola.core.AndroidManagedResourceAccess.project(skill, memoryProfileDataStore.getOrCreateResourcePrincipalId())
-                check(if (deleting) access.canDelete else access.canEditContent) { "Skill operation is not permitted" }
-                operation(memoryProfileDataStore.skillEditor(skill))
-                val committed = memoryProfileDataStore.skills()
-                updateChat { it.copy(uploadedSkills = committed, error = null) }
-            }
-        }
-    }
-
-    suspend fun saveSkill(original: UploadedContent?, name: String, description: String, content: String) = skillMutationMutex.withLock {
-        require(name.isNotBlank() && content.isNotBlank())
-        val principal = memoryProfileDataStore.getOrCreateResourcePrincipalId()
-        if (original != null) check(com.nola.core.AndroidManagedResourceAccess.project(original, principal).canEditContent)
-        val edited = (original ?: UploadedContent(name = name.trim(), description = description.trim(), content = content,
-            resourceId = UUID.randomUUID().toString(), accessOwnerId = principal)).copy(name = name.trim(), description = description.trim(), content = content)
-        memoryProfileDataStore.saveSkill(original?.let(memoryProfileDataStore::skillEditor), edited)
-        val committed = memoryProfileDataStore.skills()
-        updateChat { it.copy(uploadedSkills = committed, error = null) }
-    }
 
     fun refreshDataSourceCatalog() {
         val owner = composerDrafts.ownerKey(displayedState.value.conversationId)
@@ -4070,27 +4017,23 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    suspend fun searchMemoryForContext(query: String): List<MemorySearchHit> {
-        val state = _uiState.value
-        val convId = state.conversationId ?: return emptyList()
-        val conv = conversationRepo.getConversation(convId) ?: return emptyList()
-        val archived = conversationRepo.getArchivedMessages(convId)
-        val normalized = query.trim()
-        val conversationKnowledge = buildList {
-            if (normalized.isNotEmpty() && conv.knowledgePoints.contains(normalized, ignoreCase = true)) {
-                add(MemorySearchHit("conversation_knowledge", conv.knowledgePoints.take(600), 1f))
-            }
-            if (normalized.isNotEmpty() && conv.wiki.contains(normalized, ignoreCase = true)) {
-                add(MemorySearchHit("conversation_wiki", conv.wiki.take(600), 1f))
-            }
-        }
-        return conversationKnowledge + contextRepo.searchMemory(
-            query,
-            conv.sessionMemory,
-            conv.compactedMemoryEntries,
-            archived
-        )
+    suspend fun searchChat(query: String): List<ChatSearchHit> {
+        val convId = _uiState.value.conversationId ?: return emptyList()
+        return withContext(Dispatchers.IO) { applicationRuntime.searchChat(convId, query) }
     }
+
+    /** Loads earlier parts of the chat until this message is among them. */
+    suspend fun loadBackTo(messageId: String) {
+        val owner = displayedState.value.conversationId
+        while (true) {
+            val state = displayedState.value
+            if (state.conversationId != owner || !state.hasMoreHistory || state.messages.any { it.id == messageId }) return
+            loadEarlierHistory()
+            if (displayedState.value.historyBeforeOrdinal == state.historyBeforeOrdinal) return
+        }
+    }
+
+    suspend fun answering() = withContext(Dispatchers.IO) { applicationRuntime.answering() }
 
     private val documentMutationMutex = kotlinx.coroutines.sync.Mutex()
 
@@ -4736,7 +4679,7 @@ class ChatViewModel @Inject constructor(
                     }
                     val turnModel = if (usesCanonicalDeviceCore) agentTurnService.captureModel(model, savedParameters) else null
                     ensureTraceSession(convId)
-                    val activeMessages = conversationRepo.getActiveMessages(convId).upTo(replaces)
+                    val lastMessage = conversationRepo.getMessages(convId).upTo(replaces).lastOrNull()
                     val userMsg = ConversationMessage(
                         id = canonicalUserMessageId ?: queuedAdmission?.userMessageId ?: remoteQueuedCommandId?.let { "ui:$it:user" } ?: submissionId,
                         conversationId = convId, role = ChatRole.user, text = text, meta = messageMeta, canonicalParts = hostOriginals,
@@ -4761,11 +4704,8 @@ class ChatViewModel @Inject constructor(
                             processingState = ProcessingState.Streaming, conversationId = convId)
                     }
                     if (usesCanonicalDeviceCore) {
-                        val contextRoute = if (model.source == ModelInfo.ModelSource.Local) AndroidContextRoute.Local else AndroidContextRoute.Cloud
-                        val prepared = prepareFinalContext(conv, activeMessages + userMsg, text, contextRoute, turnState)
-                        withContext(Dispatchers.IO) { contextPreparer.recordDataSourceUsage(prepared, convId, model.coreModelName()) }
                         runDeviceAgentResponse(
-                            input = text, convId = convId, prepared = prepared, state = turnState, attachments = modelAttachments,
+                            input = text, convId = convId, state = turnState, attachments = modelAttachments,
                             canonicalTurn = AndroidCanonicalTurnDescriptor(
                                 conversationId = convId, conversationTitle = conv.title.orEmpty(), submissionId = submissionId,
                                 userMessageId = userMsg.id,
@@ -4774,7 +4714,7 @@ class ChatViewModel @Inject constructor(
                                 userContentJson = messageMeta?.let { vals -> JsonObject(vals.mapValues { JsonPrimitive(it.value) }).toString() },
                                 createdAtMs = responseStartedAt, mainExpertSelection = selectedExpertContext,
                                 expectedConfigurationRevision = conv.configurationRevision,
-                                expectedParentMessageId = activeMessages.lastOrNull()?.let { it.meta?.get("nola.canonicalMessageID") ?: it.id },
+                                expectedParentMessageId = lastMessage?.let { it.meta?.get("nola.canonicalMessageID") ?: it.id },
                             ),
                             modelSnapshot = turnModel,
                             goalInstruction = goalInstruction,
@@ -4782,7 +4722,7 @@ class ChatViewModel @Inject constructor(
                     } else {
                         streamAgentResponse(
                             ModelInput(messages = listOf(mapOf("role" to "user", "content" to text)), attachments = modelAttachments),
-                            convId, submissionId, userMsg, conv.configurationRevision, activeMessages.lastOrNull()?.id, remoteQueuedCommandId,
+                            convId, submissionId, userMsg, conv.configurationRevision, lastMessage?.id, remoteQueuedCommandId,
                             selectedExpertContext?.get("selected_experts")?.jsonArray, selectedExpertContext?.get("expected_source_store_epoch")?.jsonPrimitive?.content,
                             selectedExpertContext?.get("expert_mentions")?.jsonObject, uiAction,
                             initialPermission = requestedPermission, queuedMessageId = queuedMessageId,
@@ -4878,7 +4818,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private suspend fun runDeviceAgentResponse(
-        input: String, convId: String, prepared: AndroidPreparedContext?, state: ChatUiState,
+        input: String, convId: String, state: ChatUiState,
         attachments: List<com.nola.domain.model.ModelAttachment>, canonicalTurn: AndroidCanonicalTurnDescriptor,
         modelSnapshot: com.nola.core.AndroidTurnModelSnapshot? = null, goalInstruction: JsonObject? = null,
     ) {
@@ -4887,8 +4827,6 @@ class ChatViewModel @Inject constructor(
             model = modelSnapshot ?: agentTurnService.captureModel(
                 checkNotNull(state.currentModel) { context.getString(R.string.chat_error_select_model_before_starting) }, state.effectiveGenerationParameters),
             sessionId = convId, input = input,
-            preparedReferences = prepared?.modelReferences().orEmpty().filterNot { it.contextKind == "attachment" },
-            responseStyle = state.responseStyle, customSystemPrompt = state.currentParameters.customSystemPrompt,
             enableThinking = state.currentParameters.enableThinking, attachments = attachments,
             canonicalTurn = canonicalTurn, goalInstruction = goalInstruction,
             planMode = state.planMode,
@@ -5036,8 +4974,7 @@ class ChatViewModel @Inject constructor(
         val sourceTools = deviceTools.filter { it["capability"] == JsonPrimitive(AndroidConversationDataTools.CAPABILITY) }
         val request = webAgentProvider.prepareAgentRequest(
             input = input, conversationId = remoteConvId,
-            responseStyle = state.responseStyle,
-            customSystemPrompt = if (borrowed) "" else state.currentParameters.customSystemPrompt,
+            answering = if (borrowed) JsonObject(emptyMap()) else withContext(Dispatchers.IO) { applicationRuntime.answeringForPairedComputer(convId) },
             deviceTools = deviceTools,
             executionBackend = if (borrowed) null else state.currentExecutionBackend, submissionId = submissionId, currentUserDisplayText = userMessage.text,
             configuration = configuration, queuedUserCommandId = queuedUserCommandId, queuedMessageId = queuedMessageId,
@@ -6593,7 +6530,7 @@ class ChatViewModel @Inject constructor(
             }
         } else _uiState.update { it.resetTurnToIdle(clearAnswerSources = true) }
         if (currentOwner()) runCatching { refreshPermissionOwnerProjection() }
-        updateFirstMessageTitle(convId); checkAutoCompact(convId); traceCoordinator.reset()
+        updateFirstMessageTitle(convId); refreshContextUsage(convId); traceCoordinator.reset()
     }
 
     private fun recordPersonalIntelligenceTurn(conversationId: String, response: String, usedTools: Boolean) {
@@ -6782,49 +6719,13 @@ class ChatViewModel @Inject constructor(
         _uiState.update { it.applyTraceProjection(projection) }
     }
 
-    /** After a reply: what Core measured, and older messages put away once the chat is nearly full. */
-    private suspend fun checkAutoCompact(convId: String) {
+    /** After a reply: how full Core says the chat is. */
+    private suspend fun refreshContextUsage(convId: String) {
         val session = executionSession
-        val state = _uiState.value
         fun current() = !session.retired && executionSession === session && _uiState.value.conversationId == convId
         if (!current()) return
-        val route = when (state.currentModel?.source) { ModelInfo.ModelSource.Local -> AndroidContextRoute.Local; ModelInfo.ModelSource.WebHost -> AndroidContextRoute.Web; else -> AndroidContextRoute.Cloud }
-        val source = withContext(Dispatchers.IO) { contextPreparer.terminalSource(convId, state.effectiveGenerationParameters) }
-        if (source["has_archive_candidates"] != JsonPrimitive(false)) {
-            val kept = withContext(Dispatchers.IO) {
-                val snapshot = contextPreparer.terminalSnapshot(convId, source) ?: return@withContext null
-                val prompt = snapshot.messages.lastOrNull { it.role == ChatRole.user }?.text.orEmpty()
-                val prepared = contextPreparer.prepare(contextRequest(snapshot.conversation, snapshot.messages, prompt, route, state), terminal = snapshot)
-                // Core marks every committed maintenance transaction as changed.
-                if (prepared.output.changed) conversationRepo.getConversation(convId)?.sessionMemory to conversationRepo.getActiveMessages(convId) else null
-            }
-            if (!current()) return
-            kept?.let { (memory, messages) ->
-                updateConversationState(convId) { it.copy(sessionMemory = memory ?: it.sessionMemory, messages = messages) }
-            }
-        }
         val usage = conversationRepo.getContextUsage(convId)
         if (current()) _uiState.update { it.applyCanonicalContextUsage(usage) }
-    }
-
-    private suspend fun prepareFinalContext(
-        conv: Conversation, messages: List<ConversationMessage>, currentUserText: String, route: AndroidContextRoute, turnState: ChatUiState,
-    ): AndroidPreparedContext {
-        val request = contextRequest(conv, messages, currentUserText, route, turnState)
-        return withContext(Dispatchers.IO) { contextPreparer.prepare(request) }
-    }
-
-    private suspend fun contextRequest(
-        conv: Conversation, messages: List<ConversationMessage>, currentUserText: String,
-        route: AndroidContextRoute, turnState: ChatUiState,
-    ): ChatContextPreparationRequest {
-        val useWebHost = route == AndroidContextRoute.Web
-        return ChatContextPreparationRequest(
-            conversation = conv, messages = messages, currentUserText = currentUserText, route = route,
-            responseStyle = turnState.responseStyle, parameters = turnState.effectiveGenerationParameters,
-            access = withContext(Dispatchers.IO) { applicationRuntime.conversationAccess(conv.id) },
-            uploadedDocuments = if (useWebHost) turnState.hostUploadedDocuments else turnState.uploadedDocuments,
-        )
     }
 
     private fun String.toModelSource(): ModelInfo.ModelSource? = when (this) {

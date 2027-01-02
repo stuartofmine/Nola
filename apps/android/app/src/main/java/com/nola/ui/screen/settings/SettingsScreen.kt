@@ -31,7 +31,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
@@ -113,11 +112,13 @@ fun SettingsMain(
     OnCoreChange("agents", "models") { viewModel.refreshLoadedBots() }
     OnCoreChange("permissions") { viewModel.loadSecurityPolicy() }
     val uiFont by viewModel.uiFont.collectAsStateWithLifecycle(ReadingFontPreference.System)
+    val autoCompactPercent by viewModel.autoCompactPercent.collectAsStateWithLifecycle(CorePresentationPolicy.autoCompactDefault)
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle(FontScalePreference.Standard)
     SettingsContent(
         state = state, appearance = appearance, onAppearanceChange = viewModel::setAppearance,
         readingFont = readingFont, onReadingFontChange = viewModel::setReadingFont,
         uiFont = uiFont, onUiFontChange = viewModel::setUiFont,
+        autoCompactPercent = autoCompactPercent, onAutoCompactPercentChange = viewModel::setAutoCompactPercent,
         fontScale = fontScale, onSelectFontScale = viewModel::setFontScale,
         onRefresh = viewModel::refresh, onClearAllData = viewModel::clearAllData,
         onCreateExportArchive = viewModel::createExportArchive, onStartExportArchive = viewModel::startExportArchive,
@@ -141,6 +142,8 @@ internal fun SettingsContent(
     onReadingFontChange: (ReadingFontPreference) -> Unit = {},
     uiFont: ReadingFontPreference = ReadingFontPreference.System,
     onUiFontChange: (ReadingFontPreference) -> Unit = {},
+    autoCompactPercent: Int = CorePresentationPolicy.autoCompactDefault,
+    onAutoCompactPercentChange: (Int) -> Unit = {},
     fontScale: FontScalePreference = FontScalePreference.Standard,
     onSelectFontScale: (FontScalePreference) -> Unit = {},
     onRefresh: () -> Unit,
@@ -417,7 +420,14 @@ internal fun SettingsContent(
                     SettingsLanguageRow()
                     NolaGroupDivider()
                     ConversationListOrganizationControls(context)
+                    NolaGroupDivider()
+                    NolaChoiceRow(
+                        stringResource(R.string.chat_auto_compact_trigger), autoCompactPercent,
+                        (CorePresentationPolicy.autoCompactPresets + autoCompactPercent).distinct().sorted().map { it to "$it%" }, onAutoCompactPercentChange,
+                        optionTag = { "settings.autoCompact.$it" },
+                    )
                 }
+                AnsweringSection()
                 SettingsNotificationsCard(onNotifications, { openNotificationSettings(context) }, notificationsAllowed)
                 SettingsSubagentRoutingCard()
             }

@@ -5,8 +5,6 @@ package com.nola.core
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable
 data class IntelligenceEvent(
@@ -56,15 +54,6 @@ data class IntelligenceIngestRequest(
     val outcomes: List<IntelligenceTaskOutcome> = emptyList()
 )
 
-@Serializable
-data class IntelligenceRecallRequest(
-    val query: String,
-    val limit: Int = 8,
-    val kinds: List<String> = emptyList(),
-    val source: String? = null,
-    val minimum_score: Double = 0.18
-)
-
 @dagger.hilt.EntryPoint
 @dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
 internal interface IntelligenceEntryPoint {
@@ -87,18 +76,6 @@ class PersonalIntelligenceCore @javax.inject.Inject constructor(
         json.encodeToString(request),
         runtime::intelligenceIngest
     )
-
-    fun recall(request: IntelligenceRecallRequest): JsonObject? = call(
-        json.encodeToString(request),
-        runtime::intelligenceRecall
-    )
-
-    fun recallContext(query: String, limit: Int = 6): String =
-        recall(IntelligenceRecallRequest(query = query, limit = limit))
-            ?.get("context")
-            ?.jsonPrimitive
-            ?.contentOrNull
-            .orEmpty()
 
     fun snapshot(): JsonObject? {
         if (!isAvailable) return null

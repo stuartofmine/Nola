@@ -1,6 +1,7 @@
 {
     "observations": [
         "active_run",
+        "answering_for_paired_computer",
         "archive_directory_revision",
         "assistant_defaults",
         "assistant_journal_reception_state",

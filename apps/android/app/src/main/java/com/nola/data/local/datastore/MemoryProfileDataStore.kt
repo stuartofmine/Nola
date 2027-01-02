@@ -6,7 +6,6 @@ import com.nola.data.local.*
 import com.nola.data.local.security.SecureTokenStore
 import com.nola.domain.model.*
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -38,31 +37,27 @@ class MemoryProfileDataStore @Inject constructor(
     private fun <T> revisionFlow(block: () -> T): Flow<T> =
         combine(revision, coreChanges) { own, core -> own to core }.map { block() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
-    fun recallProfileMemories(query: String, limit: Int): List<StructuredMemoryRecord> = applicationRuntime.recallProfileMemories(query, limit)
-
     companion object {
         private const val MEMORY_ENABLED_SETTING_KEY = "assistant.memory.enabled"
         private const val UPLOADED_DOCUMENTS_SETTING_KEY = "assistant.uploaded_documents"
         private const val RESOURCE_PRINCIPAL_SETTING_KEY = "assistant.resource_principal_id"
-        private const val RESPONSE_STYLE_SETTING_KEY = "assistant.response_style"
         private const val CHAT_PREFERENCES_SETTING_KEY = "chat.preferences"
         private const val CURRENT_SETTING_SCHEMA_VERSION = 1
     }
 
     val profile: Flow<ChatMemoryProfile> = revisionFlow { readProfile() }
-    suspend fun contextProfile(blockedKinds: Set<String>): ChatMemoryProfile = withContext(Dispatchers.IO) { readProfile(blockedKinds, emptySet()) }
     fun dataSources(contentIds: Set<String>) = applicationRuntime.listDataSources(contentIds)
     fun dataSourcePresets() = runCatching { applicationRuntime.listDataSourcePresets() }.getOrDefault(emptyList())
 
-    private fun readProfile(blockedKinds: Set<String> = emptySet(), sourceContentIds: Set<String>? = null): ChatMemoryProfile {
-        val snap = if ("user_preference" in blockedKinds && "personal_intelligence" in blockedKinds) null else applicationRuntime.memorySnapshot()
-        val records = snap?.records.orEmpty()
+    private fun readProfile(): ChatMemoryProfile {
+        val snap = applicationRuntime.memorySnapshot()
+        val records = snap.records
         return ChatMemoryProfile(
-            canonicalMemorySnapshot = snap?.canonical, longTermMemory = memoryLines(records, "long_term"),
+            canonicalMemorySnapshot = snap.canonical, longTermMemory = memoryLines(records, "long_term"),
             memoryRecords = records, userPreferences = memoryLines(records, "user_preferences"),
             mcpServers = applicationRuntime.listMcpServers(), uploadedSkills = applicationRuntime.listSkills(),
-            uploadedDocuments = if ("document" in blockedKinds) emptyList() else productSetting(UPLOADED_DOCUMENTS_SETTING_KEY, emptyList()),
-            customDataSources = applicationRuntime.listDataSources(sourceContentIds),
+            uploadedDocuments = productSetting(UPLOADED_DOCUMENTS_SETTING_KEY, emptyList()),
+            customDataSources = applicationRuntime.listDataSources(),
             dataSourceUsageRecords = applicationRuntime.listDataSourceUsage(),
         )
     }
@@ -116,7 +111,6 @@ class MemoryProfileDataStore @Inject constructor(
         return source.str("credentialRef")?.let(secureTokenStore::readModelAccountSecret).orEmpty()
     }
 
-    val responseStyle: Flow<String> = revisionFlow { productSetting(RESPONSE_STYLE_SETTING_KEY, "casual") }
     val memoryEnabled: Flow<Boolean> = revisionFlow { productSetting(MEMORY_ENABLED_SETTING_KEY, true) }
     val autoCompactTriggerPercent: Flow<Int> = revisionFlow {
         val setting = applicationRuntime.productSetting(CHAT_PREFERENCES_SETTING_KEY) ?: return@revisionFlow CorePresentationPolicy.autoCompactDefault
@@ -271,22 +265,10 @@ class MemoryProfileDataStore @Inject constructor(
         }
     }
 
-    suspend fun saveResponseStyle(style: String) = withContext(Dispatchers.IO) { putProductSetting(RESPONSE_STYLE_SETTING_KEY, style); bumpRevision() }
     suspend fun saveMemoryEnabled(enabled: Boolean) = withContext(Dispatchers.IO) { putProductSetting(MEMORY_ENABLED_SETTING_KEY, enabled); bumpRevision() }
     suspend fun saveAutoCompactTriggerPercent(percent: Int) = withContext(Dispatchers.IO) {
         require(percent in CorePresentationPolicy.autoCompactRange) { "Invalid auto-compact trigger percentage: $percent" }
         applicationRuntime.putProductSetting(CHAT_PREFERENCES_SETTING_KEY, json.encodeToString(ChatPreferences(autoCompactTriggerPercent = percent)), System.currentTimeMillis())
-        bumpRevision()
-    }
-
-    suspend fun clearAll() = withContext(Dispatchers.IO) {
-        synchronized(modelConfiguration) {
-            modelConfiguration.clearAll()
-            secureTokenStore.clearModelAccountSecrets()
-            secureTokenStore.deleteLocalModelApiKey()
-        }
-        listOf(MEMORY_ENABLED_SETTING_KEY, UPLOADED_DOCUMENTS_SETTING_KEY, RESOURCE_PRINCIPAL_SETTING_KEY, RESPONSE_STYLE_SETTING_KEY, CHAT_PREFERENCES_SETTING_KEY)
-            .forEach(applicationRuntime::deleteProductSetting)
         bumpRevision()
     }
 

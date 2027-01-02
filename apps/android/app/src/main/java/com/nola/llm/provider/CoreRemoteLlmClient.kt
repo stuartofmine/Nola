@@ -68,7 +68,6 @@ internal object CoreRemoteLlmClient {
             }
             reasoningEffort?.takeIf(String::isNotBlank)?.let { put("reasoning_effort", it) }
             if (config.supportsPromptCacheKey) {
-                input.stablePromptDigest?.let { put("stable_prompt_digest", it) }
                 config.promptCacheKey?.let { put("prompt_cache_key", it) }
                 config.promptCacheKeyPrefix?.let { put("prompt_cache_key_prefix", it) }
             }

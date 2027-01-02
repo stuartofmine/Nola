@@ -47,6 +47,9 @@ internal class ModelChoiceStrings(locale: Locale) : CatalogStrings(locale, "mode
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 }
 
+/** Reply style and custom instructions, for all chats and for one. */
+internal class AnsweringStrings(locale: Locale) : CatalogStrings(locale, "answering", "answering")
+
 internal class WorkerPairingStrings(locale: Locale) : CatalogStrings(locale, "worker-pairing", "verifyRuntime") {
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 
@@ -103,4 +106,10 @@ internal fun rememberWorkerPairingStrings(): WorkerPairingStrings {
 internal fun rememberBotEditorStrings(): BotEditorStrings {
     val locale = LocalConfiguration.current.locales[0]
     return remember(locale) { BotEditorStrings(locale) }
+}
+
+@Composable
+internal fun rememberAnsweringStrings(): AnsweringStrings {
+    val locale = LocalConfiguration.current.locales[0]
+    return remember(locale) { AnsweringStrings(locale) }
 }

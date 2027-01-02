@@ -760,17 +760,31 @@ def audit_permissions(quality: bool) -> list[str]:
 
 def audit_model_choice(quality: bool) -> list[str]:
     """The list beside the message field and the model switches read the same in every app."""
-    source = "shared/localization/model-choice.json"
+    return audit_shared_words("model-choice.json", "modelChoice", r"choiceCopy|choiceWords|(?:AppleModelChoiceText|(?:remember)?ModelChoiceStrings)\([^()\n]*\)", quality)
+
+
+def audit_answering(quality: bool) -> list[str]:
+    """How Nola answers reads the same in the settings of every app."""
+    return audit_shared_words("answering.json", "answering", r"(?:AppleAnsweringText|(?:remember)?AnsweringStrings)\([^()\n]*\)", quality)
+
+
+def audit_shared_words(name: str, prefix: str, reader: str, quality: bool) -> list[str]:
+    source = f"shared/localization/{name}"
     known: set[str] = set()
     failures = audit_runtime_catalog(json.loads((ROOT / source).read_text(encoding="utf-8")), source, quality, known)
-    call = re.compile(r'\b(?:choiceCopy|choiceWords|(?:AppleModelChoiceText|(?:remember)?ModelChoiceStrings)\([^()\n]*\))\(\s*"(\w+)"')
+    call = re.compile(rf'\b(?:{reader})\(\s*"(\w+)"')
+    # Some views give the reader a short name first.
+    named = re.compile(rf"\b(?:let|val)\s+(\w+)\s*=\s*(?:{reader})(?![\w(])")
     for folder, glob in (("apps/macos", "*.swift"), ("apps/ios", "*.swift"),
                          ("apps/android/app/src/main/java", "*.kt"), ("shared/apple", "*.swift")):
         for path in (ROOT / folder).rglob(glob):
             if any(part in {"build", ".build", "DerivedData"} for part in path.parts):
                 continue
-            failures.extend(f"{source}: unregistered native key {name}" for name in call.findall(path.read_text(encoding="utf-8"))
-                            if f"modelChoice.{name}" not in known)
+            text = path.read_text(encoding="utf-8")
+            used = call.findall(text)
+            for short in set(named.findall(text)):
+                used += re.findall(rf'\b{short}\(\s*"(\w+)"', text)
+            failures.extend(f"{source}: unregistered native key {key}" for key in used if f"{prefix}.{key}" not in known)
     return failures
 
 
@@ -1014,6 +1028,7 @@ def main() -> int:
         failures.extend(audit_relay_pairing(args.quality))
         failures.extend(audit_permissions(args.quality))
         failures.extend(audit_model_choice(args.quality))
+        failures.extend(audit_answering(args.quality))
     if args.platform in {"all", "mac"}:
         failures.extend(
             audit_apple("mac", ROOT / "apps/macos", ROOT / "apps/macos", MAC_LOCALES, args.quality)

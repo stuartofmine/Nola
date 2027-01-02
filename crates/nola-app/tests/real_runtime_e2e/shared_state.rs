@@ -1921,13 +1921,15 @@ fn notes_of_a_chat_are_one_text_everywhere_e2e() {
     // Earlier versions kept a second copy for native clients. Nothing of either is lost.
     app.store.set_kv(&format!("conv_settings:{chat}"), &json!(json!({"language": "de", "knowledge": text("harbour\nonly here", "another wiki")}).to_string())).unwrap();
     app.store.set_kv(&format!("conv_settings:{copy}"), &json!(json!({"knowledge": text("harbour", "")}).to_string())).unwrap();
+    // A phone saved what its person wrote as the memory of a chat where nothing read it.
+    app.store.set_kv(&format!("ctx_summary:{copy}"), &json!({"summary": "typed on a phone", "updated_at_ms": 1})).unwrap();
     app.store.delete_kv("conversation_knowledge_settled").unwrap();
     let command = || assert!(std::process::Command::new(env!("CARGO_BIN_EXE_nola")).args(["sessions", "--db"])
         .arg(app._root.path().canonicalize().unwrap().join("chat.db")).env("HOME", app._root.path())
         .stdout(std::process::Stdio::null()).status().unwrap().success());
     command();
     same(text("harbour\nonly here", "a wiki\n\nanother wiki"));
-    assert_eq!((&app.settings(chat)["language"], &app.settings(&copy)["knowledge"]), (&json!("de"), &text("harbour", "a wiki")));
+    assert_eq!((&app.settings(chat)["language"], &app.settings(&copy)["knowledge"]), (&json!("de"), &text("harbour\ntyped on a phone", "a wiki")));
     command();
     same(text("harbour\nonly here", "a wiki\n\nanother wiki"));
 }
@@ -2118,15 +2120,26 @@ fn real_way_of_answering_is_one_choice_for_every_run_e2e() {
     web(&first, "Which window seat do I like", Value::Null);
     assert_eq!(asked("Which window seat do I like").matches("window seat").count(), 2);
 
-    // A chat can have its own style and its own memory. What it may not use is not sent.
-    app.native("patch_conversation_configuration", json!({"conversation_id": first, "patch_json": json!({
-        "promptResponseStyle": "playful", "sessionMemory": "The boat is called Heron",
-    }).to_string()}));
+    // A chat can have its own style. What it may not use is not sent.
+    app.native("patch_conversation_configuration", json!({"conversation_id": first, "patch_json": json!({"promptResponseStyle": "playful"}).to_string()}));
     let own = web(&first, "With a style of its own", Value::Null);
-    assert!(own.contains("Response style: playful.") && !own.contains("concise.") && own.contains("The boat is called Heron"), "{own}");
+    assert!(own.contains("Response style: playful.") && !own.contains("concise.") && own.contains("metres"), "{own}");
+    // An app sends the same choices when a paired computer runs the chat, and no more than were made.
+    let sent = |id: &str| app.native("answering_for_paired_computer", json!({"conversation_id": id}));
+    assert_eq!(sent(&first), json!({"response_style": "playful", "custom_instructions": "Measure in metres."}));
     app.native("set_conversation_access", json!({"conversation_id": first, "blocked": ["memory"]}));
     let closed = web(&first, "Without memory", Value::Null);
-    assert!(closed.contains("playful") && !closed.contains("Heron") && !closed.contains("metres"), "{closed}");
+    assert!(closed.contains("playful") && !closed.contains("metres"), "{closed}");
+    assert_eq!(sent(&first), json!({"response_style": "playful"}));
+
+    // A search of a chat covers all its messages, the newest first, and no other chat. Every word has to be there.
+    let found = |query: &str| app.native("search_conversation_text", json!({"conversation_id": first, "query": query, "locale": "zh-Hans"}));
+    let hits = found("WINDOW seat");
+    assert_eq!((hits.as_array().unwrap().len(), hits[0]["snippet"].as_str(), hits[0]["name"].as_str(), hits[0]["role"].as_str()),
+        (1, Some("Which window seat do I like"), Some("你"), Some("user")), "{hits}");
+    let shown = nola_app::web_api::reconstruct_v2_messages_only(&app.store, &first);
+    assert_eq!(shown.iter().find(|message| message["id"] == hits[0]["message_id"]).unwrap()["content"], "Which window seat do I like");
+    assert_eq!((found("window harbour"), found("  ")), (json!([]), json!([])));
 
     // A Bot keeps its own way of speaking, and still knows what the person always wants.
     let bot = app.web(Method::POST, "/api/bots", json!({"name": "Skipper", "persona": "Speaks like a sailor"}))["bot"]["id"].as_str().unwrap().to_owned();
@@ -2142,6 +2155,7 @@ fn real_way_of_answering_is_one_choice_for_every_run_e2e() {
     // The Mac kept the same two texts under other names.
     assistant(json!({"response_style": "balanced", "custom_instructions": ""}));
     assert_eq!(both(&web(&second, "Back to normal", Value::Null)), (0, 0));
+    assert_eq!(sent(&second), json!({"response_style": "balanced"}));
     app.store.delete_kv("product_setting:assistant.response_style").unwrap();
     app.native("put_product_setting", json!({"key": "assistant.default_response_style", "value_json": "{\"schemaVersion\":1,\"value\":\"concise\"}"}));
     app.native("put_product_setting", json!({"key": "assistant.user_preferences", "value_json": "{\"schemaVersion\":1,\"value\":\"Measure in metres.\"}"}));

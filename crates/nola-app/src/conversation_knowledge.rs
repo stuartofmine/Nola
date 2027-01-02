@@ -104,6 +104,8 @@ pub(crate) fn settle(store: &Store) -> Result<(), StoreError> {
     if store.get_kv(SETTLED)?.is_some() { return Ok(()); }
     let prefix = "conv_settings:";
     let rows = store.list_kv_prefix(prefix)?;
+    let typed_prefix = "ctx_summary:";
+    let typed = store.list_kv_prefix(typed_prefix)?;
     store.with_write_tx(|tx| {
         for (name, _) in &rows {
             let Some(raw) = tx.get_kv(name)? else { continue };
@@ -112,6 +114,15 @@ pub(crate) fn settle(store: &Store) -> Result<(), StoreError> {
             let Some(old) = take(&mut settings) else { continue };
             join(tx, name.trim_start_matches(prefix), &old)?;
             tx.set_kv(name, &json!(Value::Object(settings).to_string()))?;
+        }
+        // What a person wrote as the memory of a chat on a phone was saved here, and nothing read it.
+        for (name, saved) in &typed {
+            let id = name.trim_start_matches(typed_prefix);
+            let settings = tx.get_kv(&format!("{prefix}{id}"))?.unwrap_or_default();
+            let settings = settings.as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(settings);
+            let summary = text(saved, "summary").trim();
+            // The field also showed the summary that the phone wrote by itself.
+            if !summary.is_empty() && summary != text(&settings, "sessionMemory").trim() { join(tx, id, &json!({POINTS: summary}))?; }
         }
         tx.set_kv(SETTLED, &json!(1))
     })

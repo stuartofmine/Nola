@@ -18,6 +18,7 @@ nonisolated enum AppleCommandContract {
         "agent_room.read",
         "agent_room.readable_templates",
         "agent_room.role_templates",
+        "answering_for_paired_computer",
         "archive_directory_revision",
         "assistant_defaults",
         "assistant_journal_reception_state",

@@ -49,7 +49,6 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     currentExecutionBackend = "nola",
     responseStyleOverride = null,
     generationOverride = ConversationGenerationOverride(),
-    sessionMemory = "",
     knowledgePoints = "",
     conversationWiki = "",
     selectedDataSourceIds = emptyList(),

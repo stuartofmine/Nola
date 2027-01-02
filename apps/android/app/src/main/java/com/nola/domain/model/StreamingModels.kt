@@ -42,14 +42,6 @@ data class ModelInput(
     val userPrefs: Map<String, String> = emptyMap(),
     val canonicalMessages: List<JsonObject> = emptyList(),
     val tools: List<JsonElement> = emptyList(),
-    val contextPayloadDigest: String? = null,
-    /**
-     * Core-owned identity of the stable prompt prefix for a main Agent turn.
-     *
-     * This is deliberately absent from auxiliary requests such as title generation,
-     * classification, and compaction so they cannot inherit the main-turn cache identity.
-     */
-    val stablePromptDigest: String? = null,
     val attachments: List<ModelAttachment> = emptyList(),
     val providerContinuation: JsonObject? = null,
 )

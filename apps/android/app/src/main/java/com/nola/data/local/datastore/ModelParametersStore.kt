@@ -25,7 +25,6 @@ class ModelParametersStore @Inject constructor(
             maxCompletionTokens = 16_384,
             maxContextTokens = 262_144,
             compactThresholdTokens = null,
-            responseStyle = "casual",
             enableThinking = true,
             enableRetrieval = false,
             streamOutput = true,
@@ -121,14 +120,6 @@ class ModelParametersStore @Inject constructor(
             updatedAtMs = now,
         )
         return ParameterSnapshot(params, synthetic, emptyList())
-    }
-
-    suspend fun clearAll() = withContext(Dispatchers.IO) {
-        applicationRuntime.resetModelParameters(
-            profileIds = applicationRuntime.listModelProfiles().map { it.id },
-            parametersJson = json.encodeToString(defaultParameters),
-            updatedAtMs = System.currentTimeMillis(),
-        )
     }
 
     suspend fun exportSnapshot(): Map<String, ModelParameters> = withContext(Dispatchers.IO) {

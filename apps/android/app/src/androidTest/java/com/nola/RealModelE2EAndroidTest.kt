@@ -355,7 +355,6 @@ class RealModelE2EAndroidTest {
                 composeRule.onNode(unavailable).assertIsOff()
             }
             assertTrue("web_search" in runtime.conversationAccess(id).blockedTools)
-            assertTrue("personal_intelligence" in runtime.conversationAccess(id).blockedContextKinds)
             captureScreenshot("android-access-web-off.png")
             closeAccess()
             sendAndAwait("再帮我查一下 Kotlin 的官方网站。如果现在不能联网，直接说明，最后写 ACCESS_CHECKED。", "ACCESS_CHECKED")
@@ -2226,7 +2225,7 @@ class RealModelE2EAndroidTest {
         composeRule.onNode(send).assertIsNotEnabled()
         assertEquals(AndroidAgentPermissionMode.WorkspaceAuto, runtime.conversationPermissionMode(owner))
         composeRule.onNodeWithTag("chat.controls.permission").performProductClick()
-        composeRule.onNodeWithTag("chat-settings-scope-description").assertExists()
+        composeRule.onNodeWithTag("chat-settings-context").assertExists()
         val sheetBack = hasContentDescription(context.getString(R.string.common_back)) and !hasTestTag("chat.conversation.back")
         composeRule.onNode(sheetBack).performProductClick()
         composeRule.waitUntil(10_000) { composeRule.onAllNodes(sheetBack).fetchSemanticsNodes().isEmpty() }

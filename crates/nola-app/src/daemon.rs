@@ -2919,46 +2919,10 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "configuration_revision": config_rev, "settings_json": settings_json
             }))
         },
+        "answering_for_paired_computer" => Ok(crate::answering::for_paired_computer(store, args.str_non_empty(&["conversation_id"]))),
         "search_conversation_text" => {
-            let conv_id = args.str_any(&["conversation_id", "id"]);
-            let query = args.str_or(&["query", "q"], "").trim();
-            let q_lower = query.to_lowercase();
-            let limit = args.u64_any(&["limit"]).unwrap_or(50).clamp(1, 200) as usize;
-            let targets: Vec<String> = if let Some(cid) = conv_id {
-                vec![cid.to_string()]
-            } else { store.list_root_sessions(50).unwrap_or_default().into_iter().map(|s| s.id).collect() };
-            let mut matches = Vec::new();
-            for cid in targets {
-                let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, &cid);
-                for (ordinal, m) in msgs.into_iter().enumerate() {
-                    let content = m.str_or(&["content"], "");
-                    let match_char_idx = if q_lower.is_empty() {
-                        Some(0usize)
-                    } else {
-                        let lower = content.to_lowercase();
-                        lower.find(&q_lower).map(|byte_idx| lower[..byte_idx].chars().count())
-                    };
-                    if let Some(start_char) = match_char_idx {
-                        let msg_id = m.str_any(&["id"]).map(ToString::to_string).unwrap_or_else(|| format!("msg-{ordinal}"));
-                        let part_id = format!("{msg_id}:text:0");
-                        let snippet_start = start_char.saturating_sub(40);
-                        let snippet: String = content.chars().skip(snippet_start).take(240).collect();
-                        matches.push(json!({
-                            "conversation_id": cid,
-                            "message_id": msg_id,
-                            "part_id": part_id,
-                            "message_ordinal": ordinal as i64,
-                            "seq": m.get("seq").cloned().unwrap_or(json!(ordinal)),
-                            "role": m.get("role").cloned().unwrap_or(json!("assistant")),
-                            "snippet": snippet,
-                            "start_character": start_char as i64
-                        }));
-                        if matches.len() >= limit { break; }
-                    }
-                }
-                if matches.len() >= limit { break; }
-            }
-            Ok(Value::Array(matches))
+            let most = args.u64_any(&["limit"]).unwrap_or(50).clamp(1, 200) as usize;
+            Ok(crate::chat_search::messages(store, req_conv(args)?, args.str_or(&["query"], ""), most, crate::continuity::locale(args["locale"].as_str())))
         },
         "canonical_run_terminal" => {
             let conv = args.str_or(&["conversation_id"], "");

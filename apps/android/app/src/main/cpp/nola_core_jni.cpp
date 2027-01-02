@@ -69,9 +69,7 @@ jlong start(JNIEnv* env, jbyteArray input, F call, Args... args) {
 VERSION(ApplicationAbiVersion, nola_core_application_abi_version)
 VERSION(IntelligenceAbiVersion, nola_core_intelligence_abi_version)
 VERSION(ApplicationProtocolVersion, nola_core_application_service_protocol_version)
-VERSION(MemorySelectionAbiVersion, nola_core_memory_selection_abi_version)
 VERSION(ResourceAccessAbiVersion, nola_core_resource_access_abi_version)
-VERSION(PromptComposerAbiVersion, nola_core_prompt_composer_abi_version)
 VERSION(LlmStreamAbiVersion, nola_core_llm_stream_abi_version)
 VERSION(AgentTurnAbiVersion, nola_core_agent_turn_abi_version)
 VERSION(RemoteHostAbiVersion, nola_core_remote_host_abi_version)
@@ -89,16 +87,6 @@ JNI_METHOD(jstring, ApplicationLastOpenError)(JNIEnv* env, jobject) {
         return nullptr;
     }
     return env->NewStringUTF(error);
-}
-
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_com_nola_core_AgentCoreContextNative_nativeContextPrepare(JNIEnv* env, jobject, jbyteArray input) {
-    return request(env, input, nola_core_context_prepare);
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_nola_core_AgentCoreContextNative_nativeContextPrepareAbiVersion(JNIEnv*, jobject) {
-    return static_cast<jint>(nola_core_context_engine_abi_version());
 }
 
 JNI_METHOD(jbyteArray, ApplicationIntelligenceSnapshot)(JNIEnv* env, jobject, jlong handle) {
@@ -160,7 +148,6 @@ JNI_METHOD(jlong, RemoteHostStreamStart)(JNIEnv* env, jobject, jbyteArray input)
 
 HANDLE_REQUEST(ApplicationSubmit, NolaCoreApplication, nola_core_application_submit)
 HANDLE_REQUEST(ApplicationIntelligenceIngest, NolaCoreApplication, nola_core_application_intelligence_ingest)
-HANDLE_REQUEST(ApplicationIntelligenceRecall, NolaCoreApplication, nola_core_application_intelligence_recall)
 HANDLE_REQUEST(MobileMcpHost, NolaCoreApplication, nola_core_mobile_mcp_host)
 HANDLE_REQUEST(AgentTurnRespond, NolaCoreAgentTurn, nola_core_agent_turn_respond)
 
@@ -172,9 +159,7 @@ ACTION(AgentTurnFree, NolaCoreAgentTurn, nola_core_agent_turn_free)
 ACTION(RemoteHostStreamCancel, NolaCoreRemoteHostStream, nola_core_remote_host_stream_cancel)
 ACTION(RemoteHostStreamFree, NolaCoreRemoteHostStream, nola_core_remote_host_stream_free)
 
-REQUEST(MemorySelect, nola_core_memory_select_json)
 REQUEST(ResourceAccessEvaluate, nola_core_resource_access_evaluate_json)
-REQUEST(ComposeAgentPrompt, nola_core_compose_agent_prompt_json)
 REQUEST(SoftwareUpdate, nola_core_software_update_json)
 REQUEST(ToolMetadata, nola_core_tool_metadata_json)
 REQUEST(ModelCatalogDiscover, nola_core_model_catalog_discover_json)

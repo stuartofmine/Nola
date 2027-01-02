@@ -82,6 +82,7 @@ class SettingsViewModel @Inject constructor(
     val readingFont = prefs.readingFont
     val uiFont = prefs.uiFont
     val fontScale = prefs.fontScale
+    val autoCompactPercent = memoryProfileDataStore.autoCompactTriggerPercent
 
     fun setAppearance(value: com.nola.data.local.datastore.AppearancePreference) {
         viewModelScope.launch { prefs.setAppearance(value) }
@@ -97,6 +98,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setFontScale(value: com.nola.data.local.datastore.FontScalePreference) {
         viewModelScope.launch { prefs.setFontScale(value) }
+    }
+
+    fun setAutoCompactPercent(value: Int) {
+        viewModelScope.launch { memoryProfileDataStore.saveAutoCompactTriggerPercent(value) }
     }
 
     private val _uiState = MutableStateFlow(SettingsUiState())

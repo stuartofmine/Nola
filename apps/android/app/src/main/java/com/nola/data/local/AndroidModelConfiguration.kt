@@ -178,14 +178,6 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         )
     }
 
-    fun clearAll() {
-        val catalog = runtime.listModelProfiles().filter {
-            it.provider == "openai-compatible" && it.runtime == "remote" && it.deletedAtMs == null
-        }
-        runtime.replaceModelProfiles("openai-compatible", "remote", emptyList(),
-            catalog.associate { it.id to it.revision }, System.currentTimeMillis())
-    }
-
     fun validateInput(endpoint: String, models: String) {
         val names = parseModelNames(models)
         validateInput(endpoint.trim(), names)

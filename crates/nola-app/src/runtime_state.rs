@@ -1063,6 +1063,19 @@ pub(crate) fn configure_with_settings(
             sent_notes = crate::conversation_knowledge::take(fields);
             tx.set_kv(&key, &json!(settings.to_string()))?;
         }
+        for (field, known) in [
+            ("memoryEnabledOverride", Value::is_boolean as fn(&Value) -> bool),
+            ("promptResponseStyle", |style| crate::answering::style_id(style).is_some()),
+        ] {
+            let Some(choice) = body.get(field).filter(|_| !is_native) else { continue };
+            if !choice.is_null() && !known(choice) { return Err(abort("invalid_argument", format!("invalid {field}"))); }
+            let key = format!("conv_settings:{id}");
+            let mut settings = read_settings(tx, &key)?;
+            let fields = settings.as_object_mut().ok_or_else(|| nola_store::StoreError::Other("invalid conversation settings".into()))?;
+            // Null takes the choice back, and the one for all chats holds again.
+            if choice.is_null() { fields.remove(field); } else { fields.insert(field.into(), choice.clone()); }
+            tx.set_kv(&key, &json!(settings.to_string()))?;
+        }
         if body.get("title").is_some_and(Value::is_string) || rename.is_some() {
             let mut title = body.str_any(&["title"]).map(str::to_owned);
             let revision = meta["revision"].as_u64().unwrap_or(1).max(1);

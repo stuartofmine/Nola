@@ -783,7 +783,16 @@ fn session_header_json_inner(
 }
 
 /// Alias explicitly returning the conversation configuration snapshot (including `knowledge` and `tokenUsage`).
-pub fn conversation_configuration_json(store: &Store, s: &Session) -> Value { session_to_conversation_json(store, s) }
+pub fn conversation_configuration_json(store: &Store, s: &Session) -> Value { with_choices(store, s, session_to_conversation_json(store, s)) }
+
+/// The header of one chat together with what the person chose for it alone. Lists do not need the choices.
+pub(crate) fn configuration_header_json(store: &Store, s: &Session) -> Value { with_choices(store, s, session_header_json(store, s)) }
+
+fn with_choices(store: &Store, s: &Session, mut configuration: Value) -> Value {
+    let settings = crate::answering::settings_of(store, &s.id);
+    for field in ["memoryEnabledOverride", "promptResponseStyle"] { configuration[field] = settings[field].clone(); }
+    configuration
+}
 
 /// Authoritative remote API model provider presets shared across Web, macOS, iOS, and Android.
 pub fn canonical_model_provider_presets() -> Value {

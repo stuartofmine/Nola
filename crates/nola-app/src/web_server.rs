@@ -1786,7 +1786,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match crate::runtime_state::get_session_case_insensitive(&store, &id) {
                 Ok(Some(sess)) => {
                     let conv = if !paired_q && parse_query_str(query, "header_only").as_deref() == Some("true") {
-                        crate::web_api::session_header_json(&store, &sess)
+                        crate::web_api::configuration_header_json(&store, &sess)
                     } else { conversation_configuration_json(&store, &sess) };
                     let payload = if paired_q { wrap_paired_envelope(&store, host_id, conv) } else { conv };
                     reply_ok(req, &payload, crypto_tok);

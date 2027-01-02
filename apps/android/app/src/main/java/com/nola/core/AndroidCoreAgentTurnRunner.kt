@@ -99,31 +99,12 @@ internal object AndroidCoreAgentTurnRunner {
         }
     }
 
-    private fun composeEffectiveSystemPrompt(
-        base: String, components: List<AgentCoreContextComponent>, refs: List<AgentCoreMessage>,
-    ): String = buildString {
-        if (base.isNotBlank()) append(base.trim())
-        for (c in components) {
-            val rendered = (c.content as? JsonPrimitive)?.contentOrNull ?: c.content.toString()
-            if (rendered.isNotBlank()) {
-                if (isNotEmpty()) append("\n\n")
-                val header = c.source?.title?.takeIf { it.isNotBlank() } ?: c.kind
-                if (header.isNotBlank()) append("[").append(header).append("]\n")
-                append(rendered.trim())
-            }
-        }
-        for (ref in refs) if (ref.content.isNotBlank()) { if (isNotEmpty()) append("\n\n"); append(ref.content.trim()) }
-    }
-
     fun startTurn(
         permissionBroker: AndroidAgentPermissionBroker, dataTools: AndroidConversationDataTools,
         applicationRuntime: AndroidApplicationRuntime, hostExecutor: AndroidAgentHostExecutor,
-        request: AndroidAgentTurnRequest, model: AndroidTurnModelSnapshot, systemPrompt: String, enableThinking: Boolean,
-        turnContextComponents: List<AgentCoreContextComponent> = emptyList(), preparedReferences: List<AgentCoreMessage> = emptyList(),
-        planMode: Boolean = false,
+        request: AndroidAgentTurnRequest, model: AndroidTurnModelSnapshot, enableThinking: Boolean, planMode: Boolean = false,
     ): CoreTurnStartResult {
         val d = request.canonicalTurn
-        val sysPrompt = composeEffectiveSystemPrompt(systemPrompt, turnContextComponents, preparedReferences)
         val modelName = model.model.coreModelName()
         val reqJson = buildJsonObject {
             put("conversation_id", d.conversationId); put("run_id", d.submissionId)
@@ -133,7 +114,11 @@ internal object AndroidCoreAgentTurnRunner {
             d.userContentJson?.let { put("user_content_json", it) }
             // Core ties the scheduled run to this turn and records its result.
             d.automationLease?.let { put("automation_lease", it.toJson()) }
-            if (sysPrompt.isNotBlank()) put("system_prompt", sysPrompt)
+            // Core itself tells the model about the person and the chat. Only what belongs to this turn goes with it.
+            putJsonArray("system_blocks") {
+                d.mainExpertSelection?.let { addJsonObject { put("id", "nola.main-expert-selection"); put("text", (it as? JsonPrimitive)?.contentOrNull ?: it.toString()) } }
+                request.reference?.let { addJsonObject { put("id", "nola.reference"); put("text", it) } }
+            }
             // Keep the same upload order as the editor, paired Host and direct model requests.
             if (request.attachments.isNotEmpty()) put("attachments", request.attachments.coreAttachments())
             put("plan_mode", planMode); put("mobile_safe_builtins", true); put("publish_live_journal", true)

@@ -608,7 +608,8 @@ pub(crate) fn own_presentation(store: &Store, id: &str) -> Value {
             .or_else(|| names.default_name(store))
     };
     let Some(name) = name else { return Value::Null };
-    let model = name.strip_prefix(CONFIGURED).and_then(|id| store.get_module_record::<Value>("model", id).ok()?)
+    // A Mac keeps the settings of a model that it runs itself under its own name.
+    let model = name.strip_prefix(CONFIGURED).or_else(|| name.strip_prefix("local:")).and_then(|id| store.get_module_record::<Value>("model", id).ok()?)
         .and_then(|row| serde_json::from_str::<Value>(row["parameters_json"].as_str()?).ok()).unwrap_or_default();
     let chat = &settings["clientModelPresentation"][&name];
     ["customSystemPrompt", "responseStyle"].into_iter()

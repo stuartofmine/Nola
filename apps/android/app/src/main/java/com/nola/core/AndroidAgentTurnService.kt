@@ -12,7 +12,6 @@ import com.nola.llm.local.DeviceModelStore
 import com.nola.llm.provider.LocalLlamaProvider
 import com.nola.llm.provider.OpenAiProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -25,8 +24,9 @@ import kotlinx.serialization.json.*
 data class AndroidAgentTurnRequest(
     val model: AndroidTurnModelSnapshot, val sessionId: String, val input: String,
     val inputOrigin: DeviceAgentInputOrigin = DeviceAgentInputOrigin.INTERACTIVE_USER,
-    val preparedReferences: List<AgentCoreMessage> = emptyList(),
-    val responseStyle: String? = null, val customSystemPrompt: String? = null, val enableThinking: Boolean? = null,
+    /** Text that only this run gets, for example a page that its schedule reads. */
+    val reference: String? = null,
+    val enableThinking: Boolean? = null,
     val attachments: List<ModelAttachment> = emptyList(), val canonicalTurn: AndroidCanonicalTurnDescriptor,
     val planMode: Boolean? = null,
     val goalInstruction: JsonObject? = null,
@@ -74,20 +74,11 @@ class AndroidAgentTurnService @Inject constructor(
     suspend fun start(request: AndroidAgentTurnRequest): AndroidAgentTurnHandle {
         check(CoreAgentTurnClient.isAvailable) { "Rust Core agent turn runtime is unavailable" }
         val model = request.model
-        val params = model.parameters
-        val prompt = CoreAgentPromptComposer.compose(AndroidSystemPrompt.agentFragments(applicationContext, request.responseStyle ?: params.responseStyle, ""))
-        val mainSel = request.canonicalTurn.mainExpertSelection?.let {
-            require(localMainContext(request.canonicalTurn.conversationId))
-            AgentCoreContextComponent("main_expert_selection", "nola.main-expert-selection", it)
-        }
-        // Reference data is already bounded by Core in preparedReferences. Only append
-        // turn-specific instructions here, never their unbounded input components.
-        val coreComponents = listOfNotNull(mainSel,
-            AndroidSystemPrompt.customInstructionComponent(request.customSystemPrompt ?: params.customSystemPrompt))
+        if (request.canonicalTurn.mainExpertSelection != null) require(localMainContext(request.canonicalTurn.conversationId))
         val planMode = request.planMode ?: runCatching { applicationRuntime.conversationRuntimeSnapshot(request.canonicalTurn.conversationId).control.planMode }.getOrDefault(false)
         val started = AndroidCoreAgentTurnRunner.startTurn(
-            permissionBroker, dataTools, applicationRuntime, hostExecutor, request, model, prompt.rendered,
-            request.enableThinking ?: params.enableThinking, coreComponents, request.preparedReferences, planMode,
+            permissionBroker, dataTools, applicationRuntime, hostExecutor, request, model,
+            request.enableThinking ?: model.parameters.enableThinking, planMode,
         )
         return AndroidAgentTurnHandle(
             request.canonicalTurn.conversationId,

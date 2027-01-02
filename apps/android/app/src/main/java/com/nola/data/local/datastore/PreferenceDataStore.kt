@@ -418,5 +418,4 @@ class PreferenceDataStore @Inject constructor(
         return clientUuid.first().ifBlank { generated }
     }
 
-    suspend fun clearAll() { secureTokenStore.clearAll(); store.edit { it.clear() } }
 }
