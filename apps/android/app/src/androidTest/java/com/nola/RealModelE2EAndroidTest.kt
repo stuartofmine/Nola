@@ -37,6 +37,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsSelected
@@ -79,8 +80,9 @@ import com.nola.data.repository.AndroidDataSourceRepository
 import com.nola.domain.model.CustomDataSourceConfig
 import com.nola.domain.model.DataSourceAccessPolicy
 import com.nola.domain.model.UnifiedDataSourceKind
-import com.nola.ui.screen.scheduled.ScheduledActionsViewModel
-import com.nola.work.ScheduledActionSources
+import com.nola.data.repository.ScheduledTasks
+import com.nola.data.repository.TaskSchedule
+import com.nola.ui.screen.scheduled.ScheduledTasksViewModel
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.CanonicalModelProfile
 import com.nola.data.local.ModelProfileTarget
@@ -3108,12 +3110,8 @@ class RealModelE2EAndroidTest {
         val other = UUID.randomUUID().toString()
         val code = kotlin.random.Random.nextInt(100000, 500000).toString()
         val excluded = kotlin.random.Random.nextInt(500000, 1000000).toString()
-        val action = com.nola.data.local.db.entity.ScheduledActionEntity(
-            id = UUID.randomUUID().toString(), localUserId = "local", name = "Single report",
-            format = "data_source", url = selected, scheduleFrequency = "manual",
-            userPrompt = "List sources using data_source_query with {}. If there is exactly one, use that same tool " +
-                "with its source_id and return just the six-digit code from the row. Otherwise say UNAVAILABLE.",
-        )
+        val prompt = "List sources using data_source_query with {}. If there is exactly one, use that same tool " +
+            "with its source_id and return just the six-digit code from the row. Otherwise say UNAVAILABLE."
         try {
             runBlocking {
                 preferences.setOnboardingCompleted()
@@ -3133,23 +3131,22 @@ class RealModelE2EAndroidTest {
                 }
             }
             waitForWorkspaceReady()
-            lateinit var tasks: ScheduledActionsViewModel
+            lateinit var tasks: ScheduledTasksViewModel
             composeRule.activityRule.scenario.onActivity { activity ->
-                tasks = androidx.lifecycle.ViewModelProvider(activity)[ScheduledActionsViewModel::class.java]
-                tasks.save(action)
+                tasks = androidx.lifecycle.ViewModelProvider(activity)[ScheduledTasksViewModel::class.java]
+                tasks.save(null, "Single report", prompt, TaskSchedule("manual"), selected, "") {}
             }
-            composeRule.waitUntil(15_000) {
-                tasks.uiState.value.run { savingActionId == null && actions.any { it.id == action.id } }
-            }
-            val definition = checkNotNull(runtime.loadAutomationDefinition(action.id))
-            assertEquals(listOf("personal_data" to "data_source:$selected"), definition.spec.contextRefs)
-            composeRule.activityRule.scenario.onActivity { tasks.runNow(action.id) }
+            fun task() = tasks.state.value.tasks?.find { it.sourceId == selected }
+            composeRule.waitUntil(15_000) { task() != null }
+            val id = requireNotNull(task()).id
+            composeRule.activityRule.scenario.onActivity { tasks.runNow(id) }
             composeRule.waitUntil(120_000) {
-                tasks.uiState.value.latestResultsByAction[action.id]?.status?.let { it !in setOf("pending", "running") } == true
+                tasks.load()
+                task()?.lastRun?.running == false
             }
-            val receipt = checkNotNull(tasks.uiState.value.latestResultsByAction[action.id])
-            assertEquals("answered", receipt.status)
-            assertEquals(code, receipt.llmSummaryText?.trim())
+            val run = requireNotNull(task()?.lastRun)
+            assertEquals("answered", run.status)
+            assertEquals(code, run.previewText?.trim())
         } finally {
             client.close()
             runBlocking {
@@ -3237,11 +3234,6 @@ class RealModelE2EAndroidTest {
                 return composeRule.onNodeWithTag(tag).performProductScrollTo()
             }
 
-            fun chooseFormat(value: String) {
-                field("scheduled.format").performProductClick()
-                composeRule.onNodeWithTag("scheduled.format.$value").performProductClick()
-            }
-
             composeRule.onNodeWithContentDescription(context.getString(R.string.scheduled_title)).performProductClick()
             waitForTag("scheduled.create")
             composeRule.onNodeWithTag("scheduled.create").performProductClick()
@@ -3249,9 +3241,6 @@ class RealModelE2EAndroidTest {
             val name = "Review latest release"
             field("scheduled.name").performTextReplacement(name)
             field("scheduled-task-instruction").performTextReplacement("Summarize the latest changes.")
-            chooseFormat("data_source")
-            val empty = context.getString(R.string.scheduled_sources_empty)
-            composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(empty).fetchSemanticsNodes().isNotEmpty() }
             field("scheduled.source.manage").assertIsDisplayed()
             captureScreenshot("android-source-empty.png")
             field("scheduled.source.manage").performProductClick()
@@ -3260,11 +3249,6 @@ class RealModelE2EAndroidTest {
             composeRule.onNodeWithText("Private notes").performProductScrollTo()
             composeRule.onNodeWithTag("data.sources.empty.add").assertDoesNotExist()
             captureScreenshot("android-source-manage.png")
-            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
-            waitForTag("scheduled.source.retry")
-            field("scheduled.name")
-            composeRule.onNodeWithText(name).assertIsDisplayed()
-            composeRule.onNodeWithText("Summarize the latest changes.").assertIsDisplayed()
             runBlocking {
                 // A readable app-owned SQLite file needs no system grant. It is
                 // eligible only after the user enables the source for new runs.
@@ -3276,80 +3260,57 @@ class RealModelE2EAndroidTest {
                         .map { listOf(it.reason, it.policyReason, it.enabled, it.usable) }
                 }
             }
-            field("scheduled.source.retry").performProductClick()
-            waitForTag("scheduled.source")
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            waitForTag("scheduled.editor")
+            field("scheduled.name")
+            composeRule.onNodeWithText(name).assertIsDisplayed()
+            composeRule.onNodeWithText("Summarize the latest changes.").assertIsDisplayed()
             field("scheduled.source").performProductClick()
             composeRule.onNodeWithText("Private notes").assertDoesNotExist()
             captureScreenshot("android-source-choices.png")
             composeRule.onNodeWithText(local.name).performProductClick()
-            chooseFormat("url")
-            field("scheduled.url").performTextReplacement("https://example.org/news")
-            chooseFormat("agent")
             composeRule.onNodeWithTag("scheduled.url").assertDoesNotExist()
-            chooseFormat("webhook")
-            field("scheduled.webhook.help").assertIsDisplayed()
-            captureScreenshot("android-webhook-guide.png")
-            composeRule.onNodeWithTag("scheduled.url").assertDoesNotExist()
-            field("schedule-save").assertIsNotEnabled()
-            chooseFormat("data_source")
-            waitForTag("scheduled.source")
-            field("scheduled.source")
-            composeRule.onNodeWithText(local.name).assertIsDisplayed()
-            chooseFormat("url")
-            field("scheduled.url")
-            composeRule.onNodeWithText("https://example.org/news").assertIsDisplayed()
-            chooseFormat("data_source")
-            waitForTag("scheduled.source")
             field("scheduled.frequency").performProductClick()
             composeRule.onNodeWithTag("scheduled.frequency.manual").performProductScrollTo().performProductClick()
             field("scheduled.source")
             captureScreenshot("android-source-selected.png")
             field("schedule-save").performProductClick()
             composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("scheduled.editor").fetchSemanticsNodes().isEmpty() }
-            lateinit var viewModel: ScheduledActionsViewModel
-            composeRule.activityRule.scenario.onActivity { activity ->
-                viewModel = androidx.lifecycle.ViewModelProvider(activity)[ScheduledActionsViewModel::class.java]
-            }
-            composeRule.waitUntil(10_000) { viewModel.uiState.value.actions.any { it.name == name } }
-            val action = viewModel.uiState.value.actions.single { it.name == name }
-            assertEquals("manual", action.scheduleFrequency)
-            assertEquals(local.id, action.url)
-            val definition = checkNotNull(runtime.loadAutomationDefinition(action.id))
-            assertEquals(listOf("personal_data" to "data_source:" + local.id), definition.spec.contextRefs)
-            waitForTag("scheduled.edit." + action.id)
-            composeRule.onNodeWithTag("scheduled.edit." + action.id).performProductScrollTo().performProductClick()
+            val saved = ScheduledTasks(runtime, app)
+            val task = runBlocking { saved.list().single { it.name == name } }
+            assertEquals("manual", task.schedule.frequency)
+            assertEquals(local.id, task.sourceId)
+            val spec = saved.spec(task)
+            assertEquals(listOf("personal_data" to "data_source:" + local.id), spec.contextRefs)
+            waitForTag("scheduled.edit." + task.id)
+            composeRule.onNodeWithTag("scheduled.edit." + task.id).performProductScrollTo().performProductClick()
             waitForTag("scheduled.source")
             field("scheduled.source")
             composeRule.onNodeWithText(local.name).assertIsDisplayed()
             composeRule.onNodeWithText(local.id).assertDoesNotExist()
 
-            val resolver = ScheduledActionSources(app, runtime, reader)
             val tools = com.nola.core.AndroidConversationDataTools(
                 app, runtime, com.nola.data.health.AndroidHealthDataSource(app), sources,
             )
             val session = "automation:nightly:conversation"
             runBlocking {
-                // Saving a registered source must not fetch its contents into the task prompt.
-                check(resolver.load(action, definition.spec, session) == null)
-                val denied = runCatching { tools.schemas(session, "configured:not-here", automation = definition.spec) }
+                val denied = runCatching { tools.schemas(session, "configured:not-here", automation = spec) }
                 check(denied.exceptionOrNull()?.message == context.getString(R.string.scheduled_source_unavailable))
-                val offered = tools.schemas(session, "local:phone", automation = definition.spec)
+                val offered = tools.schemas(session, "local:phone", automation = spec)
                 assertEquals("data_source_query", offered.single().getValue("name").jsonPrimitive.content)
                 assertEquals(JsonArray(listOf(JsonPrimitive(local.id))), offered.single().getValue("source_ids"))
                 check(!offered.toString().contains("v1.0") && !offered.toString().contains(local.location))
                 check(runtime.listDataSourceUsage().none { it.sourceTitle == local.name && it.consumer == "automation" })
                 sources.setEnabled(local.id, false)
                 check(sources.automationChoices().none { it.id == local.id })
-                val revoked = runCatching { tools.schemas(session, "local:phone", automation = definition.spec) }
+                val revoked = runCatching { tools.schemas(session, "local:phone", automation = spec) }
                 check(revoked.exceptionOrNull()?.message == context.getString(R.string.scheduled_source_unavailable))
             }
-            chooseFormat("agent")
-            chooseFormat("data_source")
-            val unavailable = context.getString(R.string.scheduled_source_reselect)
-            composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(unavailable).fetchSemanticsNodes().isNotEmpty() }
-            composeRule.onNodeWithText(unavailable).performProductScrollTo()
+            // The task says that it lost its source, and keeps it until another one is chosen.
+            waitForTag("scheduled.source.gone")
+            field("scheduled.source.gone")
             captureScreenshot("android-source-revoked.png")
-            field("schedule-save").assertIsNotEnabled()
+            field("schedule-save").assertIsEnabled()
         } finally {
             client.close()
         }

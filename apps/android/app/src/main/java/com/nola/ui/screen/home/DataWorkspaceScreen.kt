@@ -45,7 +45,7 @@ import com.nola.ui.screen.activity.ActivityScreen
 import com.nola.ui.screen.activity.ActivityViewModel
 import com.nola.ui.screen.intelligence.IntelligenceScreen
 import com.nola.ui.screen.intelligence.IntelligenceSection
-import com.nola.ui.screen.scheduled.ScheduledActionsScreen
+import com.nola.ui.screen.scheduled.ScheduledTasksScreen
 import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaIcons
 import java.text.NumberFormat
@@ -88,7 +88,7 @@ internal fun DataWorkspaceScreen(
             val showHeaderTitle = onBack == null
             when (selected) {
                 1 -> IntelligenceScreen(section = IntelligenceSection.MEMORY, showHeaderTitle = showHeaderTitle)
-                2 -> ScheduledActionsScreen(onBack = onBack, onCreateInChat = onCreateInChat, onOpenConversation = onOpenConversation)
+                2 -> ScheduledTasksScreen(onBack = onBack, onCreateInChat = onCreateInChat, onOpenConversation = onOpenConversation)
                 3 -> if (activityViewModel != null) ActivityScreen(onOpenConversation = onOpenConversation, showHeaderTitle = showHeaderTitle, viewModel = activityViewModel)
                 else ActivityScreen(onOpenConversation = onOpenConversation, showHeaderTitle = showHeaderTitle)
                 4 -> ConversationKnowledgeScreen(onOpenConversation = onOpenConversation, onBack = onBack)

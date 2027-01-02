@@ -29,7 +29,7 @@ import com.nola.R
 import com.nola.data.local.OnCoreChange
 import com.nola.notifications.CoreNotices
 import com.nola.ui.components.*
-import com.nola.ui.screen.scheduled.AutomationFollowViewModel
+import com.nola.ui.screen.scheduled.TaskWakeViewModel
 import com.nola.ui.screen.activity.*
 import com.nola.ui.screen.chat.*
 import com.nola.ui.screen.home.*
@@ -86,9 +86,9 @@ fun NolaScaffold(
         if (welcomeSection == null) activityViewModel.resumeCurrent()
     }
     if (welcomeSection == null) {
-        val automations: AutomationFollowViewModel = hiltViewModel()
+        val tasks: TaskWakeViewModel = hiltViewModel()
         OnCoreChange("activity", "notifications") { activityViewModel.follow() }
-        OnCoreChange("automations") { automations.follow() }
+        OnCoreChange("automations") { tasks.follow() }
     }
     var chatDetailVisible by rememberSaveable { mutableStateOf(false) }
     var settingsDetailVisible by rememberSaveable { mutableStateOf(false) }

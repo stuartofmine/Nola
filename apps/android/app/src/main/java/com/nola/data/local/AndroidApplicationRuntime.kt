@@ -108,7 +108,7 @@ class AndroidApplicationRuntime(
     private inline fun execAutomationRun(action: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
         execDomain("automation", "run") { put("command", cmd(action, block)) }
     private inline fun execAutomationDef(action: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
-        execDomain("automation", "definition") { put("command", cmd(action, block)) }
+        execDomain("automation", "definition") { put("command", cmd(action) { put("locale", java.util.Locale.getDefault().toLanguageTag()); block() }) }
 
     internal fun intelligenceIngest(input: ByteArray) = rwLock.write { AgentCoreNative.nativeApplicationIntelligenceIngest(handle, input) }
     internal fun intelligenceSnapshot() = rwLock.read { AgentCoreNative.nativeApplicationIntelligenceSnapshot(handle) }
@@ -784,85 +784,50 @@ class AndroidApplicationRuntime(
         }
     }
 
-    fun enqueueAutomationRun(
-        automationId: String, definitionRevision: Long, occurrenceKey: String, trigger: String, scheduledForMs: Long,
-    ): CanonicalAutomationRun {
-        require(definitionRevision > 0)
-        val occurrenceId = automationOccurrenceId(automationId, occurrenceKey)
-        loadAutomationRun(occurrenceId)?.let { require(it.automationId == automationId && it.occurrenceKey == occurrenceKey); return it }
-        val now = System.currentTimeMillis()
-        return execAutomationRun("enqueue") {
+    /** Queues one run. Asked again for the same occurrence, it answers with the run that is there. */
+    fun enqueueAutomationRun(task: String, revision: Long, occurrence: String, trigger: String, scheduledForMs: Long): CanonicalAutomationRun {
+        val run = execAutomationRun("enqueue") {
             put("input", buildJsonObject {
-                put("id", occurrenceId); put("automation_id", automationId); put("definition_revision", definitionRevision)
-                put("occurrence_key", occurrenceKey); put("trigger", trigger); put("status", "queued"); put("attempt", 0)
-                put("worker_id", JsonNull); put("lease_token", JsonNull); put("lease_until_ms", JsonNull)
-                put("scheduled_for_ms", scheduledForMs); put("started_at_ms", JsonNull); put("finished_at_ms", JsonNull)
-                put("next_retry_at_ms", JsonNull); put("result_json", JsonNull); put("error_json", JsonNull)
-                put("created_at_ms", now); put("updated_at_ms", now)
+                put("automation_id", task); put("definition_revision", revision); put("occurrence_key", occurrence)
+                put("trigger", trigger); put("scheduled_for_ms", scheduledForMs)
             })
-        }.jsonObject.toCanonicalAutomationRun()
+        }.jsonObject
+        return CanonicalAutomationRun(run.reqStr("id"), run.reqLong("definition_revision"))
     }
 
-    fun findAutomationOccurrence(automationId: String, occurrenceKey: String): CanonicalAutomationRun? =
-        loadAutomationRun(automationOccurrenceId(automationId, occurrenceKey))?.also { require(it.automationId == automationId && it.occurrenceKey == occurrenceKey) }
+    fun claimAutomationRun(lease: AndroidAutomationLease, untilMs: Long): Boolean = execAutomationRun("claim") {
+        put("id", lease.occurrenceId); put("worker_id", lease.workerId); put("lease_token", lease.leaseToken); put("lease_until_ms", untilMs)
+    }.jsonPrimitive.content.toBoolean()
 
-    private fun automationOccurrenceId(automationId: String, occurrenceKey: String): String = "automation-run-" +
-        MessageDigest.getInstance("SHA-256").digest("$automationId\u0000$occurrenceKey".toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 255) }
+    fun heartbeatAutomationRun(lease: AndroidAutomationLease, untilMs: Long): Boolean = execAutomationRun("heartbeat") {
+        put("id", lease.occurrenceId); put("lease_token", lease.leaseToken); put("lease_until_ms", untilMs)
+    }.jsonPrimitive.content.toBoolean()
 
-    fun claimAutomationRun(id: String, workerId: String, leaseToken: String, nowMs: Long, leaseUntilMs: Long): Boolean =
-        execAutomationRun("claim") {
-            put("id", id); put("worker_id", workerId); put("lease_token", leaseToken); put("now_ms", nowMs); put("lease_until_ms", leaseUntilMs)
-        }.jsonPrimitive.content.toBoolean()
+    /** Every definition, with the `view` of it that Core works out for a reader in this zone and language. */
+    fun listAutomationDefinitions(timezone: String): List<JsonObject> =
+        execAutomationDef("list") { put("timezone", timezone) }.jsonObject.getValue("items").jsonArray.map { it.jsonObject }
 
-    fun loadAutomationDefinition(id: String): AndroidAutomationDefinition? =
-        execAutomationDef("get") { put("id", id) }.takeUnless { it == JsonNull }?.jsonObject?.let(::decodeAndroidAutomationDefinition)
-
-    fun listAutomationDefinitions(): List<JsonObject> {
-        // A failed read must stay a failure. An empty list means every automation was deleted.
-        return execAutomationDef("list").jsonObject.getValue("definitions").jsonArray.map { it.jsonObject }
-    }
-
-    fun saveAutomationDefinition(
-        id: String, name: String, enabled: Boolean, metadata: JsonObject, schedule: JsonObject, spec: AndroidAutomationSpec, expectedRevision: Long? = null,
-    ): AndroidAutomationDefinition {
-        val previous = execAutomationDef("get") { put("id", id) }.takeUnless { it == JsonNull }?.jsonObject
-        val revision = previous?.reqLong("revision") ?: 0L; val now = System.currentTimeMillis()
-        require(expectedRevision == null || expectedRevision == revision) { "Automation definition changed" }
-        val input = buildJsonObject {
-            // Core fields, so the agent's automation tool and other readers see this schedule.
-            schedule.forEach { (key, value) -> put(key, value) }
-            put("userPrompt", spec.prompt)
-            put("id", id); put("name", name); put("enabled", enabled)
-            put("schedule_format", "nola.android.scheduled_action.v1"); put("revision", Math.addExact(revision, 1L))
-            put("execution_spec", buildJsonObject { put("kind", "agent"); put("spec", spec.toJson()) })
-            put("metadata_json", metadata.toString())
-            put("created_at_ms", previous?.getValue("created_at_ms") ?: JsonPrimitive(now))
-            put("updated_at_ms", now); put("deleted_at_ms", JsonNull)
+    fun saveAutomationDefinition(id: String, expectedRevision: Long?, record: JsonObject) {
+        execAutomationDef(if (expectedRevision == null) "create" else "update_if_revision") {
+            put("id", id); put("record", record); if (expectedRevision != null) put("expected_revision", expectedRevision)
         }
-        return decodeAndroidAutomationDefinition(execAutomationDef(if (previous == null) "upsert" else "update_if_revision") {
-            put("input", input); if (previous != null) put("expected_revision", revision)
-        }.jsonObject)
     }
 
-    fun deleteAutomationDefinition(id: String) {
-        execAutomationDef("delete") { put("id", id); put("deleted_at_ms", System.currentTimeMillis()) }
-    }
+    fun setAutomationEnabled(id: String, enabled: Boolean) { execAutomationDef(if (enabled) "resume" else "pause") { put("id", id) } }
+
+    fun deleteAutomationDefinition(id: String) { execAutomationDef("delete") { put("id", id) } }
+
     fun observeAutomationExecution(occurrenceId: String): JsonObject = exec("observe_automation_execution") { put("occurrence_id", occurrenceId) }.jsonObject
-    fun reconcileAutomationExecution(occurrenceId: String): JsonObject? = exec("reconcile_automation_execution") {
-        put("occurrence_id", occurrenceId); put("reconciled_at_ms", System.currentTimeMillis())
-    }.takeUnless { it == JsonNull }?.jsonObject
-    /** This worker could not start the turn. The run waits for the next try, or ends here. */
-    fun releaseAutomationRun(lease: AndroidAutomationLease, detail: String, retry: Boolean) {
-        if (retry) execAutomationRun("retry") {
-            put("id", lease.occurrenceId); put("lease_token", lease.leaseToken); put("updated_at_ms", System.currentTimeMillis())
-        } else exec("observe_automation_worker") {
-            put("lease", lease.toJson()); put("observation", buildJsonObject { put("kind", "launch_failed"); put("detail", detail) })
-            put("observed_at_ms", System.currentTimeMillis())
-        }
+
+    fun reconcileAutomationExecution(occurrenceId: String) {
+        exec("reconcile_automation_execution") { put("occurrence_id", occurrenceId); put("reconciled_at_ms", System.currentTimeMillis()) }
     }
-    fun loadAutomationRun(id: String): CanonicalAutomationRun? =
-        execAutomationRun("load") { put("id", id) }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalAutomationRun()
+
+    /** This worker could not start the turn. False when a turn has begun: then Core sees itself how it ends. */
+    fun automationLaunchFailed(lease: AndroidAutomationLease, detail: String): Boolean = exec("observe_automation_worker") {
+        put("lease", lease.toJson()); put("observation", buildJsonObject { put("kind", "launch_failed"); put("detail", detail) })
+        put("observed_at_ms", System.currentTimeMillis())
+    }.jsonPrimitive.content.toBoolean()
 
     fun createConversation(id: String, title: String, createdAtMs: Long, updatedAtMs: Long, settingsJson: String?) {
         requireCreatedConversation(exec("create_conversation") {
@@ -1111,17 +1076,7 @@ data class CanonicalModelProfile(
 private fun JsonObject.toCanonicalProductSetting() =
     CanonicalProductSetting(reqStr("key"), reqStr("value_json"), reqLong("revision"), reqLong("updated_at_ms"))
 
-data class CanonicalAutomationRun(
-    val id: String, val definitionRevision: Long, val automationId: String, val occurrenceKey: String,
-    val trigger: String, val status: String, val attempt: Long, val scheduledForMs: Long,
-    val nextRetryAtMs: Long?, val resultJson: String?, val errorJson: String?,
-)
-
-private fun JsonObject.toCanonicalAutomationRun() = CanonicalAutomationRun(
-    reqStr("id"), reqLong("definition_revision"), reqStr("automation_id"), reqStr("occurrence_key"),
-    reqStr("trigger"), reqStr("status"), reqLong("attempt"), reqLong("scheduled_for_ms"),
-    optLong("next_retry_at_ms"), optStr("result_json"), optStr("error_json"),
-)
+data class CanonicalAutomationRun(val id: String, val definitionRevision: Long)
 
 private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
     val root = obj("conversation") ?: this

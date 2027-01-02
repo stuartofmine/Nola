@@ -4,7 +4,6 @@ import android.content.Context
 import com.nola.data.local.*
 import com.nola.data.local.datastore.*
 import com.nola.data.repository.ModelRepository
-import com.nola.data.repository.ScheduledActionRepository
 import com.nola.util.DiagnosticLog
 import com.nola.domain.model.*
 import com.nola.llm.ActiveModel
@@ -62,7 +61,7 @@ class AndroidAgentTurnService @Inject constructor(
     private val localLlamaProvider: LocalLlamaProvider,
     private val deviceModelStore: DeviceModelStore,
     internal val dataTools: AndroidConversationDataTools,
-    private val applicationRuntime: AndroidApplicationRuntime, private val automations: ScheduledActionRepository,
+    private val applicationRuntime: AndroidApplicationRuntime, private val scheduler: com.nola.work.TaskScheduler,
     private val notices: com.nola.notifications.CoreNotices,
     @ApplicationContext context: Context,
 ) {
@@ -89,13 +88,13 @@ class AndroidAgentTurnService @Inject constructor(
             request.canonicalTurn.conversationId,
             flow {
                 notices.during { emitAll(started.events) }
-                // The turn may have written an automation while the app is in the background.
+                // The turn may have written a task while the app is in the background.
                 try {
-                    automations.sync()
+                    scheduler.plan()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    DiagnosticLog.w("ScheduledActions", "Automations could not be followed after a turn", error)
+                    DiagnosticLog.w("ScheduledTasks", "The next task could not be planned after a turn", error)
                 }
             },
             started.cancelledFlag, started.interactionBridge,

@@ -277,7 +277,6 @@
     <string name="models_local_unsupported_model">The model could not be loaded. The file may be damaged, or the model is too large or too new for this device.</string>
 
     <string name="settings_title">Settings</string>
-    <string name="settings_notification_permissions">Notification permissions</string>
     <string name="settings_notification_permissions_blocked">Blocked in Android Settings</string>
     <string name="settings_data_management">Data Management</string>
     <string name="settings_local_data_size">Local Data Size</string>
@@ -299,14 +298,11 @@
     <string name="scheduled_title">Automations</string>
     <string name="scheduled_no_automations">No automations yet</string>
     <string name="scheduled_no_automations_message">Choose what to do and when, or tell Nola in chat.</string>
-    <string name="scheduled_recent_results">Recent Results</string>
     <string name="scheduled_paused">Paused</string>
     <string name="scheduled_task_instruction">Task instructions</string>
-    <string name="scheduled_result_needs_attention">Needs attention</string>
-    <string name="scheduled_result_cancelled">Cancelled</string>
     <string name="scheduled_task_instruction_help">Describe what Nola should do when the task runs.</string>
+    <string name="scheduled_task_instruction_optional">Leave it empty for a short summary of the source.</string>
     <string name="scheduled_url">URL (optional)</string>
-    <string name="scheduled_action_default">Scheduled action</string>
     <string name="scheduled_once">Once</string>
     <string name="scheduled_daily">Daily</string>
     <string name="scheduled_weekly">Weekly</string>
@@ -316,7 +312,6 @@
     <string name="scheduled_name_placeholder">Daily news summary</string>
     <string name="scheduled_url_placeholder">https://example.com/feed</string>
     <string name="scheduled_schedule">Schedule</string>
-    <string name="scheduled_time">Time (HH:MM)</string>
     <string name="scheduled_timezone">Timezone</string>
 
     <string name="permission_detail_location">Runs on</string>
@@ -437,9 +432,8 @@
     <string name="chat_message_action_teach">Teach Nola</string>
     <string name="settings_capabilities">Capability library</string>
     <string name="scheduled_delete_confirm_title">Delete automation?</string>
-    <string name="scheduled_delete_confirm_message">Delete %1$s? Its run history will also be removed.</string>
+    <string name="scheduled_delete_confirm_message">This removes the schedule and its future runs. Existing run history is kept.</string>
     <string name="scheduled_create_in_chat">Create in chat</string>
-    <string name="scheduled_recent_activity">Recent activity</string>
     <string name="scheduled_more_options">More automation options</string>
 
     <!-- First-run guide v2 -->
@@ -484,13 +478,7 @@
     <string name="models_invalid_endpoint_url">Enter an HTTP(S) URL without a username, password, or fragment.</string>
     <string name="models_endpoint_save_failed">Could not save the API configuration. Check the endpoint and try again.</string>
     <string name="models_top_k">Top K</string>
-    <string name="scheduled_loading">Loading automations…</string>
-    <string name="scheduled_load_failed">Could not load automations</string>
-    <string name="scheduled_result_success">Succeeded</string>
-    <string name="scheduled_result_partial">Partially completed</string>
     <string name="scheduled_result_skipped">Skipped</string>
-    <string name="scheduled_result_running">Running</string>
-    <string name="scheduled_result_failed">Failed</string>
     <string name="onboarding_guide_action_saving">Saving…</string>
     <string name="onboarding_guide_save_error">Could not save your setup. Try again.</string>
     <string name="settings_size_calculating">Calculating…</string>
@@ -552,29 +540,10 @@
     <string name="settings_export_ready">Private archive is ready to share.</string>
     <string name="notifications_reset_filters">Reset filters</string>
     <string name="scheduled_filter_search">Search automations</string>
-    <string name="scheduled_filter_clear_search">Clear search</string>
-    <string name="scheduled_filter_all">All</string>
-    <string name="scheduled_filter_enabled">Enabled</string>
-    <string name="scheduled_filter_paused">Paused</string>
-    <string name="scheduled_filter_attention">Needs attention</string>
     <string name="scheduled_filter_empty_title">No matching automations</string>
-    <string name="scheduled_filter_empty_message">Try another name, source, prompt, or status filter.</string>
     <string name="scheduled_filter_reset">Reset filters</string>
-    <string name="scheduled_result_detail_title">Run details</string>
-    <string name="scheduled_result_failure_reason">Failure reason</string>
-    <string name="scheduled_result_summary">Run summary</string>
-    <string name="scheduled_result_run_information">Run information</string>
-    <string name="scheduled_result_source">Source</string>
-    <string name="scheduled_result_format">Type</string>
-    <string name="scheduled_result_scheduled_at">Scheduled</string>
-    <string name="scheduled_result_completed_at">Completed</string>
-    <string name="scheduled_result_open_source">Open source</string>
+    <string name="scheduled_source">Source</string>
     <string name="scheduled_result_technical_details">Technical details</string>
-    <string name="scheduled_result_show_technical">Show technical details</string>
-    <string name="scheduled_result_hide_technical">Hide technical details</string>
-    <string name="scheduled_result_id">Result ID</string>
-    <string name="scheduled_result_backend_id">Backend result ID</string>
-    <string name="scheduled_result_raw_events">Raw events</string>
     <string name="common_close">Close</string>
     <string name="models_discard_changes_title">Discard changes?</string>
     <string name="models_discard_changes_action">Discard</string>
@@ -589,17 +558,7 @@
     <string name="scheduled_discard_changes">Discard</string>
     <string name="scheduled_time_invalid_once">Enter a valid date and time.</string>
     <string name="scheduled_time_invalid_recurring">Enter a 24-hour time, such as 09:00.</string>
-    <string name="scheduled_timezone_invalid">Enter a valid IANA timezone, such as Asia/Shanghai.</string>
     <string name="scheduled_weekday_label">Run every</string>
-    <string name="scheduled_result_local_location">Local location</string>
-    <string name="scheduled_result_format_web">Web page</string>
-    <string name="scheduled_result_format_search">Search</string>
-    <string name="scheduled_result_format_script">Script</string>
-    <string name="scheduled_result_format_file">File</string>
-    <string name="scheduled_result_format_folder">Folder</string>
-    <string name="scheduled_result_format_rss">RSS</string>
-    <string name="scheduled_result_format_json">JSON</string>
-    <string name="scheduled_result_format_calendar">Calendar</string>
     <string name="models_selected">Selected</string>
     <string name="models_model_activated_format">%1$s is now active.</string>
 
@@ -721,7 +680,6 @@
     <string name="goal_cancel">Cancel goal</string>
     <string name="goal_operation_pending">Goal operation is unconfirmed. Your original request is saved.</string>
     <string name="goal_operation_retry">Check and retry original request</string>
-    <string name="scheduled_result_delegated">Delegated</string>
     <string name="chat_task_return_parent">Return to parent conversation</string>
 
     <!-- Current prototype: Today, expert presentation and external message actions. -->
@@ -914,7 +872,6 @@
     <string name="models_parameters_reset">Reset to defaults</string>
     <string name="chat_role_system">System</string>
     <string name="activity_technical_details">Technical details</string>
-    <string name="scheduled_required_fields_hint">Fill in the name, instructions, and a valid schedule time to save.</string>
     <string name="knowledge_search_hint">Search titles, key points or wikis</string>
     <string name="knowledge_search_empty">No matching knowledge found</string>
     <string name="expert_empty_title">No experts yet</string>
@@ -1075,8 +1032,10 @@
     <string name="skill_github_source_required">Enter a GitHub repository or URL.</string>
     <string name="skill_github_installed_success">Installed skill “%1$s”.</string>
     <string name="activity_tab_attention">Needs Attention</string>
+    <string name="activity_tab_background">Background &amp; Scheduled</string>
     <string name="activity_section_attention">Needs Your Attention</string>
     <string name="activity_section_running">Running Now</string>
+    <string name="activity_section_outcomes">Recent Outcomes</string>
     <string name="reply_attribution_expert">Expert</string>
     <string name="reply_attribution_external_agent">External Agent</string>
     <string name="reply_attribution_via_backend">via %1$s</string>
@@ -1135,9 +1094,6 @@
     <string name="data_sources_action_index">Index</string>
     <string name="data_sources_status_indexing">Indexing content…</string>
     <string name="data_sources_success_indexed">Index updated.</string>
-    <string name="scheduled_result_format_agent">Agent</string>
-    <string name="scheduled_result_format_data_source">Data source sync</string>
-    <string name="scheduled_result_format_webhook">Outbound webhook</string>
     <string name="scheduled_weekdays">Weekdays (Mon–Fri)</string>
     <string name="scheduled_monthly">Monthly (1st)</string>
     <string name="scheduled_hourly">Hourly</string>
@@ -1148,8 +1104,6 @@
     <string name="scheduled_manual">No schedule</string>
     <string name="scheduled_cron_label">5-field Cron expression</string>
     <string name="scheduled_cron_invalid">Enter a valid 5-field Cron expression (e.g. 0 */2 * * 1-5).</string>
-    <string name="scheduled_notify_channel_id">Notify channel ID (optional)</string>
-    <string name="scheduled_notify_channel_id_placeholder">Leave blank for default notifications</string>
     <string name="custom_tools_tab_title">Tools</string>
     <string name="custom_tools_tab_toolsets_count">Toolsets (%1$d)</string>
     <string name="custom_tools_tab_tools_count">Custom Tools (%1$d)</string>
@@ -1303,9 +1257,7 @@
     <string name="information_tag_knowledge">Knowledge</string>
     <string name="information_tag_source">Source</string>
     <string name="information_search_empty">No matching memories, knowledge, or sources</string>
-    <string name="activity_tab_running">Running</string>
     <string name="activity_tab_automation">Automation</string>
-    <string name="activity_section_briefings">Run results</string>
     <string name="chat_queue_error">Could not update the queue. Refresh and try again.</string>
     <string name="bot_context_title">Latest Bot context</string>
     <string name="bot_context_trimmed">Condensed</string>
@@ -1387,22 +1339,19 @@
     <string name="models_suggested_choices">Suggested models</string>
     <string name="activity_view_automations">View automations</string>
     <string name="activity_guide_detail">Once a task starts, you can track progress, respond to requests and see results here.</string>
-    <string name="activity_guide_running">No tasks running right now</string>
     <string name="activity_guide_background">No background or scheduled runs yet</string>
     <string name="activity_guide_attention">Nothing needs your attention</string>
     <string name="activity_run_read_only">Automation run · Read only</string>
     <string name="activity_run_empty">No messages for this run yet</string>
     <string name="activity_run_failed">Couldn’t load messages for this run</string>
     <string name="activity_run_title">Automation Session</string>
-    <string name="scheduled_source_choose">Choose a data source</string>
     <string name="scheduled_sources_loading">Loading data sources…</string>
     <string name="scheduled_sources_failed">Couldn’t load data sources. Your edits are still here.</string>
-    <string name="scheduled_sources_empty">No sources available. Automations can use verified sources enabled by default.</string>
     <string name="scheduled_source_unavailable">This source is unavailable. Check access and the selected model, or edit the automation to choose another source.</string>
     <string name="scheduled_source_local_only">This source requires a local model. The task will stop if a cloud model is selected at run time.</string>
     <string name="activity_run_open">View run history</string>
     <string name="scheduled_source_manage">Manage sources</string>
-    <string name="scheduled_webhook_on_web">This device can’t send webhooks. In Nola on the web, open Automations, create a task and choose Outbound webhook.</string>
+    <string name="scheduled_source_none">None</string>
     <string name="scheduled_manual_hint">This device won’t run the task automatically. You can set a schedule after saving.</string>
     <string name="scheduled_source_reselect">This source is no longer available. Check access in Manage sources, then come back, refresh and choose an available source.</string>
     <string name="verify_preparing_task">Checking available devices and the project on the host…</string>

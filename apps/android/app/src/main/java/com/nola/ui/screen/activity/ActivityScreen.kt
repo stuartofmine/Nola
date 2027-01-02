@@ -87,35 +87,26 @@ internal fun ActivityScreen(
     showHeaderTitle: Boolean = true,
     viewModel: ActivityViewModel = hiltViewModel(),
     onShowLibrary: (() -> Unit)? = null,
+    /** Only the runs of this scheduled task. */
+    task: String? = null, taskName: String = "", onBack: (() -> Unit)? = null,
 ) {
     val gutter = nolaPageGutter()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val detail by viewModel.detail.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableStateOf("all") }
     var confirming by remember { mutableStateOf<CoreAction?>(null) }
-    val source: String? = if (selectedTab == "automation") "background" else null
-    val needsResponse = selectedTab == "attention"
-    val section = selectedTab.takeIf { it == "running" || it == "attention" }
-    fun refresh() = viewModel.refresh(source, needsResponse, "", section)
-    LifecycleResumeEffect(source, needsResponse, section) {
-        viewModel.resume(source, needsResponse, "", section)
+    val query = ActivityQuery(source = "background".takeIf { it == selectedTab }, needs_response = selectedTab == "attention", automation_id = task)
+    fun refresh() = viewModel.refresh(query)
+    LifecycleResumeEffect(query) {
+        viewModel.resume(query)
         onPauseOrDispose { }
     }
     OnCoreChange("activity", "automations", "goals", "notifications") { viewModel.follow() }
     val fallbackTitle = stringResource(R.string.conversation_untitled)
     val sections = remember(state.entries) { state.entries.groupBy { it.section } }
-    val allAttentionEntries = sections["attention"].orEmpty()
-    val allRunningEntries = sections["running"].orEmpty()
-    val allBriefingEntries = remember(state.entries) {
-        state.entries.filter { it.section != "attention" && it.section != "running" }
-    }
-    val visibleAttention = if (selectedTab == "running") emptyList() else allAttentionEntries
-    val visibleRunning = if (selectedTab == "attention") emptyList() else allRunningEntries
-    val visibleBriefings = if (selectedTab == "attention" || selectedTab == "running") emptyList() else allBriefingEntries
-    val hasVisibleEntries = visibleAttention.isNotEmpty() || visibleRunning.isNotEmpty() || visibleBriefings.isNotEmpty()
-
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (onShowLibrary != null) {
+        if (task != null) NolaTopAppBar(taskName, onBack = onBack)
+        else if (onShowLibrary != null) {
             WorkbenchHeader(false, onShowLibrary, ::refresh, !state.loading, onOpenPlans)
         } else if (showHeaderTitle) {
             NolaRootPageTitle(
@@ -137,26 +128,19 @@ internal fun ActivityScreen(
             Modifier.widthIn(max = 720.dp).weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 20.dp),
         ) {
-            item(key = "activity_controls", contentType = "controls") {
+            if (task == null) item(key = "activity_controls", contentType = "controls") {
                 NolaFilterBar(
-                    items = listOf("all", "attention", "running", "automation"),
+                    items = listOf("all", "attention", "background"),
                     selected = selectedTab,
                     title = { section ->
                         stringResource(when (section) {
                             "attention" -> R.string.activity_tab_attention
-                            "running" -> R.string.activity_tab_running
-                            "automation" -> R.string.activity_tab_automation
+                            "background" -> R.string.activity_tab_background
                             else -> R.string.activity_all
                         })
                     },
                     tag = { "activity.source.$it" },
-                    count = { section ->
-                        when (section) {
-                            "attention" -> state.pendingCount
-                            "running" -> allRunningEntries.size
-                            else -> 0
-                        }
-                    },
+                    count = { if (it == "attention") state.pendingCount else 0 },
                 ) { selectedTab = it }
             }
 
@@ -169,20 +153,19 @@ internal fun ActivityScreen(
                 }
             }
 
-            if (state.hasLoaded && !state.failed && !hasVisibleEntries) {
+            if (state.hasLoaded && !state.failed && state.entries.isEmpty()) {
                 item(key = "activity_empty", contentType = "empty") {
                     val title = when (selectedTab) {
                         "attention" -> R.string.activity_guide_attention
-                        "running" -> R.string.activity_guide_running
-                        "automation" -> R.string.activity_guide_background
+                        "background" -> R.string.activity_guide_background
                         else -> R.string.activity_empty
                     }
                     NolaEmptyState(
                         icon = if (selectedTab == "attention") NolaIcons.CheckCircle else NolaIcons.Automation,
                         title = stringResource(title),
-                        message = if (selectedTab == "all") stringResource(R.string.activity_guide_detail) else null,
+                        message = if (selectedTab == "all" && task == null) stringResource(R.string.activity_guide_detail) else null,
                     ) {
-                        if (onOpenPlans != null && (selectedTab == "all" || selectedTab == "automation")) {
+                        if (onOpenPlans != null && selectedTab != "attention") {
                             NolaEmptyAction(stringResource(R.string.activity_view_automations), painterResource(R.drawable.nola_calendar), onOpenPlans)
                         }
                         if (selectedTab != "all") {
@@ -211,9 +194,9 @@ internal fun ActivityScreen(
                     }
                 }
             }
-            section("attention", R.string.activity_section_attention, visibleAttention)
-            section("running", R.string.activity_section_running, visibleRunning)
-            section("outcome", R.string.activity_section_briefings, visibleBriefings, onOpenPlans)
+            section("attention", R.string.activity_section_attention, sections["attention"].orEmpty())
+            section("running", R.string.activity_section_running, sections["running"].orEmpty())
+            section("outcome", R.string.activity_section_outcomes, sections.filterKeys { it != "attention" && it != "running" }.values.flatten(), onOpenPlans)
 
             if (state.failed) item(key = "activity_error", contentType = "error") {
                 Text(stringResource(R.string.activity_read_failed), color = MaterialTheme.colorScheme.error)
@@ -284,7 +267,7 @@ internal fun ActivityScreen(
                             if (value.entry.needs_response) {
                                 NolaBadge(text = stringResource(R.string.activity_needs_response), tint = NolaColors.warning)
                             }
-                            NolaBadge(text = stringResource(activityStatus(value.entry.status)), tint = activityStatusTint(value.entry.status))
+                            NolaBadge(text = value.entry.status_text, tint = activityStatusTint(value.entry.status))
                             NolaBadge(text = stringResource(activitySource(value.entry.source)), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         val activeLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
@@ -377,20 +360,6 @@ private fun activitySource(source: String): Int = when (source) {
     else -> R.string.tab_chat
 }
 
-private fun activityStatus(status: String): Int = when (status) {
-    "running" -> R.string.activity_status_running
-    "waiting_input", "waiting" -> R.string.activity_status_waiting
-    "answered", "completed" -> R.string.activity_status_completed
-    "action_completed" -> R.string.activity_status_action_completed
-    "delegation_accepted" -> R.string.activity_status_delegated
-    "queued" -> R.string.activity_status_queued
-    "cancelled" -> R.string.activity_status_cancelled
-    "blocked" -> R.string.activity_status_blocked
-    "incomplete" -> R.string.activity_status_incomplete
-    "failed", "error" -> R.string.chat_host_tool_status_failed
-    else -> R.string.activity_status_other
-}
-
 private fun formatElapsedDuration(startedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
     val elapsedSec = ((nowMs - startedAtMs).coerceAtLeast(0L) / 1000L)
     val mins = elapsedSec / 60L
@@ -433,7 +402,7 @@ private fun ActivitySectionHeader(title: String, openPlans: (() -> Unit)?) {
 private fun ActivityRow(entry: ActivityEntry, fallbackTitle: String, onClick: () -> Unit, act: (CoreAction) -> Unit) {
     val failed = entry.status == "failed" || entry.status == "error"
     val running = entry.section == "running"
-    val summary = entry.displaySummary().ifBlank { if (running) stringResource(activityStatus(entry.status)) else "" }
+    val summary = entry.displaySummary().ifBlank { if (running) entry.status_text else "" }
     val time = if (running) {
         val now by produceState(System.currentTimeMillis(), entry.run_id) {
             while (true) { delay(1000L); value = System.currentTimeMillis() }

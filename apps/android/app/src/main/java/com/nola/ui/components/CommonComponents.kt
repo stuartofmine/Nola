@@ -921,7 +921,11 @@ fun NolaModalBottomSheet(
     // A bent screen shows the sheet on one side of the fold.
     val side = LocalFoldableWindowState.current.dialogSide(LocalLayoutDirection.current == LayoutDirection.Rtl)
     ModalBottomSheet(
-        modifier = Modifier.absoluteOffset(x = side?.second ?: 0.dp).then(modifier).dismissImeOnBlankTap(), onDismissRequest = onDismissRequest,
+        // In the dark, the page behind is as black as the sheet.
+        modifier = Modifier.absoluteOffset(x = side?.second ?: 0.dp).then(modifier)
+            .then(if (NolaColors.isDark) Modifier.border(1.dp, NolaDialogTokens.borderColor, NolaDialogTokens.sheetShape) else Modifier)
+            .dismissImeOnBlankTap(),
+        onDismissRequest = onDismissRequest,
         sheetMaxWidth = minOf(BottomSheetDefaults.SheetMaxWidth, side?.first ?: BottomSheetDefaults.SheetMaxWidth),
         containerColor = if (grouped) MaterialTheme.colorScheme.background else NolaDialogTokens.containerColor, tonalElevation = 0.dp,
         shape = NolaDialogTokens.sheetShape, contentWindowInsets = { WindowInsets(0) },

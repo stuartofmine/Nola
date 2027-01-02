@@ -135,14 +135,10 @@ object NolaConcepts {
     val Knowledge: ImageVector get() = NolaIcons.File
     val Settings: ImageVector get() = NolaIcons.Settings
     val Agent: ImageVector get() = NolaIcons.Person
-    val Hooks: ImageVector get() = NolaIcons.Bolt
     val Permissions: ImageVector get() = NolaIcons.Shield
-    val Messaging: ImageVector get() = NolaIcons.Chat
-    val Notifications: ImageVector get() = NolaIcons.Bell
     val Diagnostics: ImageVector get() = NolaIcons.Execution
     val About: ImageVector get() = NolaIcons.Info
     val Tasks: ImageVector get() = NolaIcons.Progress
-    val Goals: ImageVector get() = NolaIcons.Goal
     val Artifacts: ImageVector get() = NolaIcons.Artifacts
     val Context: ImageVector get() = NolaIcons.File
 }

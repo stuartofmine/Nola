@@ -13,8 +13,8 @@ import dagger.hilt.components.SingletonComponent
 interface AndroidExpertNativeTestDependencies {
     fun turnService(): AndroidAgentTurnService
     fun activeModel(): com.nola.llm.ActiveModel
-    fun scheduledActionScheduler(): com.nola.work.ScheduledActionScheduler
-    fun scheduledActions(): com.nola.data.repository.ScheduledActionRepository
+    fun taskScheduler(): com.nola.work.TaskScheduler
+    fun scheduledTasks(): com.nola.data.repository.ScheduledTasks
     fun preferences(): com.nola.data.local.datastore.PreferenceDataStore
     fun modelRepository(): ModelRepository
     fun runtime(): AndroidApplicationRuntime

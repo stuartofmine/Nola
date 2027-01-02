@@ -61,7 +61,7 @@ private fun GoalContinuationDialog(
     onDismiss: () -> Unit,
     onSchedule: (Long) -> Unit,
 ) {
-    var zone by rememberSaveable { mutableStateOf(java.time.ZoneId.systemDefault().id) }
+    val zone = rememberSaveable { java.time.ZoneId.systemDefault().id }
     var time by rememberSaveable {
         val start = nextWakeAtEpochMs?.takeIf { it > System.currentTimeMillis() }?.let(java.time.Instant::ofEpochMilli)
             ?: java.time.Instant.now().plusSeconds(3600)
@@ -74,10 +74,7 @@ private fun GoalContinuationDialog(
         title = { Text(stringResource(R.string.goal_feedback_schedule)) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ScheduleTimeFields("once", time, zone) { value, updatedZone ->
-                    time = value
-                    zone = updatedZone
-                }
+                ScheduleTimeFields("once", time, zone) { time = it }
                 if (local) Text(stringResource(R.string.goal_feedback_foreground),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (expired) Text(stringResource(R.string.goal_feedback_future), color = MaterialTheme.colorScheme.error)

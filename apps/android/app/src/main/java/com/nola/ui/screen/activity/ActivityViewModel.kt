@@ -23,9 +23,10 @@ import javax.inject.Inject
 @Serializable
 internal data class ActivityCursor(val created_at_ms: Long, val run_id: String)
 @Serializable
-internal data class ActivityQuery(val source: String?, val needs_response: Boolean,
-    val query: String, val cursor: ActivityCursor?, val limit: Int,
-    val locale: String = java.util.Locale.getDefault().toLanguageTag(), val section: String? = null)
+internal data class ActivityQuery(val source: String? = null, val needs_response: Boolean = false,
+    /** Only the runs of this task. */
+    val automation_id: String? = null, val cursor: ActivityCursor? = null, val limit: Int = 40,
+    val locale: String = java.util.Locale.getDefault().toLanguageTag())
 @Serializable
 internal data class ActivityEntry(
     val run_id: String,
@@ -36,13 +37,13 @@ internal data class ActivityEntry(
     val created_at_ms: Long,
     val completed_at_ms: Long?,
     val status: String,
+    /** How it went, in the words of Core. */
+    val status_text: String = "",
     val needs_response: Boolean,
     val opens: String? = null,
     val is_current: Boolean,
     val summary: String? = null,
     val section: String? = null,
-    val action_kind: String? = null,
-    val interaction_request_id: String? = null,
     val progress_text: String? = null,
     val work_id: String? = null,
     val branch: String? = null,
@@ -50,7 +51,6 @@ internal data class ActivityEntry(
     val execution_backend: String? = null,
     val resolved_model: String? = null,
     val reasoning_effort: String? = null,
-    val notification_id: String? = null,
     val count: Int? = null,
     val tier: String? = null,
     val actions: List<CoreAction> = emptyList(),
@@ -114,7 +114,7 @@ internal class ActivityViewModel internal constructor(
 
     private val json = NolaJson.Default
     private val queryCache = if (useSwrCache) sharedActivityPages else ActivityPageCache()
-    private var query = ActivityQuery(null, false, "", null, 40)
+    private var query = ActivityQuery()
     private val mutableState = MutableStateFlow(
         queryCache.get(query)?.let { ActivityState(entries = it.entries, cursor = it.next_cursor, hasLoaded = true) }
             ?: ActivityState()
@@ -128,18 +128,16 @@ internal class ActivityViewModel internal constructor(
     private var detailGeneration = 0L
     private var lastLoadedAt = 0L
 
-    fun resumeCurrent() = resume(query.source, query.needs_response, query.query, query.section)
+    fun resumeCurrent() = resume(query)
 
-    fun resume(source: String?, needsResponse: Boolean, search: String, section: String? = null) {
-        val requested = ActivityQuery(source, needsResponse, search.trim(), null, 40, section = section)
+    fun resume(requested: ActivityQuery) {
         if (requested == query && (mutableState.value.loading || listJob?.isActive == true ||
                 (!mutableState.value.failed && lastLoadedAt > 0L &&
                     elapsedRealtime() - lastLoadedAt < 30_000L))) return
-        refresh(source, needsResponse, search, section)
+        refresh(requested)
     }
 
-    fun refresh(source: String?, needsResponse: Boolean, search: String, section: String? = null) {
-        val requested = ActivityQuery(source, needsResponse, search.trim(), null, 40, section = section)
+    fun refresh(requested: ActivityQuery) {
         val cached = queryCache.get(requested)
         query = requested
         listGeneration++
@@ -169,7 +167,7 @@ internal class ActivityViewModel internal constructor(
 
     fun retry() {
         val request = mutableState.value.failedRequest ?: return
-        if (request.cursor == null) refresh(request.source, request.needs_response, request.query, request.section)
+        if (request.cursor == null) refresh(request)
         else loadMore()
     }
 
@@ -186,10 +184,9 @@ internal class ActivityViewModel internal constructor(
                 lastLoadedAt = elapsedRealtime()
                 val nextEntries = if (append) (mutableState.value.entries + page.entries).distinctBy { it.run_id } else page.entries
                 queryCache.put(query, ActivityPage(entries = nextEntries, next_cursor = page.next_cursor))
-                // A running-only or automation page cannot clear the Workspace
-                // badge. Keep the last Core result that covered pending items.
-                val coversPending = input.source == null && input.query.isBlank() &&
-                    (input.section == null || input.section == "attention")
+                // The page of background runs cannot clear the Workspace badge.
+                // Keep the last Core result that covered pending items.
+                val coversPending = input.source == null && input.automation_id == null
                 mutableState.value = ActivityState(
                     entries = nextEntries,
                     cursor = page.next_cursor,
@@ -213,7 +210,7 @@ internal class ActivityViewModel internal constructor(
                 val detail = withContext(ioDispatcher) {
                     val value = executeQuery(buildJsonObject {
                         put("type", "load_activity_detail"); put("conversation_id", entry.conversation_id)
-                        put("run_id", entry.run_id); put("assistant_message_id", entry.assistant_message_id)
+                        put("run_id", entry.run_id); put("assistant_message_id", entry.assistant_message_id); put("locale", query.locale)
                     })
                     if (value == JsonNull) null else json.decodeFromJsonElement<ActivityDetail>(value)
                 }
@@ -235,7 +232,7 @@ internal class ActivityViewModel internal constructor(
             dismissActionError()
             try {
                 withContext(ioDispatcher) { executeCommand(command) }
-                refresh(query.source, query.needs_response, query.query, query.section)
+                refresh(query)
             } catch (cancel: CancellationException) { throw cancel }
             catch (failure: Exception) {
                 mutableState.value = mutableState.value.copy(actionError = failure.localizedMessage ?: failure::class.java.simpleName)
