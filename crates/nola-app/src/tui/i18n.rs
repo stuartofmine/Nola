@@ -352,6 +352,15 @@ impl TuiLocale {
         CATALOG[self.code()][format!("modelChoice.{key}")].as_str().unwrap_or_default()
     }
 
+    /// How a piece of work stands, from `automation_results::status`.
+    pub(crate) fn run_status(self, status: &str) -> &'static str {
+        static CATALOG: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../../shared/localization/run-status.json"))
+                .expect("valid shared run status words")
+        });
+        CATALOG[self.code()][format!("runStatus.{status}")].as_str().unwrap_or_default()
+    }
+
     /// Why a reply ended early. The engine names the reason, and every client shows these words.
     pub(crate) fn reply_ending(self, reason: &str) -> &'static str {
         self.known_reply_ending(reason).or_else(|| self.known_reply_ending("other")).unwrap_or_default()

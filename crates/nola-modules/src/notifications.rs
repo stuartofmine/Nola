@@ -1024,20 +1024,3 @@ pub fn unread_notification_scopes(store: &Store, kind: NotificationKind) -> Resu
     Ok(store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?.into_iter()
         .filter(|r| !r.is_read && r.kind == kind).map(|r| r.collapse_key).collect())
 }
-
-pub fn delete_notification(store: &Store, id: &str) -> Result<bool, StoreError> {
-    store.delete_module_record(KIND_NOTIFICATION_ITEM, id)
-}
-
-pub fn clear_notifications(store: &Store) -> Result<usize, StoreError> {
-    store.with_write_tx(|store| {
-        let records = store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?;
-        let mut deleted = 0usize;
-        for rec in records {
-            if store.delete_module_record(KIND_NOTIFICATION_ITEM, &rec.id)? {
-                deleted += 1;
-            }
-        }
-        Ok(deleted)
-    })
-}

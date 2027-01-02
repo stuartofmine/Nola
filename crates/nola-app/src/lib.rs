@@ -36,6 +36,7 @@ pub mod model_test;
 pub mod orchestrator;
 mod approval_words;
 mod automation_definition;
+mod automation_results;
 mod automation_schedule;
 pub mod relay;
 pub mod remote_host_client;

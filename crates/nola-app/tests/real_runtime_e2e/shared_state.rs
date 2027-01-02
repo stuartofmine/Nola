@@ -1504,6 +1504,12 @@ fn real_phone_scheduled_task_has_a_result_e2e() {
     let pump = turn(first.clone());
     let asked = next(&pump, &["local_model_request"]);
     assert_eq!(observed("monday")["phase"], "admitted");
+    // Every page that lists the task sees that it runs, and where.
+    let task = || app.native("automation", json!({"locale": "en", "command": {"type": "definition", "command": {"type": "list"}}}))["items"][0].clone();
+    let last = || task()["view"]["latestResult"].clone();
+    assert_eq!((&last()["statusText"], &last()["conversationId"]), (&json!("Running"), &json!(chat)));
+    // One row for each run of this task.
+    let history = || app.native("list_activity", json!({"automation_id": "weekly", "locale": "en"}))["entries"].clone();
     let active = app.native("active_run", json!({"conversation_id": chat}));
     assert_eq!((&active["run_id"], &active["assistant_message_id"]), (&first["run_id"], &first["assistant_message_id"]));
     let window = app.native("load_conversation_projection_window_v1", json!({"conversation_id": chat, "limit": 8, "content_byte_limit": 4096}));
@@ -1517,6 +1523,8 @@ fn real_phone_scheduled_task_has_a_result_e2e() {
     pump.respond(&json!({"request_id": again["request_id"], "kind": "completed", "content": "Three changes were merged."}));
     assert_eq!(next(&pump, &["turn_completed", "turn_failed"])["status"], "completed");
     assert_eq!(app.native("active_run", json!({"conversation_id": chat})), Value::Null);
+    // The run ended with its turn. Nobody has to ask for that.
+    assert_eq!((&row("monday")["status"], &last()["statusText"]), (&json!("completed"), &json!("Completed")));
     let receipt = result("monday");
     assert_eq!(receipt["terminal"]["result"]["value"]["kind"], "answered", "{receipt}");
     // The result is told once, however often the phone asks for it.
@@ -1524,6 +1532,11 @@ fn real_phone_scheduled_task_has_a_result_e2e() {
     let told = || app.native("notifications_take", json!({"since_ms": 0, "locale": "en"}));
     assert_eq!((told()["unread_count"].clone(), &told()["alerts"][0]["body"]), (json!(1), &json!("Automation \"Weekly\" completed.")), "{}", told());
     assert_eq!((&row("monday")["status"], &row("monday")["lease_token"]), (&json!("completed"), &Value::Null));
+    assert_eq!((&last()["statusText"], &last()["previewText"], &last()["conversationId"]), (&json!("Completed"), &json!("Three changes were merged."), &json!(chat)));
+    let rows = app.native("list_activity", json!({"locale": "en"}))["entries"].clone();
+    let about = rows.as_array().unwrap().iter().filter(|row| row["conversation_id"] == chat).collect::<Vec<_>>();
+    assert_eq!((about.len(), &about[0]["section"], &about[0]["summary"]), (1, &json!("outcome"), &json!("Three changes were merged.")), "{rows:#}");
+    assert_eq!(about[0]["actions"][1]["command"]["type"], "notifications_mark_read");
     // The same claim cannot start a second turn.
     let repeat = turn(json!({"conversation_id": "elsewhere", "automation_lease": first["automation_lease"]}));
     assert_eq!(next(&repeat, &["turn_completed", "turn_failed"])["kind"], "turn_failed");
@@ -1541,6 +1554,12 @@ fn real_phone_scheduled_task_has_a_result_e2e() {
     assert_eq!(next(&pump, &["turn_completed", "turn_failed"])["cancelled"], true);
     assert_eq!(result("tuesday")["terminal"]["result"]["value"]["kind"], "cancelled");
     assert_eq!(row("tuesday")["status"], "cancelled");
+    // Stopped by the person, and a source without news: both are in the history, and neither is a failure.
+    let news = claim("news");
+    assert_eq!(app.native("observe_automation_worker", json!({"lease": news["automation_lease"], "observation": {"kind": "skipped"}})), true);
+    let words = history().as_array().unwrap().iter().map(|row| row["status_text"].as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(words.into_iter().collect::<Vec<_>>(), ["Completed", "Nothing new", "Stopped"]);
+    assert_eq!((last()["statusText"].clone(), told()["unread_count"].clone()), (json!("Nothing new"), json!(1)));
     assert_eq!(app.native("request_run_cancellation", stop)["disposition"], "already_terminal");
 
     // The app was closed after the claim and before the turn. The late worker gets nothing, and the run is claimed again.
@@ -1561,6 +1580,7 @@ fn real_phone_scheduled_task_has_a_result_e2e() {
     next(&pump, &["local_model_request"]);
     let checkpoint = format!("embedded_turn:{chat}");
     let mut left = app.store.get_kv(&checkpoint).unwrap().unwrap();
+    let running = row("wednesday");
     app.native("request_run_cancellation", json!({"input": {
         "conversation_id": chat, "expected_run_id": third["run_id"], "assistant_message_id": third["assistant_message_id"], "cancellation_id": "end",
     }}));
@@ -1571,8 +1591,17 @@ fn real_phone_scheduled_task_has_a_result_e2e() {
         app.store.delete_kv(&key).unwrap();
     }
     let mut state = app.store.get_kv("automation_exec_state:wednesday").unwrap().unwrap();
-    state["terminal"] = Value::Null;
+    (state["terminal"], state["receipt"]) = (Value::Null, Value::Null);
     app.store.set_kv("automation_exec_state:wednesday", &state).unwrap();
+    app.store.put_module_record("automation_run", "wednesday", &running).unwrap();
+    app.native("notifications_mark_read", json!({"conversation_id": chat}));
+    // Another run was claimed this morning and never began. One whose claim has just run out can still be taken up.
+    for (id, ago) in [("saturday", 7_200_000), ("sunday", 1_000)] {
+        claim(id);
+        let mut record = row(id);
+        record["lease_until_ms"] = json!(nola_types::now_ms() - ago);
+        app.store.put_module_record("automation_run", id, &record).unwrap();
+    }
     left["host_worker_pid"] = json!(i32::MAX - 1);
     app.store.set_kv(&checkpoint, &left).unwrap();
     assert_eq!(result("wednesday"), Value::Null);
@@ -1581,11 +1610,141 @@ fn real_phone_scheduled_task_has_a_result_e2e() {
     let opened = unsafe { nola_app::ffi::nola_core_application_open(path.as_ptr(), path.len()) };
     assert!(!opened.is_null());
     unsafe { nola_app::ffi::nola_core_application_free(opened) };
+    assert_eq!(row("wednesday")["status"], "failed");
+    assert_eq!((&row("saturday")["status"], &row("sunday")["status"]), (&json!("launch_failed"), &json!("running")));
     assert_eq!(result("wednesday")["terminal"]["result"]["value"]["kind"], "incomplete");
     let news = told();
     let failed = news["alerts"].as_array().unwrap().iter().find(|n| n["kind"] == "automation_failed").unwrap_or_else(|| panic!("{news:#}"));
     assert!(news["unread_count"] == 2 && failed["body"].as_str().unwrap().starts_with("Automation \"Weekly\" failed: "), "{news:#}");
     assert_eq!(row("wednesday")["status"], "failed");
+    // It asks for the person until the notice is read, and says why in their language. One notice tells of both runs.
+    let latest = |locale: &str| app.native("list_activity", json!({"automation_id": "weekly", "locale": locale}))["entries"].as_array().unwrap().iter()
+        .find(|row| row["run_id"] == "saturday").cloned().unwrap();
+    assert_eq!((&latest("zh-Hans")["section"], &latest("zh-Hans")["status_text"]), (&json!("attention"), &json!("未完成")));
+    assert_eq!(latest("zh-Hans")["summary"], "Nola 在回复完成前关闭了。");
+    app.native("notifications_mark_read", json!({"all": true}));
+    assert_eq!((&latest("en")["section"], &latest("en")["status_text"]), (&json!("outcome"), &json!("Incomplete")));
+
+    // A task for one time is done after it ran on the phone, also when it could not begin.
+    app.native("automation", json!({"command": {"type": "definition", "command": {"type": "create", "input": {
+        "id": "once", "name": "Once", "one_shot": true, "run_at_ms": nola_types::now_ms() - 1, "prompt": "Remind me", "workspace_root": "/", "enabled": true,
+        "approvedCapabilities": ["files"], "authorizationApproved": true,
+    }}}}));
+    run(json!({"type": "enqueue", "input": {"id": "once-1", "automation_id": "once", "occurrence_key": "once-1", "trigger": "schedule"}}));
+    assert_eq!(run(json!({"type": "claim", "input": {"run_id": "once-1", "worker_id": "phone", "lease_token": "secret"}})), true);
+    app.native("observe_automation_worker", json!({"lease": {"occurrence_id": "once-1", "worker_id": "phone", "lease_token": "secret"},
+        "observation": {"kind": "launch_failed", "detail": "no model is set up for this task"}}));
+    let once = app.native("automation", json!({"locale": "zh-Hans", "command": {"type": "definition", "command": {"type": "list"}}}))["items"].as_array().unwrap().iter()
+        .find(|item| item["id"] == "once").cloned().unwrap();
+    assert_eq!((&once["view"]["enabled"], &once["view"]["latestResult"]["previewText"]), (&json!(false), &json!("这个任务还没有可用的模型。")), "{once:#}");
+    // Switched on again it would run at once, at a time that nobody asked for. With a new time it waits for that.
+    let task = |command: Value| nola_app::daemon::dispatch_command(&app.store, &app.suite, "automation", &json!({"locale": "zh-Hans", "command": {"type": "definition", "command": command}}));
+    assert_eq!(task(json!({"type": "resume", "id": "once"})).unwrap_err(), ("schedule_in_past", "这个任务的时间已经过了，请重新选择时间。".into()));
+    let again = task(json!({"type": "update", "id": "once", "record": {"enabled": true, "run_at_ms": nola_types::now_ms() + 60_000}})).unwrap();
+    assert_eq!(again["enabled"], true, "{again:#}");
+    // An editor that was open meanwhile does not write over it, and the reader learns why.
+    assert_eq!(task(json!({"type": "update_if_revision", "id": "once", "expected_revision": 1, "record": {"name": "Old"}})).unwrap_err(),
+        ("revision_conflict", "这个任务已在别处修改，请关闭后重新打开。".into()));
+}
+
+/// The iPhone app once kept when to run inside a data source. Its library opens with tasks of their own, which the
+/// phone runs at their time or when it wakes late, and which read only the source that was chosen for them.
+#[test]
+fn real_phone_schedules_become_tasks_e2e() {
+    let app = App::new();
+    let (daily, paused, plain, gone) = ("11111111-1111-4111-8111-11111111111A", "22222222-2222-4222-8222-22222222222B", "33333333-3333-4333-8333-33333333333C", "44444444-4444-4444-8444-44444444444D");
+    let source = |id: &str, name: &str, enabled: bool, schedule: Value| {
+        let mut saved = json!({"id": id, "url": "https://example.com/feed"});
+        saved.as_object_mut().unwrap().extend(schedule.as_object().cloned().unwrap());
+        let step = |command: Value| app.native("data_source", json!({"command": command}));
+        step(json!({"type": "create_draft", "input": {
+            "id": id, "name": name, "kind": "http", "access_policy": "conversation_opt_in",
+            "configuration": {"connector_id": "ios.url-fetcher", "location_kind": "http_url", "location": "https://example.com/feed",
+                "parameters": {"metadataJSON": json!({"owner": "ios.url_fetcher", "source": saved}).to_string()}, "secret_references": []},
+        }}));
+        let token = step(json!({"type": "request_validation", "id": id}))["validation"]["validation_token"].clone();
+        step(json!({"type": "record_validation", "id": id, "validation_token": token, "result": {"status": "succeeded", "contract": {}}}));
+        step(json!({"type": "set_default_enabled", "id": id, "enabled": enabled}));
+    };
+    source(daily, "News", true, json!({"scheduleFrequency": "daily", "scheduledTimeISO": "07:30", "userPrompt": "What is new?", "preferredModel": "small"}));
+    source(paused, "Papers", false, json!({"scheduleFrequency": "weekly", "scheduledTimeISO": "08:00", "scheduledWeekday": 2}));
+    source(plain, "Blog", true, json!({}));
+    // The old app wrote a task when it ran one, also for a schedule that is no more.
+    let definition = |command: Value| app.native("automation", json!({"command": {"type": "definition", "command": command}}));
+    for id in [daily, gone] {
+        definition(json!({"type": "upsert", "input": {"id": id, "name": "Old", "schedule_format": "ios.scheduled_url_report", "enabled": true,
+            "execution_spec": {"kind": "agent", "spec": {"prompt": "Old", "context_refs": []}}}}));
+    }
+    // Android kept its schedule in a text that only it could read.
+    let android = |id: &str, kept: Value| definition(json!({"type": "upsert", "input": {"id": id, "name": id, "schedule_format": "nola.android.scheduled_action.v1", "enabled": true,
+        "metadata_json": kept.to_string(), "execution_spec": {"kind": "agent", "spec": {"prompt": "Look it up", "context_refs": [],
+            "execution_scope": {"kind": "device_local", "host_id": "android-device:1"}}}}}));
+    android("sunday", json!({"url": "", "format": "agent", "frequency": "weekly", "scheduled_time": "18:05", "weekday": 7, "timezone": "Asia/Tokyo"}));
+    android("gone-by", json!({"url": "", "format": "agent", "frequency": "once", "scheduled_time": "2026-01-02T09:00:00+09:00", "weekday": null, "timezone": "Asia/Tokyo"}));
+    android("by-hand", json!({"url": "", "format": "agent", "frequency": "none", "scheduled_time": null, "weekday": null, "timezone": "UTC"}));
+    let reopen = || {
+        let path = app.suite.user_home.as_ref().unwrap().join("chat.db");
+        let path = path.to_str().unwrap();
+        let opened = unsafe { nola_app::ffi::nola_core_application_open(path.as_ptr(), path.len()) };
+        assert!(!opened.is_null());
+        unsafe { nola_app::ffi::nola_core_application_free(opened) };
+    };
+    reopen();
+    let tasks = || definition(json!({"type": "list", "locale": "en", "timezone": "Asia/Tokyo"}))["items"].as_array().unwrap().iter()
+        .map(|task| (task["id"].as_str().unwrap().to_owned(), task.clone())).collect::<std::collections::BTreeMap<_, _>>();
+    let listed = tasks();
+    assert_eq!(listed.keys().collect::<Vec<_>>(), [daily, paused, "by-hand", "gone-by", "sunday"]);
+    let view = |id: &str| tasks()[id]["view"].clone();
+    assert_eq!((&view("sunday")["scheduleText"], &view("sunday")["userPrompt"], &view("sunday")["overdue_at_ms"]), (&json!("Every Sunday at 18:05"), &json!("Look it up"), &Value::Null));
+    assert!(view("sunday")["next_scheduled_at_ms"].is_i64() && view("gone-by")["enabled"] == false && view("by-hand")["frequency"] == "manual", "{listed:#?}");
+    assert_eq!((&view(daily)["name"], &view(daily)["userPrompt"], &view(daily)["scheduleText"], &view(daily)["enabled"]),
+        (&json!("News"), &json!("What is new?"), &json!("Every day at 07:30"), &json!(true)));
+    assert_eq!((&view(paused)["scheduleText"], &view(paused)["enabled"], &view(paused)["next_scheduled_at_ms"]), (&json!("Every Monday at 08:00"), &json!(false), &Value::Null));
+    assert_eq!(listed[daily]["execution_spec"]["spec"]["model_selection"], "small");
+    // To pause a task, the old app switched its source off.
+    assert_eq!(app.store.get_module_record::<Value>("data_source", paused).unwrap().unwrap()["default_enabled"], true);
+    // It follows the clock of the phone, and waits for its next time.
+    let day = 24 * 3_600_000;
+    let next = view(daily)["next_scheduled_at_ms"].as_i64().unwrap_or_else(|| panic!("{}", view(daily)));
+    assert_eq!(next.rem_euclid(day), (22 * 60 + 30) * 60_000);
+    assert_eq!(view(daily)["overdue_at_ms"], Value::Null);
+
+    // The phone slept through several mornings. Only the last of them is made up for, and a run settles it.
+    let mut old = app.store.get_module_record::<Value>("automation", daily).unwrap().unwrap();
+    old["updated_at_ms"] = json!(next - 3 * day);
+    app.store.put_module_record("automation", daily, &old).unwrap();
+    assert_eq!(view(daily)["overdue_at_ms"], next - day);
+    let run = |command: Value| app.native("automation", json!({"command": {"type": "run", "command": command}}));
+    let claim = |task: &str, id: &str| {
+        run(json!({"type": "enqueue", "input": {"id": id, "automation_id": task, "occurrence_key": id, "trigger": "schedule", "scheduled_for_ms": next - day}}));
+        assert_eq!(run(json!({"type": "claim", "input": {"run_id": id, "worker_id": "phone", "lease_token": "secret"}})), true);
+    };
+    claim(daily, "morning");
+    let readable = |run: &str| app.native("data_source", json!({"command": {"type": "device_tools", "input": {
+        "conversation_id": format!("automation:{run}:conversation"), "platform": "ios", "available": [daily, paused, plain], "model": null, "host_id": null,
+        "call": {"name": "data_source_query", "arguments": {}}, "capabilities": [],
+    }}}))["output"].to_string();
+    assert!(readable("morning").contains("News") && !readable("morning").contains("Blog"), "{}", readable("morning"));
+    app.native("observe_automation_worker", json!({"lease": {"occurrence_id": "morning", "worker_id": "phone", "lease_token": "secret"}, "observation": {"kind": "skipped"}}));
+    assert_eq!(view(daily)["overdue_at_ms"], Value::Null);
+
+    // A new task may read the same source, and has an id of its own. A change keeps what the person did not touch.
+    let spec = |id: &str| json!({"kind": "agent", "spec": {"prompt": "Look", "execution_scope": {"kind": "device_local", "host_id": "ios-local"}, "permission_profile": "cautious",
+        "model_selection": "use_current_default_at_admission", "context_refs": [{"kind": "web_source", "id": id}], "skill_refs": []}});
+    definition(json!({"type": "create", "id": "second", "record": {"name": "Second", "format": "agent", "userPrompt": "Look", "frequency": "hourly", "time": "00:15", "timezone": "local",
+        "one_shot": false, "oneShot": false, "run_at_ms": null, "runAtMs": null, "schedule_format": "ios.scheduled_url_report", "enabled": true, "execution_spec": spec(plain)}}));
+    claim("second", "other");
+    assert!(readable("other").contains("Blog") && !readable("other").contains("News"), "{}", readable("other"));
+    let at = nola_types::now_ms() + day;
+    let once = json!({"name": "Once", "userPrompt": "", "frequency": "once", "one_shot": true, "oneShot": true, "run_at_ms": at, "runAtMs": at, "enabled": true});
+    let outdated = json!({"command": {"type": "definition", "command": {"type": "update_if_revision", "id": "second", "expected_revision": 7, "record": once}}});
+    assert!(nola_app::daemon::dispatch_command(&app.store, &app.suite, "automation", &outdated).is_err());
+    definition(json!({"type": "update_if_revision", "id": "second", "expected_revision": tasks()["second"]["revision"], "record": once}));
+    assert_eq!((&view("second")["name"], &view("second")["next_scheduled_at_ms"], &view("second")["overdue_at_ms"]), (&json!("Once"), &json!(at), &Value::Null));
+    assert!(tasks()["second"]["execution_spec"] == spec(plain) && view("second")["format"] == "agent", "{}", tasks()["second"]);
+    definition(json!({"type": "pause", "id": daily}));
+    reopen();
+    assert_eq!((&view(daily)["enabled"], &view(daily)["latestResult"]["statusText"], tasks().len()), (&json!(false), &json!("Nothing new"), 6));
 }
 
 /// A long tool result is kept with its chat. A later turn, and a copy of the chat, can still read

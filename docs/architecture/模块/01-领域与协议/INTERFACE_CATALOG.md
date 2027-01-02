@@ -6,7 +6,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 
 ## Rust Host 固定路由
 
-由 [`web_server.rs`](../../../../crates/nola-app/src/web_server.rs) 中字面量 `(Method, "/路径")` 分支生成，共 153 条。带参数的路径（例如 `/api/bots/{id}`）、更早的前置分派和已配对移动端的加密载荷不在表里，不能把“未列出”解释为接口不存在。认证与方法限制以实际分支及 handler 为准。
+由 [`web_server.rs`](../../../../crates/nola-app/src/web_server.rs) 中字面量 `(Method, "/路径")` 分支生成，共 150 条。带参数的路径（例如 `/api/bots/{id}`）、更早的前置分派和已配对移动端的加密载荷不在表里，不能把“未列出”解释为接口不存在。认证与方法限制以实际分支及 handler 为准。
 
 | 方法 | 路径 |
 | --- | --- |
@@ -56,7 +56,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | POST | `/api/goals` |
 | POST | `/api/harness-plugins` |
 | GET | `/api/health` |
-| GET | `/api/home` |
 | GET | `/api/lan/hosts` |
 | GET | `/api/local-models` |
 | POST | `/api/local-models/cancel` |
@@ -102,11 +101,10 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | POST | `/api/native-browser/host/result` |
 | GET | `/api/native-browser/status` |
 | GET | `/api/notifications` |
-| POST | `/api/notifications/clear` |
-| POST | `/api/notifications/focus` |
 | GET | `/api/notifications/preferences` |
 | PATCH | `/api/notifications/preferences` |
 | POST | `/api/notifications/read` |
+| POST | `/api/notifications/take` |
 | GET | `/api/orchestration/runs` |
 | POST | `/api/orchestration/runs` |
 | GET | `/api/plugins/configuration` |
@@ -158,7 +156,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | POST | `/api/web/logout` |
 | GET | `/api/web/session` |
 | GET | `/api/workspace/directories` |
-| GET | `/api/workspace/today` |
 | GET | `/api/worktree/fanout` |
 | POST | `/api/worktree/fanout` |
 | GET | `/automations` |
@@ -174,7 +171,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 
 ## Application 顶层命令 tag
 
-由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 218 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
+由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 214 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
 
 | wire tag | 类别 |
 | --- | --- |
@@ -254,7 +251,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `list_activity` | 读取 |
 | `list_conversations` | 读取 |
 | `list_open_user_input_waits` | 读取 |
-| `list_pending_automation_executions` | 读取 |
 | `list_root_conversations` | 读取 |
 | `list_ui_surfaces` | 读取 |
 | `load_activity_detail` | 读取 |
@@ -275,7 +271,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `load_session_projection` | 读取 |
 | `load_task_child_conversation_window` | 读取 |
 | `load_task_guidance_receipt` | 读取 |
-| `load_today_facts` | 读取 |
 | `local_assistant_journal_head` | 读取 |
 | `local_assistant_run_terminal_seal` | 读取 |
 | `local_run_assistant_journal_heads` | 读取 |
@@ -290,8 +285,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `module_list` | 读取 |
 | `module_upsert` | 修改 |
 | `next_assistant_journal_content` | 读取 |
-| `notifications_clear` | 修改 |
-| `notifications_delete` | 修改 |
 | `notifications_list` | 读取 |
 | `notifications_mark_read` | 修改 |
 | `notifications_preferences_get` | 读取 |

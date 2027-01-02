@@ -7,7 +7,7 @@ use crate::web_api::{
     normalize_automation_record as project,
 };
 use chrono::Utc;
-use nola_modules::scheduler::{valid_cron_expression, KIND_AUTOMATION_STATS};
+use nola_modules::scheduler::valid_cron_expression;
 use nola_store::{Store, StoreError, StoreTx};
 use nola_types::{new_id, now_ms};
 use serde_json::{json, Value};
@@ -46,7 +46,6 @@ fn revision(record: &Value) -> u64 {
 
 fn remove(tx: &StoreTx<'_>, id: &str) -> std::result::Result<(), StoreError> {
     tx.delete_module_record(KIND, id)?;
-    tx.delete_module_record(KIND_AUTOMATION_STATS, id)?;
     write_automation_grants(tx, id, None)
 }
 
@@ -234,6 +233,11 @@ pub(crate) fn apply(store: &Store, id: Option<&str>, expected: Option<&Value>, c
                 Change::Delete => unreachable!(),
             };
             if !matches!(change, Change::Enable(_) | Change::Approve { .. }) { validate_schedule(&next)?; }
+            // It would run at once, at a time that nobody asked for.
+            let once = |task: &Value| task.bool_any(&["one_shot", "oneShot"]) == Some(true) && task.i64_any(&["run_at_ms", "runAtMs"]).is_some_and(|at| at <= now_ms());
+            if next["enabled"] == true && once(&next) && old.is_some_and(|task| task["enabled"] == false && once(task)) {
+                return Err(("schedule_in_past", "the time of this task is over".into()));
+            }
             Ok(finish(next, old, &id, now_ms(), approve, revoke))
         };
         let next = match prepare() { Ok(v) => v, Err(e) => return Ok(Err(e)) };
@@ -317,6 +321,91 @@ pub(crate) fn reconcile(store: &Store, layers: &[&Value]) -> Result<Value> {
     }).storage_err()??;
     clear_sessions(store, clear);
     Ok(Value::Array(result))
+}
+
+/// Earlier versions of the phone apps kept when a task runs where Core did not look: the iPhone inside the data source,
+/// Android in a text of its own. Each becomes a task that Core can read. It keeps the id, so its history stays with it.
+pub(crate) fn adopt_phone_schedules(store: &Store) -> std::result::Result<(), StoreError> {
+    const ADOPTED: &str = "phone_schedules_adopted";
+    if store.get_kv(ADOPTED)?.is_some() { return Ok(()); }
+    store.with_write_tx(|tx| {
+        let now = now_ms();
+        let left: Vec<Value> = tx.list_module_records::<Value>(KIND)?.into_iter()
+            .filter(|task| task["schedule_format"] == "ios.scheduled_url_report" && task.str_non_empty(&["frequency"]).is_none()).collect();
+        let mut kept = HashSet::new();
+        for mut record in tx.list_module_records::<Value>("data_source")? {
+            let Some(id) = record["id"].as_str().filter(|_| record["deleted_at_ms"].is_null()).map(str::to_owned) else { continue };
+            let id = id.as_str();
+            let Some(source) = record.pointer("/configuration/parameters/metadataJSON").and_then(Value::as_str)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok()).filter(|meta| meta["owner"] == "ios.url_fetcher")
+                .map(|mut meta| meta["source"].take()) else { continue };
+            let frequency = source.str_or(&["scheduleFrequency"], "");
+            let time = source.str_non_empty(&["scheduledTimeISO"]);
+            let cron = source.str_or(&["scheduleCron", "cron"], "").trim();
+            let run_at = source["scheduledDate"].as_str().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.timestamp_millis());
+            let complete = match frequency {
+                "daily" | "weekdays" | "weekly" | "monthly" | "hourly" => time.is_some(),
+                "once" => run_at.is_some(),
+                "custom_cron" => valid_cron_expression(cron),
+                "every_5m" | "every_15m" | "every_30m" | "manual" => true,
+                _ => false,
+            };
+            if !complete { continue; }
+            let prompt = source.str_or(&["userPrompt"], "").trim();
+            // Its time has passed while the old version still had to run it, or it has run.
+            let over = frequency == "once" && run_at.is_some_and(|at| at <= now);
+            let mut task = json!({
+                "id": id, "name": record["name"], "format": "agent", "userPrompt": prompt, "frequency": frequency, "timezone": "local",
+                "enabled": record.bool_any(&["default_enabled", "enabled"]).unwrap_or(true) && !over,
+                "schedule_format": "ios.scheduled_url_report",
+                "execution_spec": {"kind": "agent", "spec": {
+                    "prompt": prompt, "execution_scope": {"kind": "device_local", "host_id": "ios-local"}, "permission_profile": "cautious",
+                    "model_selection": source.str_non_empty(&["preferredModel"]).unwrap_or("use_current_default_at_admission"),
+                    "context_refs": [{"kind": "web_source", "id": id}], "skill_refs": [],
+                }},
+            });
+            if let Some(time) = time { task["time"] = json!(time); }
+            if frequency == "weekly" { task["weekday"] = source["scheduledWeekday"].clone(); }
+            if frequency == "custom_cron" { task["cron"] = json!(cron); }
+            if frequency == "once" { (task["one_shot"], task["oneShot"], task["run_at_ms"], task["runAtMs"]) = (json!(true), json!(true), json!(run_at), json!(run_at)); }
+            tx.put_module_record(KIND, id, &finish(task, left.iter().find(|task| task["id"] == id), id, now, false, false))?;
+            kept.insert(id.to_owned());
+            // Pausing the task had switched its source off as well.
+            if record["default_enabled"] == false {
+                (record["default_enabled"], record["revision"], record["updated_at_ms"]) = (json!(true), json!(revision(&record) + 1), json!(now));
+                tx.put_module_record("data_source", id, &record)?;
+            }
+        }
+        // The person had deleted these. Their runs stay in the history.
+        for id in left.iter().filter_map(|task| task["id"].as_str()).filter(|id| !kept.contains(*id)) { remove(tx, id)?; }
+        for task in tx.list_module_records::<Value>(KIND)? {
+            if task["schedule_format"] != "nola.android.scheduled_action.v1" || task.str_non_empty(&["frequency"]).is_some() { continue; }
+            let (Some(id), Some(next)) = (task["id"].as_str(), android_schedule(&task, now)) else { continue };
+            tx.put_module_record(KIND, id, &finish(next, Some(&task), id, now, false, false))?;
+        }
+        tx.set_kv(ADOPTED, &json!(true))
+    })
+}
+
+fn android_schedule(task: &Value, now: i64) -> Option<Value> {
+    let kept: Value = serde_json::from_str(task["metadata_json"].as_str()?).ok()?;
+    let at = kept.str_or(&["scheduled_time"], "");
+    let frequency = Some(kept.str_or(&["frequency"], "none")).filter(|name| *name != "none").unwrap_or("manual");
+    let run_at = chrono::DateTime::parse_from_rfc3339(at).ok().filter(|_| frequency == "once").map(|at| at.timestamp_millis());
+    let mut next = task.clone();
+    for (key, value) in [
+        ("format", json!(canonical_automation_format(kept["format"].as_str()))), ("url", kept["url"].clone()),
+        ("frequency", json!(frequency)), ("timezone", json!(kept.str_or(&["timezone"], "local"))),
+        ("userPrompt", task["execution_spec"]["spec"]["prompt"].clone()), ("cron", kept["cron"].clone()),
+        // It counted the days from Monday.
+        ("weekday", json!(kept["weekday"].as_i64().filter(|day| (1..=7).contains(day)).map(|day| day % 7 + 1))),
+        ("one_shot", json!(frequency == "once")), ("oneShot", json!(frequency == "once")),
+        ("run_at_ms", json!(run_at)), ("runAtMs", json!(run_at)),
+    ] { next[key] = value; }
+    if frequency != "once" && !at.is_empty() { next["time"] = json!(at); }
+    // Its time has passed while the old version still had to run it, or it has run.
+    if frequency == "once" && run_at.is_none_or(|at| at <= now) { next["enabled"] = json!(false); }
+    Some(next)
 }
 
 pub(crate) fn response(store: &Store, raw: &Value) -> Value {

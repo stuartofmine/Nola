@@ -78,7 +78,7 @@ pub use memory::{
     MemorySearchFilter, MemorySensitivity, MemoryWorker,
 };
 pub use notifications::{
-    clear_notifications, delete_notification, dispatch_notification, list_notifications,
+    dispatch_notification, list_notifications,
     load_notification_preferences, mark_notifications_read, normalize_locale,
     patch_notification_preferences, settle_notification, unread_notification_scopes,
     NotificationAlerts, NotificationCandidate, NotificationKind, NotificationPage,
@@ -90,10 +90,7 @@ pub use rooms_peers::{
     join_room, list_active_room_experts, parse_expert_mentions,
     rejoin_room, RoomRuntime,
 };
-pub use scheduler::{
-    automation_stats_summary,
-    AutomationScheduler,
-};
+pub use scheduler::AutomationScheduler;
 pub use skills::{install_github_skill, search_github_skills, SkillSkipTool};
 pub use updater::{
     check_for_update, current_update_target, download_update_package,

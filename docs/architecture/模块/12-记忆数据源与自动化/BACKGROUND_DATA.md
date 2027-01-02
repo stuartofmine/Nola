@@ -106,6 +106,18 @@ AgentSpec 的 `execution_scope` 显式区分 `local_workspace {root}` 与
 workspace 从实际 project_dir 生成 witness。此范围标识不授予资源权限，工具仍须执行
 具体 toolPlan、native Host 与资源授权检查。
 
+**各端共用的任务与历史**：任务定义、到期时间、结果和历史都只在 Core 的数据库里，iPhone 与 Android 不再另存副本。
+
+- 列表：`definition / list` 带 `locale` 与 `timezone`，每条返回 `view`。`scheduleText`、`latestResult.statusText` 是读者语言的成文句子，
+  客户端直接显示。`next_scheduled_at_ms` 是下一次时间；`overdue_at_ms` 是设备睡眠期间错过、尚未运行的时间。
+- 手机只负责到点叫醒：iPhone 用后台任务（`Scheduler.swift`），Android 用 WorkManager（`TaskScheduler.kt`）。醒来后运行所有 `overdue_at_ms`
+  不为空的任务，再请求下一次叫醒。没有网络时不启动，任务保持到期，联网后补跑。系统时钟或时区改变时重新安排。
+- 任务的时区为 `local` 时跟随手机；在别处创建、指定了时区的任务保留该时区，时区与读者不同时 `scheduleText` 会写明。
+- 一次性任务完成后由 Core 关闭。时间已过的一次性任务不能直接重新打开（`schedule_in_past`），必须同时给出新时间。
+- 保存带 `expected_revision`。任务在别处改过时返回 `revision_conflict` 和读者语言的说明，不覆盖对方的修改。
+- 历史就是活动页按 `automation_id` 过滤的列表，没有第二份运行记录。
+- 旧版手机的任务（iPhone 存在数据源里，Android 存在自己的元数据里）在第一次打开时由 `adopt_phone_schedules` 转成普通任务，保留原 ID，历史不断开。
+
 **A08 衔接**：共享三路 typed 恢复主干已进入实现，详见 RECOVERY_AND_AUTHORITY 的
 “未知副作用的唯一恢复决策”。A10 类型阻断解决后已恢复工作；跨端入口、旧旁路删除及
 完整故障验收尚未完成，不能声称 A08 已收口。
@@ -182,8 +194,9 @@ Mac 初次自动化与恢复共用 `MacAgentHostRuntime`，不再由 Scheduler r
   原子写 receipt 与待通知记录，occurrence 状态为 reconciled；业务六态保留在 seal。
 - `ObserveAutomationWorker` 只记录当前 worker 的 exited/disconnected/launch_failed 事实。
   旧 `AutomationRunCommand::Finish` / Store finish authority 已删除。
-- `ListPendingAutomationExecutions { after_occurrence_id, limit }` 以 ID keyset 分页列出还没有结束的记录，
-  limit 1...256。通知在协调时由 Core 写入收件箱，客户端不再回报是否送达。
+- 运行结束只在一处写：会话封存时 Core 自己协调 occurrence，并写任务的 `latestResult`、历史与通知
+  （`nola-modules/src/scheduler.rs` 的 `record_run_end`）。客户端不再轮询未结束的记录，也不回报是否送达；
+  `ReconcileAutomationExecution` 只用于补上进程中断后遗漏的协调，重复调用结果不变。
 - 定义新增必填 Domain `AutomationExecutionSpec`，单独存储 execution_spec_json；
   prompt/workspace_root/permission_profile/model_selection/context_refs/skill_refs 随定义 revision CAS。
   私有 metadata 不是授权来源。首次准入核 typed Host witness 与定义一致，并检查唯一实际 User item

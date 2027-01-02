@@ -1274,7 +1274,6 @@ impl ToolHandler for AutomationManageTool {
                 };
                 match self.suite.store.with_write_tx(|tx| {
                     let deleted = tx.delete_module_record(KIND_AUTOMATION, id)?;
-                    tx.delete_module_record(crate::scheduler::KIND_AUTOMATION_STATS, id)?;
                     write_automation_grants(tx, id, None)?;
                     Ok(deleted)
                 }) {

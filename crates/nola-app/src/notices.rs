@@ -18,7 +18,7 @@ use crate::tui::i18n::TuiLocale;
 
 const WAITS: [Kind; 2] = [Kind::ApprovalRequired, Kind::QuestionPending];
 /// How a turn ended, in each of its forms.
-const ENDINGS: [&str; 3] = ["chat_assistant", "turn_failed", "run_error"];
+pub(crate) const ENDINGS: [&str; 3] = ["chat_assistant", "turn_failed", "run_error"];
 const DETAIL_CHARS: usize = 240;
 
 /// The chat that a terminal of this process shows to the person right now.
@@ -71,7 +71,7 @@ pub(crate) fn waits_no_more(tx: &StoreTx<'_>, conversation: &str) -> Result<(), 
 }
 
 /// The status of an ended turn, and what tells more about it.
-fn ending(event: &SessionEvent) -> (&str, &'static str, String) {
+pub(crate) fn ending(event: &SessionEvent) -> (&str, &'static str, String) {
     let said = |keys: &[&str]| event.payload.str_any(keys).unwrap_or_default();
     match event.payload.str_any(&["status"]).unwrap_or(if event.kind == "chat_assistant" { "completed" } else { "failed" }) {
         "incomplete" => ("incomplete", "reason", said(&["stop_reason"]).to_owned()),
@@ -111,27 +111,6 @@ fn tell_ended(
     })
 }
 
-/// Tell of a scheduled task that a device ran. `failure` is why it did not get done, when its chat does not know.
-pub(crate) fn task_ended(tx: &StoreTx<'_>, run: &Value, conversation: Option<&str>, failure: Option<&str>) -> Result<(), StoreError> {
-    let end = conversation.filter(|_| failure.is_some()).map(|chat| tx.last_event(chat, &ENDINGS)).transpose()?.flatten();
-    let (field, detail) = match &end {
-        Some(end) => { let (_, field, detail) = ending(end); (field, detail) }
-        None => ("detail", short(failure.unwrap_or_default())),
-    };
-    let (id, automation) = (run.str_or(&["id"], ""), run.str_or(&["automation_id"], ""));
-    let definition = tx.get_module_record::<Value>("automation", automation)?.unwrap_or_default();
-    nola_modules::notifications::dispatch_in_tx(tx, NotificationCandidate {
-        kind: if failure.is_some() { Kind::AutomationFailed } else { Kind::AutomationCompleted },
-        dedupe_key: format!("automation:{automation}:{id}"), collapse_key: format!("automation:{automation}"),
-        conversation_id: conversation.map(str::to_owned), run_id: Some(id.to_owned()),
-        params: BTreeMap::from([
-            ("title".into(), definition.str_or(&["name"], automation).to_owned()),
-            (field.into(), detail),
-        ]),
-        duration_secs: None,
-    })
-}
-
 /// A record names a tool or a reason. The reader sees it in their language.
 fn words(record: &NotificationRecord, locale: &str) -> Option<String> {
     let locale = TuiLocale::from_lang_str(locale);
@@ -139,7 +118,9 @@ fn words(record: &NotificationRecord, locale: &str) -> Option<String> {
         let label = locale.tool_label(tool);
         return Some(record.params.get("target").map_or_else(|| label.to_owned(), |target| format!("{label} · {target}")));
     }
-    record.params.get("reason").map(|reason| locale.reply_ending(reason).to_owned())
+    if let Some(reason) = record.params.get("reason") { return Some(locale.reply_ending(reason).to_owned()); }
+    let failed = matches!(record.kind, Kind::AutomationFailed | Kind::RunFailed);
+    record.params.get("detail").filter(|_| failed).map(|why| crate::reasons::explain(why, locale))
 }
 
 pub(crate) fn list(store: &Store, locale: Option<&str>, unread_only: bool, tier: Option<NotificationTier>, limit: usize) -> Result<(Vec<RenderedNotification>, usize), StoreError> {

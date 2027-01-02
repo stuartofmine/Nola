@@ -2543,14 +2543,13 @@ impl Store {
         rows.into_iter().map(|raw| Ok(serde_json::from_str(&raw)?)).collect()
     }
 
-    /// The runs that have no end yet.
-    pub fn pending_automation_ids(&self, after: Option<&str>, limit: u64) -> Result<Vec<String>, StoreError> {
-        self.read_vec(
-            "SELECT id FROM module_records WHERE kind = 'automation_run' AND id > ?1
-               AND coalesce(json_extract(json, '$.status'), 'queued') IN ('queued','pending','running')
-             ORDER BY id LIMIT ?2",
-            params![after.unwrap_or_default(), limit.min(i64::MAX as u64)], |row| row.get(0),
-        )
+    /// The runs that began and have no end yet.
+    pub fn unfinished_automation_runs(&self) -> Result<Vec<Value>, StoreError> {
+        let rows = self.read_vec(
+            "SELECT json FROM module_records WHERE kind = 'automation_run' AND json_extract(json, '$.status') = 'running' ORDER BY id",
+            [], |row| row.get::<_, String>(0),
+        )?;
+        rows.into_iter().map(|raw| Ok(serde_json::from_str(&raw)?)).collect()
     }
 
     /// Polling requires identifiers only. Do not deserialize past job payloads,

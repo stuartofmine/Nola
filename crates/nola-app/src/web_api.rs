@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use nola_modules::scheduler::{ automation_stats_summary, next_scheduled_at_ms_for_raw, parse_automation_value, };
+use nola_modules::scheduler::{next_scheduled_at_ms_for_raw, parse_automation_value};
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
 use nola_types::{new_id, now_ms, presentation::ConversationShelf, PermissionProfile, Session};
@@ -2300,7 +2300,10 @@ pub fn compute_automation_authorization_fingerprint(record: &Value) -> String {
     }).to_string().as_bytes())
 }
 
-pub fn normalize_automation_record(raw: &Value) -> Value {
+pub fn normalize_automation_record(raw: &Value) -> Value { normalize_automation_record_in(raw, None) }
+
+/// `zone` is the one of the device that asks. It is the time of a task that follows the clock of its device.
+pub fn normalize_automation_record_in(raw: &Value, zone: Option<&str>) -> Value {
     let id = raw.str_non_empty(&["id"]).map(ToString::to_string).unwrap_or_else(new_id);
     let format = canonical_automation_format(raw.str_any(&["format"]));
     let url = if matches!(format.as_str(), "agent" | "script") { "" } else { raw.str_or(&["url", "sourceId", "path", "query"], "") };
@@ -2325,12 +2328,15 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
     let enabled = raw.bool_any(&["enabled"]).unwrap_or(true);
     let is_one_shot = raw.bool_any(&["one_shot", "oneShot"]).unwrap_or(false);
     let run_at_ms = raw.i64_any(&["run_at_ms", "runAtMs"]);
-    let next_ms = if enabled && approved {
-        parse_automation_value(raw, Path::new("."))
-            .and_then(|rec| next_scheduled_at_ms_for_raw(&rec.schedule, Utc::now(), Some(raw)))
-    } else {
-        None
-    };
+    // A phone runs its own tasks, and the person who wrote one there has allowed it.
+    let on_device = ["/executionSpec/spec/execution_scope/kind", "/execution_spec/spec/execution_scope/kind"].iter().any(|path| raw.pointer(path) == Some(&json!("device_local")));
+    let (next_ms, overdue_ms) = if enabled && (approved || on_device) {
+        let mut timed = std::borrow::Cow::Borrowed(raw);
+        if let Some(zone) = zone.filter(|_| timezone == "local") { timed.to_mut()["timezone"] = json!(zone); }
+        let now = Utc::now();
+        let next = parse_automation_value(&timed, Path::new(".")).and_then(|rec| next_scheduled_at_ms_for_raw(&rec.schedule, now, Some(&timed)));
+        (next, nola_modules::scheduler::overdue_at_ms(&timed, now.timestamp_millis()))
+    } else { (None, None) };
     let mut obj = json!({
         "id": id, "name": raw.str_non_empty(&["name", "title"]).unwrap_or("Automation"), "url": url, "format": format, "userPrompt": prompt,
         "revision": raw.i64_any(&["revision"]).unwrap_or(1).max(1),
@@ -2341,7 +2347,7 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
         "latestResult": raw.get("latestResult").cloned().unwrap_or(Value::Null),
         "executionSpec": raw.get("executionSpec").cloned().unwrap_or(Value::Null),
         "nextScheduledAt": next_ms.map(ms_to_rfc3339),
-        "next_scheduled_at_ms": next_ms
+        "next_scheduled_at_ms": next_ms, "overdue_at_ms": overdue_ms
     });
     if is_one_shot {
         obj["one_shot"] = json!(true);
@@ -2365,37 +2371,4 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
     }
     if let Some(ch) = raw.str_non_empty(&["notifyChannelId", "notify_channel_id"]) { obj["notifyChannelId"] = json!(ch); }
     obj
-}
-
-pub fn build_dashboard_snapshot(suite: &ModulesSuite) -> Value {
-    let raw_items: Vec<Value> = suite.list_records("automation").unwrap_or_default();
-    let (success_count, failed_count, _) = automation_stats_summary(&suite.store);
-    // Historical stats can refer to a previous schedule or a disabled/deleted task.
-    let mut earliest_next_ms: Option<i64> = None;
-    let now = Utc::now();
-
-    let tasks: Vec<Value> = raw_items.iter().map(|item| {
-            let norm = normalize_automation_record(item);
-            let enabled = norm["enabled"].as_bool().unwrap_or(true);
-            let task_next_ms = if enabled && nola_modules::scheduler::authorized(item) {
-                parse_automation_value(item, &suite.workspace_root).and_then(|rec| next_scheduled_at_ms_for_raw(&rec.schedule, now, Some(item)))
-            } else { None };
-            if let Some(ms) = task_next_ms { earliest_next_ms = Some(match earliest_next_ms { Some(cur) => cur.min(ms), None => ms, }); }
-            json!({
-                "sourceId": norm["id"], "name": norm["name"], "format": norm["format"], "enabled": enabled,
-                "one_shot": norm.get("one_shot").and_then(Value::as_bool).unwrap_or(false),
-                "run_at_ms": norm.get("run_at_ms").cloned().unwrap_or(Value::Null),
-                "scheduleFrequency": norm["frequency"], "scheduledTimeISO": norm["time"], "scheduledWeekday": norm["weekday"],
-                "nextScheduledAt": task_next_ms.map(ms_to_rfc3339),
-                "next_scheduled_at_ms": task_next_ms,
-                "latestResult": norm["latestResult"]
-            })
-        }).collect();
-
-    let total = tasks.len();
-    let next_scheduled_iso = earliest_next_ms.map(ms_to_rfc3339);
-    json!({
-        "tasks": tasks, "stats": { "totalTasks": total, "successCount": success_count, "failedCount": failed_count,
-        "nextScheduledAt": next_scheduled_iso }, "nextScheduledAt": next_scheduled_iso, "backend": "cli-rust", "localFirst": true
-    })
 }

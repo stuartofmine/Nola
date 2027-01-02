@@ -220,7 +220,8 @@ pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_par
         "entry_count": "1", "heads_count": "1", "child_receipt_count": "0",
         "manifest_digest": manifest_digest, "seal_digest": seal_digest
     });
-    store.with_write_tx(|tx| {
+    let mut news = None;
+    let seal = store.with_write_tx(|tx| {
         if conv_id.is_empty() || run_id.is_empty() || tx.conversation_deleted(conv_id)? {
             return Err(nola_store::StoreError::Conflict("terminal owner unavailable".into()));
         }
@@ -245,13 +246,12 @@ pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_par
         }
         clear_matching_run_tx(tx,conv_id,run_id)?;
         if let Some(occ_id) = run.str_non_empty(&["automation_occurrence_id"]) {
-            let akey = format!("automation_exec_state:{occ_id}");
-            let mut obs = tx.get_kv(&akey)?.filter(Value::is_object).unwrap_or_else(|| json!({}));
-            obs["terminal"] = seal.clone();
-            tx.set_kv(&akey, &obs)?;
+            news = super::automation_run::settle(tx, occ_id, &seal)?;
         }
         Ok(seal)
-    })
+    })?;
+    super::automation_run::send(store, news);
+    Ok(seal)
 }
 
 pub(super) fn clear_matching_run_tx(

@@ -6,7 +6,9 @@ type Failure = (&'static str, String);
 
 fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&str>) -> Result<Vec<Value>, Failure> {
     let input = args.get("input").unwrap_or(args);
-    let source_filter = pick_str(&[input, args], &["source"])
+    // The history of one task holds only its runs.
+    let task_filter = pick_str(&[input, args], &["automation_id"]).filter(|id| !id.is_empty());
+    let source_filter = task_filter.map(|_| "automation").or_else(|| pick_str(&[input, args], &["source"]))
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
     let section_filter = pick_str(&[input, args], &["section"])
@@ -45,6 +47,23 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
     let include_goals = source_filter.is_none_or(|src| {
         src.eq_ignore_ascii_case("goal") || src.eq_ignore_ascii_case("background")
     });
+    // Clients show the label, ask what `confirm` holds and send `command` as it is.
+    let locale = crate::continuity::locale(pick_str(&[input, args], &["locale"]));
+    let open_conversation = |style: &str, id: &str| {
+        let mut action = crate::orchestrator::view::action("open", locale);
+        action["id"] = json!("open_conversation");
+        action["style"] = json!(style);
+        action["target_id"] = json!(id);
+        action
+    };
+    let mark_read = |id: &str| {
+        let mut action = crate::orchestrator::view::action("read", locale);
+        action["id"] = json!("mark_read");
+        action["style"] = json!("secondary");
+        action["target_id"] = json!(id);
+        action["command"] = json!({"type": "notifications_mark_read", "id": id});
+        action
+    };
     let mut entries: Vec<Value> = Vec::new();
     let mut live_interaction_conv_ids = std::collections::HashSet::<String>::new();
     let make_entry = |id: &str,
@@ -88,7 +107,6 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             "updated_at_ms": updated_ms
         })
     };
-    let locale = crate::continuity::locale(pick_str(&[input, args], &["locale"]));
     // 1. Live InteractionHub pending approvals, questions & device tools (authoritative FIFO).
     if include_interactions {
         let rt = crate::shared_conversation_runtime();
@@ -293,6 +311,9 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             entries.push(item);
         }
     }
+    // A run that needs the person is one row, not a run and a notice. It asks until its notice is read.
+    let news = crate::notices::list(store, pick_str(&[input, args], &["locale"]), true, None, usize::MAX).storage_err()?.0;
+    let mut told = std::collections::HashSet::new();
     if include_automation {
         let mut runs = std::collections::BTreeMap::new();
         for r in suite.list_records::<Value>("automation_run").storage_err()? {
@@ -307,19 +328,28 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
         }
         for (id, (run, result)) in runs {
             let auto_id = run.str_non_empty(&["automation_id","definition_id"]).or_else(||result.str_any(&["sourceId"])).unwrap_or("");
+            if task_filter.is_some_and(|task| task != auto_id) { continue; }
             let owner = run.str_non_empty(&["conversation_id","session_id"]).or_else(||result.str_any(&["conversationId"])).unwrap_or("");
             let title = result.str_non_empty(&["sourceName"]).or_else(|| run.str_non_empty(&["title","name"]))
                 .or_else(|| run["definition"].str_non_empty(&["name","title"])).unwrap_or(auto_id);
+            let status = crate::automation_results::status(
+                result.str_any(&["status"]).or_else(|| run.str_any(&["status"])).unwrap_or("completed"), result.str_any(&["failureCode"]));
+            let went_wrong = crate::automation_results::went_wrong(status);
+            // Nothing new is worth a line only in the history of automations.
+            if status == "skipped" && source_filter.is_none() { continue; }
             let text = result.str_non_empty(&["llmSummaryText","previewText"])
                 .or_else(|| run.str_any(&["summary","output","result","error"])).unwrap_or("");
-            let summary = clean_summary(text, 160);
+            let text = if went_wrong { crate::reasons::explain(text, locale) } else { text.to_owned() };
+            let summary = clean_summary(&text, 160);
             if !matches_query(title, &summary, auto_id) { continue; }
-            let status = result.str_any(&["status"]).or_else(|| run.str_any(&["status"])).unwrap_or("completed");
-            let (section, action, needs) = match status.to_ascii_lowercase().as_str() {
-                "waiting" | "waiting_input" | "waiting_for_input" | "needs_response" | "needs_user" => ("attention","reply",true),
-                "failed" | "error" => ("attention","retry",true),
-                "running" | "in_progress" | "queued" => ("running","inspect",false),
-                _ => ("outcome","open",false),
+            let notice = news.iter().find(|n| n.run_id.as_deref() == Some(id.as_str()) && n.opens == nola_modules::NotificationPage::Conversation
+                && matches!(n.kind, nola_modules::NotificationKind::AutomationFailed | nola_modules::NotificationKind::AutomationCompleted));
+            told.extend(notice.map(|n| n.id.clone()));
+            let needs = went_wrong && notice.is_some();
+            let (section, action) = match status {
+                "running" | "queued" => ("running", "inspect"),
+                _ if needs => ("attention", "open"),
+                _ => ("outcome", "open"),
             };
             let finished = result["createdAt"].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                 .map(|d| d.timestamp_millis());
@@ -328,9 +358,15 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
                 .filter(|ms| *ms > 0).or(finished).or(updated).unwrap_or_default();
             let updated = updated.unwrap_or(created);
             let mut item = make_entry(&id, &id, owner, run.str_or(&["assistant_message_id"], ""), "automation", "automation",
-                section, action, title, &summary, status, run.bool_any(&["needs_response"]).unwrap_or(needs),
+                section, action, title, &summary, status, needs,
                 section == "running", 0, 0, created, updated);
             item["automation_id"] = json!(auto_id);
+            if let Some(notice) = notice {
+                item["notification_id"] = json!(notice.id);
+                let mut actions = vec![mark_read(&notice.id)];
+                if !owner.is_empty() { actions.insert(0, open_conversation("primary", owner)); }
+                item["actions"] = json!(actions);
+            }
             if detail == Some(id.as_str()) { item["result_text"] = json!(text); }
             entries.push(item);
         }
@@ -379,14 +415,6 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             || src.eq_ignore_ascii_case("background")
             || src.eq_ignore_ascii_case("orchestration")
     });
-    // Clients show the label, ask what `confirm` holds and send `command` as it is.
-    let open_conversation = |style: &str, id: &str| {
-        let mut action = crate::orchestrator::view::action("open", locale);
-        action["id"] = json!("open_conversation");
-        action["style"] = json!(style);
-        action["target_id"] = json!(id);
-        action
-    };
     if include_orchestration {
         let runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(store, Default::default(), locale);
         for run in runs {
@@ -480,9 +508,8 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             || src.eq_ignore_ascii_case("background")
     });
     if include_notifications {
-        let req_locale = pick_str(&[input, args], &["locale"]);
-        let (notifs, _) = crate::notices::list(store, req_locale, true, None, usize::MAX).storage_err()?;
-        for n in notifs {
+        for n in news {
+            if told.contains(&n.id) { continue; }
             // What a chat of this process asks and the delegated work are listed themselves.
             let asks = matches!(n.kind, nola_modules::NotificationKind::ApprovalRequired | nola_modules::NotificationKind::QuestionPending);
             if asks && n.conversation_id.as_ref().is_some_and(|id| live_interaction_conv_ids.contains(id)) { continue; }
@@ -502,12 +529,7 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             if !conv_id.is_empty() {
                 actions.push(open_conversation("primary", conv_id));
             }
-            let mut read = crate::orchestrator::view::action("read", locale);
-            read["id"] = json!("mark_read");
-            read["style"] = json!("secondary");
-            read["target_id"] = json!(n.id);
-            read["command"] = json!({"type": "notifications_mark_read", "id": n.id});
-            actions.push(read);
+            actions.push(mark_read(&n.id));
             let mut item = make_entry(
                 &format!("notif:{}", n.id),
                 &format!("notif-{}", n.id),
@@ -535,6 +557,7 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             entries.push(item);
         }
     }
+    for entry in &mut entries { entry["status_text"] = json!(locale.run_status(crate::automation_results::status(entry.str_or(&["status"], ""), None))); }
     entries.retain(|e| {
         (needs_response_filter != Some(true) || e["needs_response"] == true)
             && section_filter.is_none_or(|section| e["section"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(section)))
@@ -602,12 +625,14 @@ pub(super) fn detail(store: &Store, suite: &ModulesSuite, args: &Value) -> Resul
                 } else {
                     selected.and_then(|m| m["content"].as_str()).map(str::to_owned)
                 };
+                let status = if waiting && current {"waiting"} else if live {"running"} else {"completed"};
+                let locale = crate::continuity::locale(input.str_any(&["locale"]));
                 let entry = json!({
                     "id":id,"activity_id":id,"run_id":format!("run-{id}"),"conversation_id":id,
                     "assistant_message_id":assistant.or_else(|| selected?.get("id")?.as_str()).unwrap_or_default(),
                     "source":"conversation","title":sess.title,"created_at_ms":sess.created_at_ms,
                     "completed_at_ms":(!live).then_some(sess.updated_at_ms),
-                    "status":if waiting && current {"waiting"} else if live {"running"} else {"completed"},
+                    "status":status,"status_text":locale.run_status(status),
                     "needs_response":waiting && current,"is_current":current,
                     "section":if waiting && current {"attention"} else if live {"running"} else {"outcome"},
                 });
@@ -626,6 +651,10 @@ pub(super) fn detail(store: &Store, suite: &ModulesSuite, args: &Value) -> Resul
         e["run_id"] == run && conversation.is_none_or(|id| e["conversation_id"] == id)
             && assistant.is_none_or(|id| e["assistant_message_id"] == id)
     }) else { return Ok(Value::Null) };
+    // Who reads what came of a run needs no reminder of it.
+    if let Some(notice) = entry["notification_id"].as_str().filter(|_| entry["source"] == "automation") {
+        nola_modules::mark_notifications_read(store, Some(notice), None, false).storage_err()?;
+    }
     let id = entry.str_or(&["source_conversation_id", "conversation_id"], "").to_owned();
     let source = if id.is_empty() { None } else { store.get_session(&id).storage_err()?.map(|s| s.id) };
     let result = entry.as_object_mut().and_then(|obj| obj.remove("result_text"))

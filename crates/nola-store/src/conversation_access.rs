@@ -133,12 +133,11 @@ impl ScheduledSources {
             .find_map(|key| definition[key].as_str().map(str::trim).filter(|v| !v.is_empty()));
         let scope = spec.pointer("/execution_scope/kind").and_then(Value::as_str);
         if ["schedule_format", "scheduleFormat"].iter().any(|key| definition[*key] == "ios.scheduled_url_report") {
-            let Some(id) = definition["id"].as_str().filter(|id| nola_types::is_session_uuid(id)) else {
+            // The person chose this one source for the task.
+            let source = refs.first().filter(|source| scope == Some("device_local") && refs.len() == 1 && source["kind"] == "web_source");
+            let Some(id) = source.and_then(|source| source["id"].as_str()).filter(|id| nola_types::is_session_uuid(id)) else {
                 return Self::default();
             };
-            if scope != Some("device_local") || refs.len() != 1 || refs[0]["kind"] != "web_source" || refs[0]["id"] != id {
-                return Self::default();
-            }
             return Self { ids: BTreeSet::from([id.to_owned()]), registered: false, explicit_source: true };
         }
         if format.is_some_and(|f| f.eq_ignore_ascii_case("data_source")) {

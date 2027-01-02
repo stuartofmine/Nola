@@ -29,21 +29,6 @@ use crate::automations_messaging::{
 };
 use crate::ModulesSuite;
 
-pub const KIND_AUTOMATION_STATS: &str = "automation_stats";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AutomationRunStats {
-    pub id: String,
-    pub last_run_ms: Option<i64>,
-    pub last_status: String,
-    pub success_count: u64,
-    pub failed_count: u64,
-    pub next_scheduled_at_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    pub updated_at_ms: i64,
-}
-
 /// Evaluate a standard 5-field cron expression (`min hour dom month dow`) against `dt` in any timezone.
 pub fn cron_matches_tz<Tz: TimeZone>(expr: &str, dt: DateTime<Tz>) -> bool {
     let fields: Vec<&str> = expr.split_whitespace().collect();
@@ -383,105 +368,131 @@ pub fn next_scheduled_at_ms_for_raw(
         .next(cron_expr, after.timestamp_millis())
 }
 
-/// Persist run outcome stats into `module_records(kind = "automation_stats")`.
-pub fn record_automation_run_stats(
-    store: &Store,
-    id: &str,
-    schedule: &str,
-    run_at: DateTime<Utc>,
-    success: bool,
-    error: Option<&str>,
-) -> Result<AutomationRunStats, String> {
-    store.with_write_tx(|tx| {
-        update_automation_run_stats(tx, id, schedule, run_at, success, error)
-    }).map_err(|e| e.to_string())
-}
-
-/// A run can finish after another client edited or deleted its definition.
-/// Persist the receipt, but never replace the definition with the run's old snapshot.
-fn save_automation_result(
-    tx: &nola_store::StoreTx<'_>,
-    id: &str,
-    result: &Value,
-    schedule: &str,
-    at: DateTime<Utc>,
-    error: Option<&str>,
-) -> Result<(), nola_store::StoreError> {
-    let key = result["resultId"].as_str().ok_or_else(|| nola_store::StoreError::Other("missing result id".into()))?;
-    tx.put_module_record("automation_result", key, result)?;
-    if let Some(mut live) = tx.get_module_record::<Value>(KIND_AUTOMATION, id)? {
-        live["latestResult"] = serde_json::json!({
-            "resultId": key,
-            "status": result["status"],
-            "createdAt": result["createdAt"],
-            "conversationId": result["conversationId"],
-            "runId": result["runId"],
-        });
-        tx.put_module_record(KIND_AUTOMATION, id, &live)?;
-        update_automation_run_stats(tx, id, schedule, at, error.is_none(), error)?;
+/// The latest time at which this task should have run by now and did not, for a device that can sleep through it.
+/// A task that was changed waits for its next time, and a run by hand counts for the times before it.
+pub fn overdue_at_ms(raw: &Value, now: i64) -> Option<i64> {
+    const HOUR: i64 = 3_600_000;
+    let rec = parse_automation_value(raw, Path::new("."))?;
+    if !rec.enabled { return None; }
+    if ["one_shot", "oneShot"].iter().any(|key| raw[*key] == true) {
+        return ["run_at_ms", "runAtMs"].iter().find_map(|key| raw[*key].as_i64()).filter(|at| *at <= now);
     }
-    Ok(())
+    let last = raw["latestResult"]["createdAt"].as_str().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map_or(0, |at| at.timestamp_millis());
+    let since = rec.updated_at_ms.max(last);
+    let zone = ScheduleZone::for_record(raw);
+    // A frequent task is found in the last hour, without a walk through all the times before.
+    [HOUR, 24 * HOUR, 8 * 24 * HOUR, 32 * 24 * HOUR].into_iter().find_map(|back| {
+        let (mut at, mut found) = (since.max(now - back), None);
+        while let Some(next) = zone.next(&rec.schedule, at).filter(|next| *next <= now) { (at, found) = (next, Some(next)); }
+        found
+    })
 }
 
-fn update_automation_run_stats(
-    tx: &nola_store::StoreTx<'_>,
-    id: &str,
-    schedule: &str,
-    run_at: DateTime<Utc>,
-    success: bool,
-    error: Option<&str>,
-) -> Result<AutomationRunStats, nola_store::StoreError> {
-    let mut stats = tx.get_module_record::<AutomationRunStats>(KIND_AUTOMATION_STATS, id)?
-        .unwrap_or_else(|| AutomationRunStats {
-            id: id.to_string(),
-            last_run_ms: None,
-            last_status: "idle".into(),
-            success_count: 0,
-            failed_count: 0,
-            next_scheduled_at_ms: None,
-            last_error: None,
-            updated_at_ms: now_ms(),
-        });
+/// How a run of a task ended, on whichever device it ran.
+pub struct RunEnd<'a> {
+    /// Its `automation_run` record, already with the new status.
+    pub run: &'a Value,
+    pub conversation: Option<&'a str>,
+    /// What came of it: `answered`, `action_completed`, `incomplete`, `failed`, `cancelled`, or `skipped` when there was nothing to do.
+    pub status: &'a str,
+    pub text: &'a str,
+    /// Why it did not get done. A reader sees it in their language.
+    pub error: Option<&'a str>,
+    pub needs_approval: bool,
+}
 
-    stats.last_run_ms = Some(run_at.timestamp_millis());
-    if success {
-        stats.last_status = "success".into();
-        stats.success_count = stats.success_count.saturating_add(1);
-        stats.last_error = None;
-    } else {
-        stats.last_status = "failed".into();
-        stats.failed_count = stats.failed_count.saturating_add(1);
-        stats.last_error = error.map(|s| s.chars().take(500).collect());
+/// What a messaging channel of the person hears of a run.
+pub struct ChannelNews { channel: String, text: String }
+
+impl ChannelNews {
+    /// Goes over the network, so never while a write is open.
+    pub fn send(&self, store: &Store) {
+        let Ok(Some(channel)) = store.get_module_record::<MessagingChannel>(KIND_MESSAGING, &self.channel) else { return };
+        let vault = open_scheduler_vault(store);
+        let _ = send_channel_message(&channel, &self.text, None, resolve_channel_secret(store, vault.as_ref(), &self.channel).as_deref());
     }
-    let raw_automation = tx.get_module_record::<Value>(KIND_AUTOMATION, id)?;
-    stats.next_scheduled_at_ms =
-        next_scheduled_at_ms_for_raw(schedule, run_at, raw_automation.as_ref());
-    stats.updated_at_ms = now_ms();
-
-    tx.put_module_record(KIND_AUTOMATION_STATS, id, &stats)?;
-    Ok(stats)
 }
 
-/// Aggregate `(total_success_count, total_failed_count, earliest_next_scheduled_at_ms)`
-/// across all persisted `automation_stats` records for `build_dashboard_snapshot`.
-pub fn automation_stats_summary(store: &Store) -> (u64, u64, Option<i64>) {
-    let stats: Vec<AutomationRunStats> = store
-        .list_module_records(KIND_AUTOMATION_STATS)
-        .unwrap_or_default();
-    let mut success_total = 0u64;
-    let mut failed_total = 0u64;
-    let mut next_earliest: Option<i64> = None;
-    for s in stats {
-        success_total = success_total.saturating_add(s.success_count);
-        failed_total = failed_total.saturating_add(s.failed_count);
-        if let Some(next_ms) = s.next_scheduled_at_ms {
-            next_earliest = Some(match next_earliest {
-                Some(cur) => cur.min(next_ms),
-                None => next_ms,
-            });
+/// Writes down the result of a run, gives it to its task as the last one, and tells the person. A task for one time is
+/// done then. The task may have changed meanwhile, or be gone: only its own fields for this are touched.
+pub fn record_run_end(tx: &nola_store::StoreTx<'_>, end: &RunEnd<'_>) -> Result<Option<ChannelNews>, nola_store::StoreError> {
+    use crate::notifications::{dispatch_in_tx, NotificationCandidate, NotificationKind};
+    let field = |key: &str| end.run[key].as_str().unwrap_or_default();
+    let (id, task) = (field("id"), field("automation_id"));
+    let finished = end.run["finished_at_ms"].as_i64().unwrap_or_else(now_ms);
+    let planned = end.run["scheduled_for_ms"].as_i64().unwrap_or(finished);
+    let iso = |ms: i64| DateTime::from_timestamp_millis(ms).unwrap_or_default().to_rfc3339();
+    let summary = if end.text.trim().is_empty() { end.error.unwrap_or_default() } else { end.text };
+    let live = tx.get_module_record::<Value>(KIND_AUTOMATION, task)?;
+    let of_task = |key: &str| live.as_ref().and_then(|live| live[key].as_str());
+    let name = of_task("name").or_else(|| of_task("title")).or_else(|| end.run["definition"]["name"].as_str()).unwrap_or(task).to_owned();
+
+    let mut result = serde_json::json!({
+        "resultId": id, "sourceId": task, "sourceName": name,
+        "sourceUrl": of_task("url").unwrap_or(""), "sourceFormat": of_task("format").unwrap_or("agent"),
+        "conversationId": end.conversation, "runId": id, "status": end.status, "scheduledAt": iso(planned),
+        "createdAt": iso(finished), "fetchedAt": iso(finished),
+        "previewText": nola_types::strip_markdown_preview(summary, 240), "llmSummaryText": summary,
+        "ackCount": 0, "expired": false, "events": []
+    });
+    if end.needs_approval { result["failureCode"] = Value::from("approval_required"); }
+    if let Some(error) = end.error { result["failureReason"] = Value::from(error); }
+    tx.put_module_record("automation_result", id, &result)?;
+
+    // Who should hear of it may have changed with the task.
+    let news = live.as_ref().filter(|live| live["revision"] == end.run["definition_revision"])
+        .and_then(|live| ["notifyChannelId", "notify_channel_id"].iter().find_map(|key| live[*key].as_str()))
+        .map(str::trim).filter(|channel| !channel.is_empty())
+        .map(|channel| ChannelNews { channel: channel.to_owned(), text: format!(
+            "[Nola Automation{}: {name}]\n{}", if end.error.is_some() { " Failed" } else { "" }, summary.chars().take(1500).collect::<String>()) });
+    if let Some(mut live) = live {
+        // A phone can report a run after a later one.
+        let newer = live["latestResult"]["createdAt"].as_str().and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| at.timestamp_millis() > finished);
+        if !newer {
+            live["latestResult"] = ["resultId", "status", "createdAt", "conversationId", "runId", "previewText", "failureCode"]
+                .into_iter().map(|key| (key.to_owned(), result[key].clone())).collect::<serde_json::Map<_, _>>().into();
         }
+        let once = ["one_shot", "oneShot"].iter().any(|key| live[*key] == true);
+        if once && !matches!(end.run["trigger"].as_str(), Some("manual" | "data_change")) && live["enabled"] != false {
+            live["enabled"] = Value::from(false);
+            live["updated_at_ms"] = Value::from(finished);
+        }
+        tx.put_module_record(KIND_AUTOMATION, task, &live)?;
     }
-    (success_total, failed_total, next_earliest)
+    if matches!(end.status, "cancelled" | "skipped") { return Ok(None); }
+    dispatch_in_tx(tx, NotificationCandidate {
+        kind: if end.error.is_some() { NotificationKind::AutomationFailed } else { NotificationKind::AutomationCompleted },
+        dedupe_key: format!("automation:{task}:{id}"), collapse_key: format!("automation:{task}"),
+        conversation_id: end.conversation.map(str::to_owned), run_id: Some(id.to_owned()),
+        params: [("title".to_owned(), name), ("detail".to_owned(), result["previewText"].as_str().unwrap_or_default().to_owned())].into(),
+        duration_secs: None,
+    })?;
+    Ok(news)
+}
+
+/// Runs of this computer that ended with the program, for example by a crash. Another device settles its own.
+pub fn close_interrupted_runs(store: &Store) -> Result<usize, nola_store::StoreError> {
+    let unfinished = store.unfinished_automation_runs()?;
+    store.with_write_tx(|tx| {
+        let mut closed = 0;
+        for mut run in unfinished {
+            if !run["lease_token"].is_null() { continue; }
+            let Some(id) = run["id"].as_str().map(str::to_owned) else { continue };
+            let chat = run["session_id"].as_str().map(str::to_owned);
+            (run["status"], run["finished_at_ms"], run["updated_at_ms"]) = ("interrupted".into(), now_ms().into(), now_ms().into());
+            tx.put_module_record("automation_run", &id, &run)?;
+            if let Some(chat) = &chat {
+                tx.append_event(chat, "turn_failed", serde_json::json!({"type": "turn_failed", "session_id": chat, "status": "incomplete", "stop_reason": "interrupted"}),
+                    nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE)?;
+            }
+            record_run_end(tx, &RunEnd {
+                run: &run, conversation: chat.as_deref(), status: "incomplete", text: "", error: Some("interrupted"), needs_approval: false,
+            })?;
+            closed += 1;
+        }
+        Ok(closed)
+    })
 }
 
 /// Run one scheduler tick with cooperative cancellation, spawning due automations in
@@ -800,12 +811,17 @@ fn collect_runnable_occurrences(
         }
         let rec = &occurrence.definition;
         if !workspace_allowed(suite, rec) {
-            let err = format!(
-                "automation workspace '{}' escapes active workspace root",
-                rec.workspace_root
-            );
-            let _ = record_automation_run_stats(&suite.store, &rec.id, &rec.schedule, occurrence.at, false, Some(&err));
-            let _ = suite.store.delete_module_record(PENDING_OCCURRENCE, &occurrence.id);
+            let err = format!("the folder of this task is outside the workspace: {}", rec.workspace_root);
+            suite.store.with_write_tx(|tx| {
+                tx.delete_module_record(PENDING_OCCURRENCE, &occurrence.id)?;
+                let run = serde_json::json!({
+                    "id": occurrence.id, "automation_id": rec.id, "occurrence_key": occurrence.id, "status": "failed", "trigger": "scheduled",
+                    "definition": rec, "definition_revision": occurrence.definition_revision, "scheduled_for_ms": occurrence.at.timestamp_millis(),
+                    "created_at_ms": now_ms(), "finished_at_ms": now_ms(), "updated_at_ms": now_ms(),
+                });
+                tx.put_module_record("automation_run", &occurrence.id, &run)?;
+                record_run_end(tx, &RunEnd { run: &run, conversation: None, status: "failed", text: "", error: Some(&err), needs_approval: false })
+            })?;
             rejected.push((rec.id.clone(), Err(err)));
             continue;
         }
@@ -839,15 +855,7 @@ impl AutomationScheduler {
                 }
                 ScheduleZone::for_record(&raw).matches(&rec.schedule, at).then_some(rec)
             })
-            .filter(|rec| {
-                // Both the definition and persisted run stats guard against duplicate dispatch.
-                let stats_last = suite.store
-                    .get_module_record::<AutomationRunStats>(KIND_AUTOMATION_STATS, &rec.id)
-                    .ok().flatten().and_then(|s| s.last_run_ms);
-                rec.last_run_ms.max(stats_last)
-                    .map(|last| last.div_euclid(60_000) < now.div_euclid(60_000))
-                    .unwrap_or(true)
-            })
+            .filter(|rec| rec.last_run_ms.is_none_or(|last| last.div_euclid(60_000) < now.div_euclid(60_000)))
             .collect()
     }
 
@@ -1171,7 +1179,7 @@ fn execute_automation_turn(
     let session_id = format!("auto_{occurrence_id}");
 
     let ending = if raw["revision"].as_i64() != Some(expected_revision) {
-        Ending::failed(format!("stale occurrence aborted: automation '{}' revision changed after admission (expected {expected_revision}, live {})", rec.id, raw["revision"]))
+        Ending::failed("the task was changed just before it ran")
     } else if !authorized(&raw) {
         Ending::refused("automation requires approval")
     } else if format == "script" && !shell_allowed {
@@ -1223,7 +1231,7 @@ fn execute_automation_turn(
                 inbox: None,
             }, |_| {}).map_err(|e| e.to_string())
         }).map_or_else(Ending::failed, |run| {
-            if run.cancelled { return Ending::failed("cancelled"); }
+            if run.cancelled { return Ending { status: "cancelled", ..Ending::failed("cancelled") }; }
             if refused.load(Ordering::Relaxed) { return Ending { text: run.final_text, ..Ending::refused("approval_required") }; }
             match run.stop_reason {
                 Some(reason) => Ending { status: "incomplete", text: run.final_text, ..Ending::failed(reason) },
@@ -1231,20 +1239,15 @@ fn execute_automation_turn(
             }
         })
     } else {
-        Ending::failed("LLM route unavailable for scheduled agent automation")
+        Ending::failed("no model is set up for this task")
     };
     let summary = ending.summary();
 
-    let mut notify_channel_id: Option<String> = None;
-    let mut finalized = false;
-    suite.store.with_write_tx(|tx| {
-        let Some(mut run) = tx.get_module_record::<Value>("automation_run", occurrence_id)? else { return Ok(()); };
-        if run["status"] != "running" { return Ok(()); }
-        finalized = true;
-        let finished = Utc::now();
-        let finished_iso = finished.to_rfc3339();
+    let news = suite.store.with_write_tx(|tx| {
+        let Some(mut run) = tx.get_module_record::<Value>("automation_run", occurrence_id)? else { return Ok(None); };
+        if run["status"] != "running" { return Ok(None); }
         run["status"] = Value::from(if ending.error.is_none() { "succeeded" } else { "failed" });
-        run["finished_at_ms"] = Value::from(finished.timestamp_millis());
+        run["finished_at_ms"] = Value::from(now_ms());
         run["updated_at_ms"] = run["finished_at_ms"].clone();
         tx.put_module_record("automation_run", occurrence_id, &run)?;
         // The answer of a model stands in the chat already. What a script printed and why a run failed do not.
@@ -1255,85 +1258,12 @@ fn execute_automation_turn(
             };
             tx.append_event(&session_id, kind, event, nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE)?;
         }
-
-        let mut definition = tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)?;
-        if let Some(def) = definition.as_mut() {
-            let is_one_shot = def.get("one_shot").and_then(Value::as_bool).unwrap_or(false)
-                || def.get("oneShot").and_then(Value::as_bool).unwrap_or(false);
-            if is_one_shot && !occurrence.manual && def.get("enabled").and_then(Value::as_bool) != Some(false) {
-                def["enabled"] = Value::from(false);
-                def["updated_at_ms"] = Value::from(finished.timestamp_millis());
-                tx.put_module_record(KIND_AUTOMATION, &rec.id, def)?;
-            }
-        }
-        let source = definition.as_ref();
-        notify_channel_id = source
-            .filter(|v| v["revision"].as_i64() == Some(expected_revision))
-            .and_then(|v| {
-                v.get("notifyChannelId")
-                    .or_else(|| v.get("notify_channel_id"))
-                    .and_then(Value::as_str)
-            })
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        let mut result = serde_json::json!({
-            "resultId": occurrence_id, "sourceId": rec.id, "sourceName": rec.name,
-            "sourceUrl": source.and_then(|v| v["url"].as_str()).unwrap_or(""),
-            "sourceFormat": source.and_then(|v| v["format"].as_str()).unwrap_or("agent"),
-            "conversationId": run["session_id"], "runId": occurrence_id,
-            "status": ending.status, "scheduledAt": at.to_rfc3339(), "createdAt": finished_iso,
-            "fetchedAt": finished_iso, "previewText": summary.chars().take(240).collect::<String>(),
-            "llmSummaryText": summary, "ackCount": 0, "expired": false, "events": []
-        });
-        if ending.needs_approval { result["failureCode"] = Value::from("approval_required"); }
-        if let Some(error) = &ending.error { result["failureReason"] = Value::from(error.as_str()); }
-        save_automation_result(tx, &rec.id, &result, &rec.schedule, at, ending.error.as_deref())
+        record_run_end(tx, &RunEnd {
+            run: &run, conversation: Some(&session_id), status: ending.status, text: &ending.text,
+            error: ending.error.as_deref(), needs_approval: ending.needs_approval,
+        })
     }).map_err(|e| e.to_string())?;
-
-    if finalized {
-        if let Some(ch_id) = notify_channel_id {
-            notify_result(suite, &ch_id, &rec.name, summary, ending.error.is_some());
-        }
-
-        let mut notif_params = std::collections::BTreeMap::new();
-        notif_params.insert("title".to_string(), rec.name.clone());
-        notif_params.insert(
-            "detail".to_string(),
-            summary.chars().take(240).collect::<String>(),
-        );
-        let _ = crate::notifications::dispatch_notification(
-            &suite.store,
-            crate::notifications::NotificationCandidate {
-                kind: if ending.error.is_none() {
-                    crate::notifications::NotificationKind::AutomationCompleted
-                } else {
-                    crate::notifications::NotificationKind::AutomationFailed
-                },
-                dedupe_key: format!(
-                    "automation:{}:{}:{}",
-                    rec.id,
-                    occurrence_id,
-                    if ending.error.is_none() { "ok" } else { "err" }
-                ),
-                collapse_key: format!("automation:{}", rec.id),
-                conversation_id: Some(format!("auto_{occurrence_id}")),
-                run_id: Some(occurrence_id.clone()),
-                params: notif_params,
-                duration_secs: None,
-            },
-        );
-    }
+    if let Some(news) = news { news.send(&suite.store); }
 
     if ending.error.is_none() { Ok(ending.text) } else { Err(summary.to_owned()) }
-}
-
-fn notify_result(suite: &ModulesSuite, channel_id: &str, name: &str, summary: &str, failed: bool) {
-    if let Ok(Some(channel)) = suite.get_record::<MessagingChannel>(KIND_MESSAGING, channel_id) {
-        let vault = open_scheduler_vault(&suite.store);
-        let secret = resolve_channel_secret(&suite.store, vault.as_ref(), channel_id);
-        let heading = if failed { "Nola Automation Failed" } else { "Nola Automation" };
-        let msg = format!("[{heading}: {name}]\n{}", summary.chars().take(1500).collect::<String>());
-        let _ = send_channel_message(&channel, &msg, None, secret.as_deref());
-    }
 }

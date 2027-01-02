@@ -17,7 +17,7 @@ use std::path::Path;
 /// With a `locale` the plan of a single schedule also says in words when it runs, see [`schedule_text`].
 pub fn automation_plan_json(req: &Value) -> Value {
     let mut plan = plan(req);
-    if let Some(locale) = req.str_non_empty(&["locale"]) { plan["schedule_text"] = json!(schedule_text(req, TuiLocale::from_lang_str(locale))); }
+    if let Some(locale) = req.str_non_empty(&["locale"]) { plan["schedule_text"] = json!(schedule_text(req, TuiLocale::from_lang_str(locale), None)); }
     plan
 }
 
@@ -184,7 +184,8 @@ fn is_automation_due(cron: &str, last: Option<i64>, now: i64, zone: ScheduleZone
 
 /// When a task runs, as every client shows it: "每周日 09:00", "Every day at 09:00 · UTC".
 /// The date of a task that runs once is left to the client, which knows the time zone of the reader.
-pub(crate) fn schedule_text(task: &Value, locale: TuiLocale) -> String {
+/// The zone is named when it is not the one that the reader is in.
+pub(crate) fn schedule_text(task: &Value, locale: TuiLocale, here: Option<&str>) -> String {
     let frequency = task.str_or(&["frequency"], "").trim().to_ascii_lowercase();
     if task.bool_any(&["one_shot", "oneShot"]).unwrap_or(false) || matches!(frequency.as_str(), "once" | "one_shot") {
         return locale.pick(["One-time", "一次性", "一次性", "1 回のみ", "한 번만", "Einmalig", "Una sola vez", "Une seule fois", "Однократно", "Única vez", "لمرة واحدة", "Una tantum", "एक बार", "Sekali"]).into();
@@ -196,7 +197,7 @@ pub(crate) fn schedule_text(task: &Value, locale: TuiLocale) -> String {
             "Seulement au lancement manuel", "Только при запуске вручную", "Somente quando iniciado manualmente", "فقط عند التشغيل يدويًا", "Solo quando avviato manualmente", "केवल मैन्युअल रूप से शुरू करने पर", "Hanya saat dijalankan secara manual"]).into();
     }
     let text = cron_text(&cron, locale).unwrap_or_else(|| format!("Cron {}", cron.trim()));
-    match task.str_non_empty(&["timezone"]).filter(|zone| !zone.eq_ignore_ascii_case("local")) {
+    match task.str_non_empty(&["timezone"]).filter(|zone| !zone.eq_ignore_ascii_case("local") && Some(*zone) != here) {
         Some(zone) => format!("{text} · {zone}"),
         None => text,
     }
@@ -239,14 +240,14 @@ fn cron_text(cron: &str, locale: TuiLocale) -> Option<String> {
     }
 }
 
-/// Adds the line to each task of an answer that is on its way to a client.
-pub(crate) fn describe(answer: &mut Value, locale: TuiLocale) {
+/// Adds to each task of an answer what a card says about it.
+pub(crate) fn describe(store: &nola_store::Store, answer: &mut Value, locale: TuiLocale) {
     for key in ["actions", "automations", "action", "automation"] {
         let tasks: Vec<&mut Value> = match answer.get_mut(key) {
             Some(Value::Array(tasks)) => tasks.iter_mut().collect(),
             Some(task) if task.is_object() => vec![task],
             _ => continue,
         };
-        for task in tasks { task["scheduleText"] = json!(schedule_text(task, locale)); }
+        crate::automation_results::describe_tasks(store, tasks, locale, None);
     }
 }

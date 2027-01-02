@@ -97,7 +97,6 @@ Nola 的通知系统采用 **严格白名单（Allowlist-Only）** 策略：只�
 | 取要显示与要撤回的通知 | `POST /api/notifications/take` | `notifications_take` |
 | 查询收件箱 | `GET /api/notifications` | `notifications_list` |
 | 标为已读（一条、一个会话或全部） | `POST /api/notifications/read` | `notifications_mark_read` |
-| 删除、清空 | `DELETE /api/notifications/{id}`、`POST /api/notifications/clear` | `notifications_delete`、`notifications_clear` |
 | 读取、修改偏好 | `GET`、`PATCH /api/notifications/preferences` | `notifications_preferences_get`、`notifications_preferences_patch` |
 
 `notifications_take` 的请求带 `since_ms`（上次返回的 `until_ms`）、`shown_conversation_id`、`showing`（系统里还在显示的标识）和 `locale`；返回 `alerts`、`withdrawn`、`until_ms`、`unread_count` 和 `badge`。`badge` 只计算没有被关掉的级别。

@@ -53,7 +53,7 @@ impl ChangeTopic {
                 "memory_meta" | "memory_strategy" => &[Memory],
                 "data_source" => &[DataSources, Permissions],
                 "data_source_usage" => &[DataSources],
-                "automation" | "automation_run" | "automation_result" | "automation_stats" => &[Automations, Activity],
+                "automation" | "automation_run" | "automation_result" => &[Automations, Activity],
                 "bot" | "expert_peer" | "expert_template" | "agent_room" | "room_participant_state" => &[Agents],
                 "plugin" | "plugin_bundle" | "installed_plugin_tools" | "custom_tools" | "toolsets"
                 | "skill" | "skill_skip" => &[Capabilities],

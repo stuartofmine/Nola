@@ -56,7 +56,7 @@ use crate::config::{
     DefaultModelSelection,
 };
 use crate::web_api::{
-    build_agent_settings_snapshot, build_dashboard_snapshot, build_model_profiles_response,
+    build_agent_settings_snapshot, build_model_profiles_response,
     build_workspace_review,
     conversation_configuration_json,
     ensure_source_store_epoch,
@@ -1315,31 +1315,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err(error) => reply(req, 500, &json!({"error": "change_feed_unavailable", "message": error.to_string()})),
             }
         }
-        (Method::Get, "/api/home") => reply(req, 200, &build_dashboard_snapshot(&suite)),
-        (Method::Get, "/api/workspace/today") => {
-            let offset = parse_query_i64(query, "offset").unwrap_or(0).max(0) as usize;
-            let sessions_list = store.list_root_sessions(50).unwrap_or_default();
-            let active_ids: HashSet<String> = conversation_runtime.active_conversation_ids().into_iter().collect();
-            let waiting = pending_interactions.waiting_conversation_ids();
-            let to_fact = |s: &Session| {
-                let needs_resp = waiting.contains(&s.id);
-                let active_run = active_ids.contains(&s.id).then(|| json!({
-                    "run_id": format!("run-{}", s.id), "assistant_message_id": format!("msg-active-{}", s.id),
-                    "conversation_id": s.id, "status": if needs_resp { "waiting_for_input" } else { "running" }
-                })).unwrap_or(Value::Null);
-                json!({"conversation_id": s.id, "title": s.title, "updated_at_ms": s.updated_at_ms, "needs_response": needs_resp, "active_run": active_run})
-            };
-            let page_sessions: Vec<Value> = sessions_list.iter().skip(offset).take(20).map(to_fact).collect();
-            let recent_sessions: Vec<Value> = sessions_list.iter().take(5).map(to_fact).collect();
-            let has_more = sessions_list.len() > offset + page_sessions.len();
-            reply(req, 200, &json!({
-                "source_host_id": host_id, "snapshot": { "conversations": page_sessions, "recent_conversations": recent_sessions,
-                "queued_instances": [], "needs_attention": !waiting.is_empty(),
-                "unrepresented_expert_contexts": [], "has_more_conversations": has_more,
-                "next_conversation_offset": if has_more { json!(offset + page_sessions.len()) } else { Value::Null },
-                "has_more_queued_instances": false }
-            }));
-        }
         (Method::Post, "/api/activity") => core_command(req, "list_activity", body),
         (Method::Post, "/api/activity/detail") => core_command(req, "load_activity_detail", body),
         (Method::Get, "/api/results") => reply(req, 200, &json!({"results": suite.list_records::<Value>("automation_result").unwrap_or_default()})),
@@ -2084,10 +2059,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }));
         }
         (Method::Post, "/api/notifications/read") => core_command(req, "notifications_mark_read", body),
-        (Method::Post, "/api/notifications/clear") => core_command(req, "notifications_clear", json!({})),
-        (Method::Delete, p) if p.strip_prefix("/api/notifications/").is_some_and(|id| !id.contains('/')) => {
-            core_command(req, "notifications_delete", json!({"id": strip_id(p, "/api/notifications/", "")}));
-        }
         (Method::Get, "/api/notifications/preferences") => core_command(req, "notifications_preferences_get", json!({})),
         (Method::Patch, "/api/notifications/preferences") => core_command(req, "notifications_preferences_patch", body),
         (Method::Post, "/api/notifications/take") => core_command(req, "notifications_take", body),
@@ -3822,12 +3793,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 "actions": actions, "automations": actions,
                 "executionCapabilities": {"manualRun": true, "scheduledDispatch": true, "promptAutomations": true}
             });
-            crate::automation_schedule::describe(&mut answer, reader_locale(&req));
+            crate::automation_schedule::describe(&store, &mut answer, reader_locale(&req));
             reply(req, 200, &answer);
         }
         (Method::Post, "/api/scheduled-actions" | "/api/automations") => {
             let (status, mut answer) = crate::automation_definition::http(&store, None, "create", &body);
-            crate::automation_schedule::describe(&mut answer, reader_locale(&req));
+            crate::automation_schedule::describe(&store, &mut answer, reader_locale(&req));
             reply(req, status, &answer);
         }
         (Method::Patch | Method::Delete | Method::Post, p) if p.starts_with("/api/scheduled-actions/") && !p.ends_with("/run-now") => {
@@ -3839,7 +3810,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 _ => return reply(req, 404, &json!({"error": "not_found"})),
             };
             let (status, mut answer) = crate::automation_definition::http(&store, Some(&percent_decode_path(key)), operation, &body);
-            crate::automation_schedule::describe(&mut answer, reader_locale(&req));
+            if let Some(why) = answer["message"].as_str().map(|why| crate::reasons::explain(why, reader_locale(&req))) { answer["message"] = json!(why); }
+            crate::automation_schedule::describe(&store, &mut answer, reader_locale(&req));
             reply(req, status, &answer);
         }
         (Method::Post, p) if (p.starts_with("/api/scheduled-actions/") && p.ends_with("/run-now"))

@@ -228,27 +228,8 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
         }
     }
 
-    // 2b. Reconcile orphaned `"running"` `automation_run` module records left behind by a crash/restart.
-    if let Ok(runs) = store.list_module_records::<Value>("automation_run") {
-        for mut run in runs {
-            let is_running = run.str_any(&["status"]).is_some_and(|s| s.eq_ignore_ascii_case("running"));
-            if !is_running { continue; }
-            let Some(run_id) = run.str_non_empty(&["id"]).map(ToString::to_string) else { continue; };
-            if let Some(obj) = run.as_object_mut() {
-                obj.insert("status".into(), json!("interrupted"));
-                obj.insert("updated_at_ms".into(), json!(now));
-                if obj.get("finished_at_ms").is_none_or(Value::is_null) {
-                    obj.insert("finished_at_ms".into(), json!(now));
-                }
-                if obj.get("error").is_none_or(Value::is_null) && obj.get("error_json").is_none_or(Value::is_null) {
-                    obj.insert("error".into(), json!("automation run interrupted after daemon restart or crash"));
-                }
-            }
-            if store.put_module_record("automation_run", &run_id, &run).is_ok() {
-                reconciled_runs += 1;
-            }
-        }
-    }
+    // 2b. Scheduled runs that ended with the program.
+    reconciled_runs += nola_modules::scheduler::close_interrupted_runs(store).unwrap_or_default() + automation_run::close_left(store).unwrap_or_default();
 
     // 2c. Prune unbounded historical `cmd_receipt:*` rows so debounced keystroke mutations
     //     cannot bloat SQLite `kv` indefinitely across restarts.
@@ -1437,11 +1418,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             ).storage_err()?;
             Ok(json!({"ok": true, "updated": updated}))
         },
-        "notifications_delete" => {
-            let id = args.req_str_non_empty(&["id", "notification_id"], "invalid_params", "missing id")?;
-            Ok(json!({"ok": true, "deleted": nola_modules::delete_notification(store, id).storage_err()?, "id": id}))
-        },
-        "notifications_clear" => Ok(json!({"ok": true, "deleted": nola_modules::clear_notifications(store).storage_err()?})),
         "notifications_take" => crate::notices::take(store, args).storage_err(),
         "orchestration_list" => Ok(json!({
             "ok": true,
@@ -2009,72 +1985,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         },
         "list_activity" => activity::list(store, suite, args),
         "load_activity_detail" => activity::detail(store, suite, args),
-        "load_today_facts" => {
-            let today = Utc::now().date_naive();
-            let start_of_day_ms = today.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc().timestamp_millis()).unwrap_or(0);
-            let sessions = store.list_root_sessions(200).storage_err()?;
-            // The directory needs only the metadata revision, never a history/token projection.
-            let keys: Vec<_> = sessions.iter().flat_map(|s| [
-                crate::web_api::session_meta_key(&s.id),
-                format!("open_waits:{}", s.id),
-                format!("owned_task_waits:{}", s.id),
-                format!("owned_task_permissions:{}", s.id),
-                format!("permission_projection:{}", s.id),
-                format!("active_run_owner:{}", s.id),
-            ]).collect();
-            let mut records = store.get_kv_batch(&keys).storage_err()?;
-            let waiting = crate::shared_conversation_runtime().interactions().waiting_conversation_ids();
-            let mut conversations: Vec<Value> = Vec::with_capacity(sessions.len());
-            let mut attention_list: Vec<Value> = Vec::new();
-            for s in &sessions {
-                let revision = records.get(&crate::web_api::session_meta_key(&s.id)).map(crate::web_api::session_revision).unwrap_or(1);
-                let mut take_list = |prefix: &str| match records.remove(&format!("{prefix}:{}", s.id)) {
-                    Some(Value::Array(items)) => items,
-                    _ => Vec::new(),
-                };
-                let open_waits = take_list("open_waits");
-                let owned_task_waits = take_list("owned_task_waits");
-                let owned_task_permissions = take_list("owned_task_permissions");
-                let permission_projection = records.remove(&format!("permission_projection:{}", s.id));
-                let active_run = records.remove(&format!("active_run_owner:{}", s.id)).filter(|v| {
-                        v.str_any(&["run_id"]).is_some() && v.str_any(&["assistant_message_id"]).is_some()
-                    });
-                let needs_response = waiting.contains(&s.id) || !open_waits.is_empty() || !owned_task_waits.is_empty()
-                    || !owned_task_permissions.is_empty();
-                if needs_response {
-                    attention_list.push(json!({"conversation_id": s.id, "title": s.title, "reason": "waiting_for_user_input"}));
-                }
-                conversations.push(json!({
-                    "conversation_id": s.id, "title": s.title, "revision": revision, "updated_at_ms": s.updated_at_ms,
-                    "needs_response": needs_response, "active_run": active_run.unwrap_or(Value::Null),
-                    "permission_projection": permission_projection.unwrap_or(Value::Null), "open_waits": open_waits,
-                    "owned_task_waits": owned_task_waits, "owned_task_permissions": owned_task_permissions, "expert_contexts": []
-                }));
-            }
-            let sessions_today: Vec<Value> = sessions.iter().filter(|s| s.updated_at_ms >= start_of_day_ms).map(|s| {
-                    json!({"id": s.id, "title": s.title, "updated_at": crate::web_api::ms_to_rfc3339(s.updated_at_ms)})
-                }).collect();
-            let goals: Vec<GoalRecord> = suite.list_records("goal").unwrap_or_default();
-            let active_goals: Vec<Value> = goals.iter().filter(|g| matches!(g.status, GoalStatus::Pending | GoalStatus::Running))
-                .map(|g| json!({"id": g.id, "title": g.title, "status": g.status})).collect();
-            let completed_today: Vec<Value> = goals.iter().filter(|g| g.status == GoalStatus::Completed && g.updated_at_ms >= start_of_day_ms)
-                .map(|g| json!({"id": g.id, "title": g.title, "status": g.status})).collect();
-            for g in &goals {
-                if g.status == GoalStatus::Failed { attention_list.push(json!({"goal_id": g.id, "title": g.title, "reason": "goal_failed"})); }
-            }
-            let facts = vec![
-                format!("{} conversation(s) active today", sessions_today.len()),
-                format!("{} active goal(s)", active_goals.len()),
-                format!("{} goal(s) completed today", completed_today.len()),
-            ];
-            Ok(json!({
-                "date": today.to_string(), "sessions_today": sessions_today, "active_goals": active_goals,
-                "completed_goals_today": completed_today, "facts": facts, "conversations": conversations,
-                "recent_conversations": conversations, "unrepresented_expert_contexts": [],
-                "needs_attention": !attention_list.is_empty(), "attention_items": attention_list, "has_more_conversations": false,
-                "next_conversation_offset": Value::Null, "queued_instances": [], "has_more_queued_instances": false
-            }))
-        },
         "agent_room" => dispatch_agent_room_command(store, suite, args),
         "conversation_plan" => {
             let inner = args.val_any(&["command", "input"]).unwrap_or(args);
@@ -2848,10 +2758,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         },
         "automation" | "model" | "skill" | "memory" | "mcp" | "data_source" => dispatch_domain_command(store, suite, cmd_type, args),
         "observe_automation_execution" => automation_run::observe(store, suite, args),
-        "list_pending_automation_executions" => {
-            let ids = store.pending_automation_ids(args.str_any(&["after_occurrence_id"]), args.u64_any(&["limit"]).unwrap_or(200)).storage_err()?;
-            Ok(json!({"executions": ids, "occurrences": ids, "items": ids}))
-        },
         "reconcile_automation_execution" => automation_run::reconcile(store, args),
         "observe_automation_worker" => automation_run::observe_worker(store, suite, args),
         "load_conversation_metadata" => {

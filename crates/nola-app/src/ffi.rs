@@ -220,8 +220,10 @@ pub unsafe extern "C" fn nola_core_application_open(path_utf8: *const u8, path_l
             .map_err(|e| format!("failed to bind store vault path: {e}"))?;
         if let Err(e) = crate::conversation_model::settle(&store) { eprintln!("[Nola] chats were not converted yet: {e}"); }
         if let Err((code, e)) = crate::model_control::profiles::move_parameters_to_catalog(&store).and_then(|()| crate::model_control::profiles::share_declarations(&store)) { eprintln!("[Nola] model settings were not moved yet: {code}: {e}"); }
+        if let Err(e) = crate::automation_definition::adopt_phone_schedules(&store) { eprintln!("[Nola] scheduled tasks were not moved yet: {e}"); }
         crate::orchestrator::recover_interrupted_runs(&store);
         if let Err(e) = crate::daemon::recover_embedded_turns(&store) { eprintln!("Embedded turn recovery deferred: {e}"); }
+        if let Err(e) = crate::daemon::automation_run::close_left(&store) { eprintln!("[Nola] scheduled runs were not closed yet: {e}"); }
         crate::continuity::finish_interrupted_turns(&store);
         let ws = db_path.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         let runtime_home = db_path.parent().map(|p| p.join("Runtime/Home")).filter(|p| p.is_dir())

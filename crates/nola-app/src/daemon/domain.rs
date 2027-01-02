@@ -742,8 +742,11 @@ fn dispatch_automation_definition(suite: &ModulesSuite, op: &str, payload: &Valu
             let mut items: Vec<Value> = suite.list_records("automation").storage_err()?;
             // Definitions come from several writers with different shapes. Native
             // clients read the resolved form instead of deriving it again.
-            for item in &mut items {
-                let view = crate::web_api::normalize_automation_record(item);
+            let zone = pick_str(&[input, payload, args], &["timezone"]);
+            let mut views: Vec<Value> = items.iter().map(|raw| crate::web_api::normalize_automation_record_in(raw, zone)).collect();
+            let locale = crate::continuity::locale(pick_str(&[input, payload, args], &["locale"]));
+            crate::automation_results::describe_tasks(&suite.store, &mut views, locale, zone);
+            for (item, view) in items.iter_mut().zip(views) {
                 if let Some(fields) = item.as_object_mut() { fields.insert("view".into(), view); }
             }
             return Ok(json!({"kind": "automation", "items": items, "definitions": items}));
@@ -762,7 +765,11 @@ fn dispatch_automation_definition(suite: &ModulesSuite, op: &str, payload: &Valu
         "delete" => Change::Delete,
         _ => return Err(("unsupported_command", format!("unsupported automation definition operation '{op}'"))),
     };
-    let result = automation_definition::apply(&suite.store, id, expected, change)?;
+    let result = automation_definition::apply(&suite.store, id, expected, change)
+        .map_err(|(code, why)| {
+            let why = if code == "revision_conflict" { "this task was changed elsewhere" } else { &why };
+            (code, crate::reasons::explain(why, crate::continuity::locale(pick_str(&layers, &["locale"]))))
+        })?;
     if matches!(op, "pause" | "resume") { return Ok(json!({"ok": true, "id": id, "enabled": op == "resume", "record": result})); }
     Ok(result)
 }

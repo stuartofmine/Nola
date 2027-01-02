@@ -101,6 +101,7 @@ fn real_task_runs_the_same_by_time_and_by_hand_e2e() {
     let careful = define("Notes", "Write the file", json!({"approvedCapabilities": [],
         "executionSpec": {"kind": "agent", "spec": {"prompt": "Write the file", "permission_profile": "cautious"}}}));
     let blocked = run(&careful, json!({}));
+    assert_eq!(action(&careful)["latestResult"]["status"], "blocked", "{}", action(&careful));
     assert_eq!(blocked["receipt"]["terminal"]["result"]["value"]["kind"], "blocked", "{blocked}");
     assert!(blocked["ok"] == false && std::fs::read_to_string(workspace.join("out.txt")).unwrap() == "kept");
 
@@ -109,6 +110,12 @@ fn real_task_runs_the_same_by_time_and_by_hand_e2e() {
     let failed = run(&broken, json!({}));
     assert_eq!(failed["receipt"]["terminal"]["result"]["value"]["kind"], "failed", "{failed}");
     assert!(failed["error"].as_str().is_some_and(|text| text.contains("no such model")), "{failed}");
+    // The list of what needs the person names it once, until its notice is read.
+    let rows = || app.web(Method::POST, "/api/activity", json!({"locale": "en"}))["entries"].as_array().unwrap().iter()
+        .filter(|row| row["conversation_id"] == failed["result"]["conversationId"]).cloned().collect::<Vec<_>>();
+    assert!(rows().len() == 1 && rows()[0]["section"] == "attention" && rows()[0]["status_text"] == "Failed", "{:#?}", rows());
+    app.native("notifications_mark_read", json!({"id": rows()[0]["notification_id"]}));
+    assert!(rows().len() == 1 && rows()[0]["section"] == "outcome", "{:#?}", rows());
     let why = chat(&failed["result"]["conversationId"]);
     assert!(says(&why, "Break") == 1 && why["messages"].to_string().contains("no such model"), "{why}");
 

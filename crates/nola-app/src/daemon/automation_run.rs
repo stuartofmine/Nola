@@ -3,6 +3,7 @@
 //! The turn takes it over in the transaction that admits it, and its terminal seal closes it.
 
 use crate::json_args::{pick_i64, pick_str, JsonValueExt, KvExt, StorageErrExt};
+use nola_modules::scheduler::{record_run_end, ChannelNews, RunEnd};
 use nola_modules::ModulesSuite;
 use nola_store::{Store, StoreError, StoreTx};
 use nola_types::now_ms;
@@ -94,7 +95,7 @@ pub(super) fn observe(store: &Store, suite: &ModulesSuite, args: &Value) -> RunR
     let terminal = obs_state.get("terminal").cloned().filter(|v| !v.is_null());
     let run_status = run_rec.as_ref().and_then(|r| r.str_any(&["status"])).map(ToString::to_string);
     let worker_kind = latest_worker.as_ref().and_then(|w| w.str_any(&["kind"]));
-    let phase = if terminal.is_some() || matches!(run_status.as_deref(), Some("completed" | "succeeded" | "failed" | "cancelled")) {
+    let phase = if terminal.is_some() || matches!(run_status.as_deref(), Some("completed" | "succeeded" | "failed" | "cancelled" | "skipped")) {
         "terminal"
     } else if run_status.as_deref() == Some("launch_failed") || worker_kind == Some("launch_failed") {
         "launch_failed"
@@ -124,43 +125,93 @@ pub(super) fn reconcile(store: &Store, args: &Value) -> RunResult {
     let input = args.get("input").unwrap_or(args);
     let occ_id = pick_str(&[input, args], &["occurrence_id", "run_id", "execution_id", "id"])
         .ok_or(("invalid_argument", "missing 'occurrence_id'".into()))?;
-    let reconciled_at = pick_i64(&[input, args], &["reconciled_at_ms"]).unwrap_or_else(now_ms);
     let key = format!("automation_exec_state:{occ_id}");
     // The process of an open run may have died. Asking for the run of its chat closes it with a result.
     let open = store.kv_opt(&key).filter(|state| state["binding"].is_object() && !state["terminal"].is_object());
     if let Some(chat) = open.as_ref().and_then(|state| state["binding"]["conversation_id"].as_str()) { super::foreground_run(store, chat)?; }
-    store.with_write_tx(|tx| {
-        let Some(mut state) = tx.get_kv(&key)? else { return Ok(Value::Null) };
-        if !state["receipt"].is_null() { return Ok(state["receipt"].take()); }
-        if !state["binding"].is_object() || !state["terminal"].is_object() { return Ok(Value::Null); }
-        let Some(mut run) = tx.get_module_record::<Value>("automation_run", occ_id)? else { return Ok(Value::Null); };
-        let terminal = &state["terminal"];
-        let result = &terminal["result"];
-        if state["binding"]["occurrence_id"] != occ_id || state["binding"]["run_id"] != result["run_id"]
-            || state["binding"]["conversation_id"] != result["conversation_id"]
-        { return Ok(Value::Null); }
-        run["status"] = json!(match result["value"]["kind"].as_str() {
-            Some("cancelled") => "cancelled",
-            Some("failed" | "blocked" | "incomplete") => "failed",
-            Some("answered" | "delegation_accepted" | "action_completed") => "completed",
-            _ => return Ok(Value::Null),
-        });
-        run["finished_at_ms"] = terminal["completed_at_ms"].clone();
-        run["updated_at_ms"] = json!(reconciled_at);
+    Ok(store.kv_opt(&key).map_or(Value::Null, |mut state| state["receipt"].take()))
+}
+
+/// The turn of a run came to its end, which closes the run. Both are written at once, so no client has to come back for it.
+pub(crate) fn settle(tx: &StoreTx<'_>, occ_id: &str, seal: &Value) -> Result<Option<ChannelNews>, StoreError> {
+    let key = format!("automation_exec_state:{occ_id}");
+    let mut state = tx.get_kv(&key)?.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    state["terminal"] = seal.clone();
+    let result = &seal["result"];
+    let status = match result["value"]["kind"].as_str() {
+        Some("cancelled") => Some("cancelled"),
+        Some("failed" | "blocked" | "incomplete") => Some("failed"),
+        Some("answered" | "delegation_accepted" | "action_completed") => Some("completed"),
+        _ => None,
+    };
+    let ours = state["binding"]["occurrence_id"] == occ_id && state["binding"]["run_id"] == result["run_id"]
+        && state["binding"]["conversation_id"] == result["conversation_id"];
+    let run = if ours && state["receipt"].is_null() { tx.get_module_record::<Value>("automation_run", occ_id)? } else { None };
+    let mut news = None;
+    if let (Some(status), Some(mut run)) = (status, run) {
+        run["status"] = json!(status);
+        run["finished_at_ms"] = seal["completed_at_ms"].clone();
+        run["updated_at_ms"] = json!(now_ms());
         run["lease_token"] = Value::Null;
         run["lease_until_ms"] = Value::Null;
         tx.put_module_record("automation_run", occ_id, &run)?;
-        let receipt = json!({"binding": state["binding"], "terminal": state["terminal"], "reconciled_at_ms": reconciled_at});
-        state["receipt"] = receipt.clone();
-        tx.set_kv(&key, &state)?;
-        let (chat, result) = (receipt["binding"]["conversation_id"].as_str(), &receipt["terminal"]["result"]["value"]);
-        match result["kind"].as_str() {
-            Some("answered" | "action_completed") => crate::notices::task_ended(tx, &run, chat, None)?,
-            Some("failed" | "blocked" | "incomplete") => crate::notices::task_ended(tx, &run, chat, Some(""))?,
-            _ => {}
+        state["receipt"] = json!({"binding": state["binding"], "terminal": seal, "reconciled_at_ms": now_ms()});
+        news = record_turn_end(tx, &run, &state["receipt"])?;
+    }
+    tx.set_kv(&key, &state)?;
+    Ok(news)
+}
+
+/// Closes the claimed runs whose worker went away, when Nola starts. Somebody can still take up a claim that ran out a moment ago.
+pub(crate) fn close_left(store: &Store) -> Result<usize, StoreError> {
+    const TAKEN_UP_MS: i64 = 60 * 60 * 1000;
+    let mut closed = 0;
+    for run in store.unfinished_automation_runs()? {
+        // The scheduler of a computer closes its own.
+        if run["lease_token"].is_null() { continue; }
+        let id = run.str_or(&["id"], "");
+        if let Some(state) = store.get_kv(&format!("automation_exec_state:{id}"))?.filter(|state| state["binding"].is_object()) {
+            // Asking for the run of a chat closes it when its process died.
+            if let Some(chat) = state["binding"]["conversation_id"].as_str() { let _ = super::foreground_run(store, chat); }
+            // A version before this one could leave a turn that had ended with a run that had not.
+            if state["terminal"].is_object() {
+                let news = store.with_write_tx(|tx| settle(tx, id, &state["terminal"]))?;
+                send(store, news);
+            }
+            continue;
         }
-        Ok(receipt)
-    }).storage_err()
+        if run["lease_until_ms"].as_i64().is_none_or(|end| end + TAKEN_UP_MS > now_ms()) { continue; }
+        let news = store.with_write_tx(|tx| {
+            let Some(mut run) = left_behind(tx, id, now_ms())? else { return Ok(None) };
+            (run["status"], run["finished_at_ms"], run["updated_at_ms"]) = (json!("launch_failed"), json!(now_ms()), json!(now_ms()));
+            (run["lease_token"], run["lease_until_ms"]) = (Value::Null, Value::Null);
+            tx.put_module_record("automation_run", id, &run)?;
+            closed += 1;
+            record_run_end(tx, &RunEnd { run: &run, conversation: None, status: "incomplete", text: "", error: Some("interrupted"), needs_approval: false })
+        })?;
+        send(store, news);
+    }
+    Ok(closed)
+}
+
+/// The app waits for the command, not for the network.
+pub(crate) fn send(store: &Store, news: Option<ChannelNews>) {
+    let Some(news) = news else { return };
+    let store = store.clone();
+    std::thread::spawn(move || news.send(&store));
+}
+
+/// The chat of a run holds what the turn said, or why it has nothing to say.
+fn record_turn_end(tx: &StoreTx<'_>, run: &Value, receipt: &Value) -> Result<Option<ChannelNews>, StoreError> {
+    let (chat, kind) = (receipt["binding"]["conversation_id"].as_str(), receipt["terminal"]["result"]["value"]["kind"].as_str().unwrap_or("failed"));
+    let last = chat.map(|chat| tx.last_event(chat, &crate::notices::ENDINGS)).transpose()?.flatten();
+    let why = last.as_ref().map(|event| crate::notices::ending(event).2).filter(|why| !why.is_empty());
+    let done = matches!(kind, "answered" | "action_completed" | "delegation_accepted");
+    record_run_end(tx, &RunEnd {
+        run, conversation: chat, status: kind, text: last.as_ref().and_then(|event| event.payload.str_any(&["content"])).unwrap_or_default(),
+        // A turn that left no word ended with its app.
+        error: (!done).then(|| why.as_deref().unwrap_or(if kind == "incomplete" { "interrupted" } else { "other" })), needs_approval: kind == "blocked",
+    })
 }
 
 pub(super) fn observe_worker(store: &Store, suite: &ModulesSuite, args: &Value) -> RunResult {
@@ -182,7 +233,8 @@ pub(super) fn observe_worker(store: &Store, suite: &ModulesSuite, args: &Value) 
     let observation = input.get("observation").or_else(|| args.get("observation")).cloned()
         .ok_or(("invalid_argument", "missing 'observation'".into()))?;
     let observed_at_ms = pick_i64(&[input, args], &["observed_at_ms"]).unwrap_or_else(now_ms);
-    store.with_write_tx(|tx| {
+    let mut news = None;
+    let seen = store.with_write_tx(|tx| {
         let Some(mut run) = tx.get_module_record::<Value>("automation_run", occ_id)? else { return Ok(json!(false)); };
         if worker_id.is_none() || lease_token.is_none() || run.str_any(&["worker_id"]) != worker_id
             || run.str_any(&["lease_token"]) != lease_token { return Ok(json!(false)); }
@@ -192,18 +244,25 @@ pub(super) fn observe_worker(store: &Store, suite: &ModulesSuite, args: &Value) 
         state["latest_worker_observation"] = observation.clone();
         state["observed_at_ms"] = json!(observed_at_ms);
         if matches!(kind, "exited" | "disconnected" | "admission_requested" | "launch_failed") { state["uncertain"] = json!(true); }
-        if kind == "launch_failed" {
+        // The worker gave up before a turn began, or its source had nothing new.
+        if matches!(kind, "launch_failed" | "skipped") {
             if !state["binding"].is_null() { return Ok(json!(false)); }
-            run["status"] = json!("launch_failed");
-            run["error_json"] = json!(observation.to_string());
+            run["status"] = json!(kind);
             run["finished_at_ms"] = json!(observed_at_ms);
             run["lease_token"] = Value::Null;
             run["lease_until_ms"] = Value::Null;
-            crate::notices::task_ended(tx, &run, None, Some(observation.str_or(&["detail", "error"], "")))?;
+            let why = observation.str_or(&["detail", "error"], "");
+            let failed = kind == "launch_failed";
+            if failed { run["error_json"] = json!(observation.to_string()); }
+            news = record_run_end(tx, &RunEnd {
+                run: &run, conversation: None, status: if failed { "failed" } else { kind }, text: "", error: failed.then_some(why), needs_approval: false,
+            })?;
         }
         run["updated_at_ms"] = json!(observed_at_ms);
         tx.set_kv(&key, &state)?;
         tx.put_module_record("automation_run", occ_id, &run)?;
         Ok(json!(true))
-    }).storage_err()
+    }).storage_err()?;
+    send(store, news);
+    Ok(seen)
 }
