@@ -1,6 +1,7 @@
 package com.nola.ui.screen.chat
 
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.nola.data.local.LiveChat
 import android.content.*
 import android.text.format.DateUtils
@@ -79,6 +80,9 @@ internal fun ConversationListScreen(
     onHandoff: (() -> Unit)? = null,
     handoffReleasing: Boolean = false,
     handoffReturned: Boolean = false,
+    heldHandoff: HeldHandoffSummary? = null,
+    onResumeHeldHandoff: () -> Unit = {},
+    onReleaseHeldHandoff: () -> Unit = {},
     onDeleteConversation: (String) -> Unit,
     search: String,
     onSearchChange: (String) -> Unit,
@@ -249,20 +253,23 @@ internal fun ConversationListScreen(
             }
             val query = search.trim()
             val localIds = remember(conversations) { conversations.mapTo(mutableSetOf()) { it.id.lowercase() } }
-            val visibleHostRows = remember(hostDirectory, query, needsResponseOnly, localIds) {
+            val heldLocalId = heldHandoff?.localConversationId?.lowercase()
+            val heldRemoteId = heldHandoff?.remoteConversationId?.lowercase()
+            val visibleHostRows = remember(hostDirectory, query, needsResponseOnly, localIds, heldRemoteId) {
                 if (needsResponseOnly) emptyList()
                 else hostDirectory?.conversations.orEmpty().filter { row ->
-                    row.id.lowercase() !in localIds && (query.isEmpty() || row.matches(query))
+                    val normalized = row.id.lowercase()
+                    normalized !in localIds && normalized != heldRemoteId && (query.isEmpty() || row.matches(query))
                 }
             }
             val showHostSection = !needsResponseOnly && (hostDirectory != null || hostComputers.isNotEmpty() || hostError != null) &&
                 (query.isEmpty() || visibleHostRows.isNotEmpty() || hostError != null || hostDirectory?.nextOffset != null ||
                     hostComputers.size > 1)
-            val visible = if (!needsResponseOnly && query.isEmpty()) conversations else conversations.filter {
+            val visible = (if (!needsResponseOnly && query.isEmpty()) conversations else conversations.filter {
                 (!needsResponseOnly || waiting(it.id)) &&
                     (query.isEmpty() || it.title.orEmpty().contains(query, true) || previews[it.id]?.text.orEmpty().contains(query, true) ||
                         draftFor(it.id).contains(query, true) || previews[it.id]?.bookmarkHostId?.let(computerNames::get)?.contains(query, true) == true)
-            }
+            }).filterNot { heldLocalId != null && it.id.lowercase() == heldLocalId }
             val partitioned = remember(visible, autoArchiveDays, currentConversationId) {
                 partitionConversations(visible, autoArchiveDays, currentConversationId)
             }
@@ -290,7 +297,7 @@ internal fun ConversationListScreen(
             // An empty directory is a page state. A zero-height loading item can
             // disappear before its delay finishes and leave no visible controls.
             val hostControls = showHostSection && (hostError != null || hostDirectory?.nextOffset != null || hostComputers.size > 1)
-            if (visible.isEmpty() && visibleHostRows.isEmpty() && !hostLoading && error == null && !hostControls) {
+            if (heldHandoff == null && visible.isEmpty() && visibleHostRows.isEmpty() && !hostLoading && error == null && !hostControls) {
                 if (!directoryLoaded) {
                     var showProgress by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) { delay(300); showProgress = true }
@@ -352,6 +359,88 @@ internal fun ConversationListScreen(
                 // Keep the top stable when local rows arrive above a Host section.
                 // Once the reader scrolls past the gutter, the visible row owns the anchor.
                 item(key = "directory.top", contentType = "gutter") { Spacer(Modifier.height(6.dp)) }
+                if (heldHandoff != null) {
+                    item(key = "section.handoff.header", contentType = "section_header") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = nolaPageGutter(), vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(Modifier.size(7.dp).background(NolaColors.success, CircleShape))
+                            Text(
+                                stringResource(R.string.handoff_here),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = NolaColors.success,
+                            )
+                        }
+                    }
+                    item(key = "section.handoff.card", contentType = "active_handoff_card") {
+                        val heldTitle = heldHandoff.title.ifBlank { stringResource(R.string.handoff_untitled) }
+                        val heldDraft = draftFor(heldHandoff.localConversationId).trim()
+                        val heldLive = activity[heldHandoff.localConversationId]
+                        val heldRunning = heldLive?.processingState?.blocksInput == true && !heldLive.isReadingHistory
+                        val heldSubtitle = when {
+                            handoffReleasing -> stringResource(R.string.handoff_releasing)
+                            heldDraft.isNotEmpty() -> stringResource(R.string.chat_draft) + " · " + heldDraft
+                            heldRunning -> heldHandoff.computerName + " · " + stringResource(R.string.conversations_running)
+                            else -> heldHandoff.computerName
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = nolaPageGutter(), vertical = 4.dp)
+                                .testTag("chat.handoff.active.card"),
+                            shape = RoundedCornerShape(NolaRadius.card),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, NolaColors.success.copy(alpha = 0.30f)),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable(enabled = !handoffReleasing, role = Role.Button, onClick = onResumeHeldHandoff)
+                                    .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
+                                    .testTag("chat.handoff.active.resume"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    Modifier.size(38.dp).background(NolaColors.success.copy(alpha = 0.14f), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(NolaIcons.Host, null, Modifier.size(19.dp), tint = NolaColors.success)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Box(Modifier.size(7.dp).background(NolaColors.success, CircleShape))
+                                        Text(
+                                            heldTitle,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Text(
+                                        heldSubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onReleaseHeldHandoff,
+                                    enabled = !handoffReleasing,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp).testTag("chat.handoff.list.release"),
+                                ) {
+                                    if (handoffReleasing) {
+                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text(stringResource(R.string.handoff_return), style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (partitioned.pinned.isNotEmpty()) {
                     item(key = "section.pinned", contentType = "section_header") {
                         NolaSectionTitle(

@@ -196,13 +196,6 @@ internal fun PairComputerSection(
                 title = stringResource(R.string.host_add_button), icon = { Icon(NolaIcons.Plus, null) },
                 onClick = onAdd, modifier = Modifier.testTag("models.host.add"),
             )
-            RowDivider()
-            LanDiscoveryRows(
-                searching = searching,
-                discoveredHosts = discoveredHosts,
-                onToggleScan = onToggleScan,
-                onPairDiscovered = onPairDiscovered,
-            )
             if (onChooseChat != null) {
                 RowDivider()
                 HandoffRow(onChooseChat, hint = stringResource(R.string.handoff_connect_hint))
@@ -255,12 +248,6 @@ internal fun PairComputerSection(
                 modifier = Modifier.testTag("models.host.lan_direct_entry"),
             )
         }
-
-        if (onChooseChat != null) {
-            ConnectionGroup {
-                HandoffRow(onChooseChat, hint = stringResource(R.string.handoff_connect_hint))
-            }
-        }
     }
 }
 
@@ -277,9 +264,16 @@ private fun hostTransportTitle(tag: String?): String? = when (tag) {
 internal fun ActiveHostOverviewCard(
     hostName: String, online: Boolean?, transportTag: String?, latencyMs: Int?, workspaceRoot: String?,
     isScratchWorkspace: Boolean, defaultModelName: String?, modelCount: Int, isSelected: Boolean, activating: Boolean,
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
     onActivate: () -> Unit, onChooseChat: (() -> Unit)?, onOpenWorkspacePicker: () -> Unit,
     onOpenModelsSheet: () -> Unit, onEditConnection: () -> Unit,
 ) {
+    val accent = when (online) {
+        true -> NolaColors.success
+        false -> MaterialTheme.colorScheme.onSurfaceVariant
+        null -> NolaColors.warning
+    }
     val statusLine = listOfNotNull(
         stringResource(when (online) {
             true -> R.string.host_status_online
@@ -294,24 +288,82 @@ internal fun ActiveHostOverviewCard(
             Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.sm, top = NolaSpacing.md, bottom = NolaSpacing.md),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
         ) {
-            Icon(painterResource(R.drawable.nola_host), null, Modifier.size(NolaSpacing.xl))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-                Text(hostName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Box(
+                Modifier.size(42.dp).background(accent.copy(alpha = 0.14f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.nola_host), null, Modifier.size(22.dp), tint = accent)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(hostName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (isSelected) {
+                        Surface(
+                            shape = CircleShape,
+                            color = NolaColors.success.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                stringResource(R.string.host_roster_active_badge),
+                                Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NolaColors.success,
+                            )
+                        }
+                    }
+                }
                 HostStatusLine(online == true, statusLine)
-                if (isSelected) Text(stringResource(R.string.host_roster_active_badge),
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (onRefresh != null) {
+                IconButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.testTag("models.host.overview.refresh")) {
+                    if (refreshing) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Icon(NolaIcons.Refresh, stringResource(R.string.common_refresh),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    }
+                }
             }
             IconButton(onEditConnection, Modifier.testTag(MODEL_HOST_CONNECTION_TEST_TAG)) {
                 Icon(NolaIcons.Settings, stringResource(R.string.models_web_host_setup_title),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
             }
         }
-        HorizontalDivider(Modifier.padding(horizontal = NolaSpacing.lg), color = NolaColors.hairlineBorder)
-        if (onChooseChat != null) {
-            HandoffRow(onChooseChat)
-            RowDivider()
+        if (onChooseChat != null || !isSelected) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.lg, bottom = NolaSpacing.md),
+                horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onChooseChat != null) {
+                    NolaActionButton(
+                        onClick = onChooseChat,
+                        modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("models.host.handoff"),
+                    ) {
+                        Icon(NolaIcons.Chat, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.handoff_choose), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (!isSelected) {
+                    FilledTonalButton(
+                        onClick = onActivate,
+                        enabled = !activating,
+                        modifier = Modifier.heightIn(min = 42.dp).testTag("models.host.makeDefault"),
+                    ) {
+                        if (activating) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(NolaIcons.CheckCircle, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(stringResource(R.string.host_use_active_button), maxLines = 1)
+                        }
+                    }
+                }
+            }
         }
+        HorizontalDivider(Modifier.padding(horizontal = NolaSpacing.lg), color = NolaColors.hairlineBorder)
         val workspace = hostWorkspaceCompactPath(workspaceRoot, stringResource(R.string.host_workspace_pill_default))
         ConnectionRow(
             title = stringResource(R.string.host_overview_workspace),
@@ -330,17 +382,6 @@ internal fun ActiveHostOverviewCard(
             icon = { Icon(painterResource(R.drawable.nola_models), null, Modifier.size(20.dp)) },
             onClick = onOpenModelsSheet, modifier = Modifier.testTag("models.host.overview.models"),
         )
-        if (!isSelected) {
-            RowDivider()
-            ConnectionRow(
-                title = stringResource(R.string.host_use_active_button), navigation = false,
-                icon = {
-                    if (activating) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                    else Icon(NolaIcons.CheckCircle, null, Modifier.size(20.dp))
-                },
-                onClick = onActivate, enabled = !activating, modifier = Modifier.testTag("models.host.makeDefault"),
-            )
-        }
     }
 }
 
@@ -349,10 +390,7 @@ internal fun HostManagementSection(
     relay: Boolean, opening: Boolean, onManage: () -> Unit, onDisconnect: () -> Unit,
 ) {
     ConnectionGroup {
-        if (relay) {
-            Text(stringResource(R.string.models_host_relay_manage), Modifier.padding(NolaSpacing.lg),
-                style = MaterialTheme.typography.bodyMedium)
-        } else {
+        if (!relay) {
             ConnectionRow(
                 title = stringResource(R.string.model_connections_host_manage), enabled = !opening,
                 icon = {
@@ -361,8 +399,8 @@ internal fun HostManagementSection(
                 },
                 onClick = onManage, navigation = false, modifier = Modifier.testTag("models.web_host.manage"),
             )
+            RowDivider()
         }
-        RowDivider()
         ConnectionRow(
             title = stringResource(R.string.models_web_host_disconnect), navigation = false, destructive = true,
             icon = { Icon(NolaIcons.Unlink, null, Modifier.size(20.dp)) },

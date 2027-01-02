@@ -2254,6 +2254,12 @@ struct MacJournalToolView: View {
     }
 }
 
+private nonisolated struct MacProcessScrollGeometry: Equatable, Sendable {
+    let width: Int
+    let height: Int
+    let nearBottom: Bool
+}
+
 @MainActor
 struct MacJournalProcessView<Content: View>: View {
     let partIDs: [String]
@@ -2456,8 +2462,9 @@ struct MacJournalProcessView<Content: View>: View {
                 let contentHeight = measuredBody.height
                 let baseMaxHeight = viewportHeight.map { $0 * NolaReplyMotion.detailFraction } ?? .infinity
                 let maxViewportHeight = isLiveCompact ? min(baseMaxHeight, 148) : baseMaxHeight
+                let bottomThreshold = MacMarkdownTypography.bodySize * AppleFontScalePreference.current.multiplier
                 ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: contentHeight > maxViewportHeight) {
+                    ScrollView(.vertical) {
                         VStack(alignment: .leading, spacing: 6) {
                             content(manualChoice == nil || closingPreview)
                             Color.clear.frame(height: 1).id("mac-journal-process-live-bottom")
@@ -2465,24 +2472,29 @@ struct MacJournalProcessView<Content: View>: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 10)
                         .transaction { if !$0.disablesAnimations { $0.animation = nil } }
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("mac-journal-process-scroll")) } action: { frame in
-                            guard frame.height > 0, frame.width > 0 else { return }
-                            let nearBottom = frame.maxY - min(frame.height, maxViewportHeight)
-                                <= MacMarkdownTypography.bodySize * AppleFontScalePreference.current.multiplier
+                        .onGeometryChange(for: MacProcessScrollGeometry.self) { proxy in
+                            let frame = proxy.frame(in: .named("mac-journal-process-scroll"))
+                            let height = max(0, Int(ceil(frame.height)))
+                            let width = max(0, Int(frame.width.rounded()))
+                            let nearBottom = frame.maxY - min(frame.height, maxViewportHeight) <= bottomThreshold
+                            return MacProcessScrollGeometry(width: width, height: height, nearBottom: nearBottom)
+                        } action: { geo in
+                            guard geo.height > 0, geo.width > 0 else { return }
                             // Hold the live height through brief stage changes at the
                             // same width. Rewrapping invalidates that measurement.
-                            var next = frame.size
-                            if isLiveCompact && next.width == measuredBody.width {
+                            var next = CGSize(width: CGFloat(geo.width), height: CGFloat(geo.height))
+                            if isLiveCompact && abs(next.width - measuredBody.width) <= 2 {
                                 next.height = max(next.height, contentHeight)
                             }
                             if next != measuredBody {
                                 measuredBody = next
-                                if nearBottom { isLivePinnedToBottom = true }
-                            } else {
-                                isLivePinnedToBottom = nearBottom
+                                if geo.nearBottom && !isLivePinnedToBottom { isLivePinnedToBottom = true }
+                            } else if isLivePinnedToBottom != geo.nearBottom {
+                                isLivePinnedToBottom = geo.nearBottom
                             }
                         }
                     }
+                    .scrollBounceBehavior(.basedOnSize)
                     .coordinateSpace(name: "mac-journal-process-scroll")
                     .frame(height: contentHeight > 0 ? min(contentHeight, maxViewportHeight) : nil)
                     .frame(maxHeight: maxViewportHeight, alignment: .topLeading)

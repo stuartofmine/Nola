@@ -257,6 +257,36 @@ protocol AppleHandoffActions: AnyObject {
         if let owned { Self.relinquish(owned) }
     }
 
+    /// Re-verifies and renews an active background handoff immediately when the
+    /// app returns to foreground so brief app switches never drop the lease.
+    func renewIfNeeded() {
+        let attempt = generation
+        guard let client, !releasing else { return }
+        guard client.host.stillSelected else {
+            end(reason: "hostChanged")
+            return
+        }
+        Task { [weak self] in
+            let sent = ContinuousClock.now
+            do {
+                let renewed = try await client.status("renew")
+                guard let self, self.generation == attempt else { return }
+                guard renewed.active, renewed.owned, renewed.ttl_ms > 0 else {
+                    self.end(reason: "expired")
+                    return
+                }
+                self.deadline = sent.advanced(by: .milliseconds(min(60_000, renewed.ttl_ms)))
+                try? await self.refresh(attempt, history: false, clearWarning: true)
+            } catch {
+                guard let self, self.generation == attempt else { return }
+                let reason = Self.leaseFailure(error)
+                if reason == "expired" || reason == "locked" || reason == "hostChanged" {
+                    self.end(reason: reason)
+                }
+            }
+        }
+    }
+
     func release() async -> Bool {
         guard !releasing else { return false }
         guard let owned = pendingReturn ?? detach(reason: nil) else { return true }

@@ -531,6 +531,8 @@ fun ModelsScreen(
                                     defaultModelName = state.hostDefaultModelName ?: state.hostModelNames.firstOrNull(),
                                     modelCount = state.hostModelNames.size, isSelected = pairing?.defaultForNewChats == true,
                                     activating = state.activatingModelSource == ModelInfo.ModelSource.WebHost,
+                                    refreshing = state.isLoading,
+                                    onRefresh = { viewModel.loadModels(silent = true, retry = true) },
                                     onActivate = { viewModel.selectModel(webHostModel) }, onChooseChat = chooseChat,
                                     onOpenWorkspacePicker = { hostDetailSheetTab = 0 }, onOpenModelsSheet = { hostDetailSheetTab = 1 },
                                     onEditConnection = { openHostSheet(state.webHostUrl, null) },

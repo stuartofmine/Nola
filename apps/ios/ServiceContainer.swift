@@ -51,6 +51,7 @@ public final class ServiceContainer: ObservableObject {
 
     let modelDownloader: ModelDownloader
     let applicationRuntime: IOSApplicationRuntime
+    let activeHandoff = IOSActiveHandoffManager()
     let archiveDaysControl = ApplePreferenceControl(
         AppleDirectoryPreferences.days,
         initial: UserDefaults.standard.object(forKey: IOSConversationOrganizationStore.autoArchiveDaysKey) as? Int,

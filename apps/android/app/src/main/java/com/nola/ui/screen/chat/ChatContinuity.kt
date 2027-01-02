@@ -54,7 +54,15 @@ internal data class SideQuestion(
     val pending get() = answer == null && !failed
 }
 
-/** Only the active screen retains the temporary capability. Core owns the lock and the transcript. */
+internal data class HeldHandoffSummary(
+    val localConversationId: String,
+    val remoteConversationId: String,
+    val title: String,
+    val computerName: String,
+    val hostId: String,
+)
+
+/** App-scoped lease owner so background handoff stays alive across screens until explicitly returned. */
 internal class ChatContinuity(
     private val scope: CoroutineScope,
     private val api: WebHostApiService,
@@ -72,12 +80,20 @@ internal class ChatContinuity(
     private val acquiring = Mutex()
     // Keep the confirmed source label with the capability. The global default
     // computer can be different and the directory need not stay in memory.
-    private class HeldChat(val token: HandoffLease, val computerName: String)
+    private class HeldChat(
+        val token: HandoffLease,
+        val computerName: String,
+        val title: String,
+        val hostId: String,
+    )
     @Volatile private var heldChat: HeldChat? = null
     private val lease: HandoffLease? get() = heldChat?.token
     val currentOwner = MutableStateFlow<String?>(null)
+    val heldSummary = MutableStateFlow<HeldHandoffSummary?>(null)
+    val heldLock = MutableStateFlow<ConversationLock?>(null)
     val side = MutableStateFlow<SideQuestion?>(null)
     private var sideRequest: Job? = null
+    private var heartbeatJob: Job? = null
     val releaseFailed = MutableStateFlow(false)
     val releasing = MutableStateFlow(false)
 
@@ -132,24 +148,82 @@ internal class ChatContinuity(
     }
 
     suspend fun acquire(directory: ComputerDirectory, row: ComputerConversation): String = acquiring.withLock {
-        check(!row.locked && lease == null && !releasing.value)
+        check(!row.locked)
+        // Cleanly release any prior background handoff before taking over another conversation.
+        if (lease != null) {
+            leave()
+        }
+        if (releasing.value) {
+            releasing.first { !it }
+        }
         val host = verifiedHost(directory.source)
         // Include deep sleep when checking whether a retained foreground key is still usable.
         val token = HandoffLease(host, row.id, android.os.SystemClock::elapsedRealtimeNanos, directory.storeEpoch)
         try {
-            api.changeHandoff(token, "acquire")
+            val acquired = api.changeHandoff(token, "acquire")
             verifiedHost(directory.source, host)
             val id = open(host, row, directory.storeEpoch)
             currentCoroutineContext().ensureActive()
             check(token.valid())
-            heldChat = HeldChat(token, directory.displayName)
+            heldChat = HeldChat(token, directory.displayName, row.title, directory.source.hostId)
             currentOwner.value = id
+            heldSummary.value = HeldHandoffSummary(
+                localConversationId = id,
+                remoteConversationId = row.id,
+                title = row.title,
+                computerName = directory.displayName,
+                hostId = directory.source.hostId,
+            )
+            heldLock.value = ConversationLock(
+                status = acquired,
+                requiresHandoff = true,
+                sourceHostId = directory.source.hostId,
+                computerName = directory.displayName,
+            )
             releaseFailed.value = false
+            startHeartbeat(id, directory.source, token, directory.displayName, acquired)
             id
         } catch (failure: Throwable) {
             // The server can have acquired the lease even if its reply was lost.
             if (token.valid() || failure !is WebHostStatusException) discard(token, unconfirmed = true)
             throw failure
+        }
+    }
+
+    private fun startHeartbeat(
+        id: String,
+        source: ComputerSource,
+        token: HandoffLease,
+        computerName: String,
+        initialStatus: HandoffStatus,
+    ) {
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            try {
+                var status = initialStatus
+                while (lease === token && status.owned && token.valid()) {
+                    heldLock.value = ConversationLock(
+                        status = status,
+                        requiresHandoff = true,
+                        sourceHostId = source.hostId,
+                        computerName = computerName,
+                    )
+                    // A phone may return from the background just before the deadline.
+                    val delayMs = (token.remainingMs() - 5_000L).coerceIn(0L, 20_000L)
+                    val lost = withTimeoutOrNull(delayMs) { token.invalidated.first { it } } == true
+                    if (lost || !token.valid() || lease !== token) break
+                    verifiedHost(source, token.host)
+                    status = api.changeHandoff(token, "renew")
+                }
+                if (!status.owned) token.invalidated.value = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Do not silently continue an unconfirmed handoff as an ordinary client.
+            }
+            if (lease === token) {
+                leave(id)
+            }
         }
     }
 
@@ -181,7 +255,11 @@ internal class ChatContinuity(
         if (id != null && side.value?.owner == id) clearQuestion()
         if (id == null || id != currentOwner.value) return
         val token = lease
+        heartbeatJob?.cancel()
+        heartbeatJob = null
         currentOwner.value = null
+        heldSummary.value = null
+        heldLock.value = null
         heldChat = null
         relinquish(id)
         if (token != null) discard(token)
@@ -204,31 +282,13 @@ internal class ChatContinuity(
     suspend fun observe(id: String, show: (ConversationLock) -> Unit) {
         val held = heldChat?.takeIf { currentOwner.value == id }
         if (held != null) {
-            val current = held.token
-            try {
-                if (!current.valid()) throw WebHostStatusException(409, "handoff_expired")
-                val source = computers().single { it.matches(current.host) }
-                verifiedHost(source, current.host)
-                var status = api.handoffStatus(current.host, current.conversation)
-                while (lease === current && status.owned && current.valid()) {
-                    show(ConversationLock(status, requiresHandoff = true, sourceHostId = source.hostId,
-                        computerName = held.computerName))
-                    // A phone may return from the background just before the deadline.
-                    val delayMs = (current.remainingMs() - 5_000L).coerceIn(0L, 20_000L)
-                    val lost = withTimeoutOrNull(delayMs) { current.invalidated.first { it } } == true
-                    if (lost || !current.valid() || lease !== current) break
-                    verifiedHost(source, current.host)
-                    status = api.changeHandoff(current, "renew")
+            val hostId = held.hostId
+            heldLock.collect { lock ->
+                if (currentOwner.value == id && lock != null) {
+                    show(lock)
+                } else if (currentOwner.value != id) {
+                    show(ConversationLock(requiresHandoff = true, unavailable = true, sourceHostId = hostId))
                 }
-                if (!status.owned) current.invalidated.value = true
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Do not silently continue an unconfirmed handoff as an ordinary client.
-            }
-            if (lease === current) {
-                leave(id)
-                show(ConversationLock(requiresHandoff = true, unavailable = true, sourceHostId = current.host.expectedHostId))
             }
             return
         }

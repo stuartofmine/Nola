@@ -1012,6 +1012,7 @@ struct WebHostConfigurationView: View {
     @State private var renameTarget: IOSPairedHostProfile?
     @State private var renameDraft: String = ""
     @State private var removeTarget: IOSPairedHostProfile?
+    @State private var probingHosts = false
     private enum ConnectionField: Hashable {
         case url
         case token
@@ -1130,6 +1131,9 @@ struct WebHostConfigurationView: View {
     }
 
     private func probeSavedHosts() async {
+        guard !probingHosts else { return }
+        probingHosts = true
+        defer { probingHosts = false }
         let snapshot = IOSPairedHostRoster.loadProfiles()
         guard !snapshot.isEmpty else { return }
         await withTaskGroup(of: (IOSPairedHostProfile, Bool, Int?, String).self) { group in
@@ -1173,78 +1177,132 @@ struct WebHostConfigurationView: View {
     private func activeHostCard(_ profile: IOSPairedHostProfile, inRoster: Bool) -> some View {
         let isOnline = activeHostSettings != nil || profile.isReachable == true
         let isOffline = activeHostSettings == nil && profile.isReachable == false
+        let accent: Color = isOnline ? DesignTokens.successColor : (isOffline ? DesignTokens.secondaryContentColor : DesignTokens.warningColor)
         let transport = iosTransportTitle(profile.lastTransport ?? profile.baseURL.map(IOSPairedHostRoster.transportLabel(for:)) ?? "Direct")
         let wsDisplay = (activeHostSettings?.effectiveWorkspaceRoot ?? profile.lastWorkspaceRoot).map(IOSPairedHostRoster.abbreviateWorkspacePath) ?? "—"
+        let copy = AppleContinuityText(locale)
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: DesignTokens.spacing_md) {
-                    Image(systemName: "desktopcomputer")
-                        .font(.title3).foregroundStyle(DesignTokens.contentColor)
-                        .frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
-                    Text(profile.computerName).font(.headline).foregroundStyle(DesignTokens.contentColor)
-                        .lineLimit(2).truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    if isHostActive {
-                        Text(mLoc("model.host.active_badge", "Default"))
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(DesignTokens.secondaryContentColor)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if inRoster { hostMenu(for: profile) }
+            HStack(alignment: .center, spacing: DesignTokens.spacing_md) {
+                ZStack {
+                    Circle()
+                        .fill(accent.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: profile.displayName.localizedCaseInsensitiveContains("macbook") ? "laptopcomputer" : "desktopcomputer")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(accent)
                 }
-                .frame(minHeight: DesignTokens.rowHeightCompact)
-                // Give verification and transport their own line. The menu and
-                // default indicator must never squeeze a status into a column.
-                Group {
-                    if let url = profile.baseURL, verifiedAddress == hostURL, accessToken.isEmpty,
-                       let verified = IOSHostConnectionDraftPolicy.endpoint(hostURL),
-                       AppleHostConnectionSetup.sameEndpoint(url, verified) {
-                        HStack(spacing: DesignTokens.spacing_sm) {
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(profile.computerName)
+                            .font(.headline)
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if isHostActive {
+                            Text(mLoc("model.host.active_badge", "Default"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(DesignTokens.successColor)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(DesignTokens.successColor.opacity(colorScheme == .dark ? 0.22 : 0.13), in: Capsule())
+                        }
+                    }
+                    Group {
+                        if let url = profile.baseURL, verifiedAddress == hostURL, accessToken.isEmpty,
+                           let verified = IOSHostConnectionDraftPolicy.endpoint(hostURL),
+                           AppleHostConnectionSetup.sameEndpoint(url, verified) {
                             HStack(spacing: DesignTokens.spacing_xs) {
-                                Image(systemName: "checkmark.circle").accessibilityHidden(true)
+                                Image(systemName: "checkmark.circle.fill").font(.caption).accessibilityHidden(true)
                                 Text("chat.host_pairing.verified")
+                                Text("·").accessibilityHidden(true)
+                                Text(iosTransportTitle(IOSPairedHostRoster.transportLabel(for: url)))
+                                    .foregroundStyle(DesignTokens.secondaryContentColor)
                             }
                             .foregroundStyle(DesignTokens.successColor)
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("model.web_host.verified")
-                            Text("·").accessibilityHidden(true)
-                            Text(iosTransportTitle(IOSPairedHostRoster.transportLabel(for: url)))
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                        } else {
+                            hostStatusRow(profile, isOnline: isOnline, isOffline: isOffline, transport: transport,
+                                          dotSize: 7, includeRelativeWhenUnknown: false)
+                                .accessibilityElement(children: .combine)
                                 .accessibilityIdentifier("model.host.transport_badge")
                         }
-                    } else {
-                        hostStatusRow(profile, isOnline: isOnline, isOffline: isOffline, transport: transport,
-                                      dotSize: 7, includeRelativeWhenUnknown: false)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("model.host.transport_badge")
+                    }
+                    .font(.subheadline)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    Task { await probeSavedHosts() }
+                } label: {
+                    Group {
+                        if probingHosts {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                        }
+                    }
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(probingHosts || isConnecting)
+                .accessibilityLabel(Text(String(localized: "common.refresh")))
+                .accessibilityIdentifier("model.host.active.refresh")
+
+                if inRoster { hostMenu(for: profile) }
+            }
+            .padding(.top, DesignTokens.spacing_md)
+            .padding(.bottom, DesignTokens.spacing_md)
+
+            // Quick Action Strip: 1-tap Handoff + optional Default toggle
+            if profile.baseURL != nil || (!isHostActive && onActivateHost != nil) {
+                HStack(spacing: DesignTokens.spacing_sm) {
+                    if let url = profile.baseURL {
+                        Button {
+                            focusConnectionField(nil)
+                            conversationHost = IOSHostPairingTarget(url: url, hostID: profile.hostID)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "bubble.left.and.bubble.right")
+                                    .font(.subheadline.weight(.semibold))
+                                    .accessibilityHidden(true)
+                                Text(verbatim: copy("hostConversations"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                        }
+                        .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 10))
+                        .accessibilityIdentifier("model.host.active.conversations")
+                    }
+                    if !isHostActive, let onActivateHost {
+                        Button(action: onActivateHost) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "checkmark.circle")
+                                    .font(.subheadline.weight(.semibold))
+                                    .accessibilityHidden(true)
+                                Text(mLoc("model.host.use_default", "Use"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .frame(minHeight: 40)
+                        }
+                        .buttonStyle(NolaSecondaryButtonStyle(horizontalPadding: 14))
+                        .accessibilityIdentifier("model.host.active.use")
                     }
                 }
-                .font(.subheadline.weight(.medium))
-                .padding(.leading, DesignTokens.spacing_xl + DesignTokens.spacing_md)
+                .padding(.bottom, DesignTokens.spacing_md)
             }
-            .padding(.top, DesignTokens.spacing_xs)
-            .padding(.bottom, DesignTokens.spacing_md)
-            if let url = profile.baseURL {
-                Divider()
-                conversationsEntry(IOSHostPairingTarget(url: url, hostID: profile.hostID))
-                    .padding(.vertical, DesignTokens.spacing_xs)
-            }
+
             Divider()
             hostActiveActionRow(symbol: "folder", title: mLoc("model.host.workspace.title", "Workspace Directory"), subtitle: wsDisplay, truncationMode: .middle, identifier: "model.host.active.switch_workspace", tab: .workspace)
             Divider().padding(.leading, DesignTokens.spacing_xl + DesignTokens.spacing_md)
             hostActiveActionRow(symbol: "square.stack.3d.up", title: mLoc("chat.host_workspace.models_section", "Models on the computer"), subtitle: hostModelSummary(for: profile), truncationMode: .tail, identifier: "model.host.active.view_models", tab: .models)
-            if !isHostActive, let onActivateHost {
-                Divider()
-                Button(action: onActivateHost) {
-                    Label(mLoc("model.host.use_default", "Use"), systemImage: "checkmark.circle")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
-                        .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.nolaTactileControl)
-                .padding(.vertical, DesignTokens.spacing_xs)
-                .accessibilityIdentifier("model.host.active.use")
-            }
         }
         .padding(.horizontal, DesignTokens.spacing_lg)
         .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
@@ -1681,9 +1739,6 @@ struct WebHostConfigurationView: View {
         if hasComputer && !addingComputer {
             Section {
                 pairingModeControl.id(ConnectionRow.computers)
-                if recheckInOverview {
-                    connectButton(paired: true, inOverview: true)
-                }
             }
         }
 
@@ -1699,7 +1754,7 @@ struct WebHostConfigurationView: View {
                     accent: DesignTokens.primaryColor,
                     identifier: "model.host.peer.relay"
                 )
-                IOSMobilePairingInput(showHandoffGuide: !hasComputer, onRead: review)
+                IOSMobilePairingInput(showHandoffGuide: !hasComputer, compactHeader: true, onRead: review)
                 if presentsPasteControl { pasteSetupRow }
             }
 
@@ -1754,17 +1809,15 @@ struct WebHostConfigurationView: View {
                     }
                 }
                 directLanInputs(paired: pairedURL != nil).id(ConnectionRow.setup)
+                if embedded {
+                    connectButton(paired: pairedURL != nil, prominent: true)
+                        .padding(.vertical, 4)
+                }
             } footer: {
                 if isConnecting { Text("model.web_host.checking.detail").accessibilityIdentifier("model.web_host.checking") }
                 else if pairedURL == nil && errorMessage?.isEmpty != false {
                     Text(mLoc("model.web_host.connection.footer", "Nola verifies the computer before saving the token in this device’s Keychain."))
                 }
-            }
-
-            if embedded {
-                Section {
-                    connectButton(paired: pairedURL != nil, prominent: true)
-                }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
         } else if canEditAddress || errorMessage?.isEmpty == false || (isConnecting && !recheckInOverview) {
             Section {

@@ -193,7 +193,10 @@ struct ChatConversationsList: View {
     private var visibleHostConversations: [AppleHostConversation] {
         guard !needsResponseOnly else { return [] }
         let localIDs = Set(conversations.map { $0.canonicalID.lowercased() })
-        return hostCatalog.matching(query).filter { !localIDs.contains($0.id.lowercased()) }
+        return hostCatalog.matching(query).filter { row in
+            !localIDs.contains(row.id.lowercased())
+                && !(activeContinuityHost.map { container.activeHandoff.isHolding(hostID: $0.hostID, conversationID: row.id) } ?? false)
+        }
     }
 
     private func shelf(_ row: IOSConversationDirectoryEntry) -> AppleConversationShelf {
@@ -345,6 +348,11 @@ struct ChatConversationsList: View {
                         .listRowSeparator(.hidden).listRowBackground(Color.clear)
                     }
                 }
+                if container.activeHandoff.isHolding,
+                   let heldTarget = container.activeHandoff.target,
+                   let heldSession = container.activeHandoff.session {
+                    activeHandoffSection(target: heldTarget, session: heldSession)
+                }
                 if !pinnedConversations.isEmpty {
                     Section {
                         ForEach(pinnedConversations, id: \.id) { conversationRow($0) }
@@ -439,7 +447,10 @@ struct ChatConversationsList: View {
         .task(id: previewRefreshRevision) { await observeQuestions() }
         .onChange(of: query) { _, _ in isFilteredArchiveExpanded = true }
         .onChange(of: needsResponseOnly) { _, _ in isFilteredArchiveExpanded = true }
-        .onChange(of: scenePhase) { oldPhase, _ in
+        .onChange(of: scenePhase) { oldPhase, newPhase in
+            if newPhase == .active {
+                container.activeHandoff.refreshLeaseOnForeground()
+            }
             guard oldPhase == .background else { return }
             if conversations.contains(where: { $0.hostBaseURL != nil }) {
                 Task { await refresh(automatic: true) }
@@ -491,6 +502,109 @@ struct ChatConversationsList: View {
         }
     }
 
+
+    @ViewBuilder
+    private func activeHandoffSection(target: IOSHostHandoffTarget, session: IOSHostHandoffSession) -> some View {
+        let copy = AppleContinuityText(locale)
+        let displayTitle = target.row.displayTitle ?? copy("untitled")
+        let dotColor: Color = session.failure != nil || session.warning != nil
+            ? DesignTokens.dangerColor
+            : (session.releasing || session.starting ? DesignTokens.warningColor : DesignTokens.successColor)
+        let subtitle: String = {
+            if session.releasing { return copy("releasing") }
+            if session.starting { return copy("takingOver") }
+            let trimmedDraft = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedDraft.isEmpty { return "\(String(localized: "chat.history.draft")) · \(trimmedDraft)" }
+            if session.busy { return String(localized: "chat.history.running") }
+            return "\(target.hostName) · \(copy("here"))"
+        }()
+        Section {
+            HStack(spacing: 12) {
+                Button {
+                    dismissSearchKeyboard()
+                    if let onOpenHostConversation {
+                        onOpenHostConversation(target)
+                    } else {
+                        showHostConversations = true
+                    }
+                } label: {
+                    HStack(spacing: 11) {
+                        ZStack {
+                            Circle()
+                                .fill(dotColor.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                                .frame(width: 36, height: 36)
+                            Image(systemName: "desktopcomputer")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(dotColor)
+                        }
+                        .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(dotColor)
+                                    .frame(width: 7, height: 7)
+                                    .accessibilityHidden(true)
+                                Text(verbatim: displayTitle)
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(DesignTokens.contentColor)
+                                    .lineLimit(1)
+                            }
+                            Text(verbatim: subtitle)
+                                .font(.subheadline)
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.handoff.active.resume")
+
+                Button {
+                    Task {
+                        if await container.activeHandoff.releaseCurrent() {
+                            await refreshHostDirectory(retry: true)
+                        }
+                    }
+                } label: {
+                    Group {
+                        if session.releasing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text(verbatim: copy("release"))
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 32)
+                    .background(DesignTokens.rowFillColor, in: Capsule(style: .continuous))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(session.releasing)
+                .accessibilityIdentifier("chat.handoff.list.release")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .fill(DesignTokens.surfaceColor)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                            .strokeBorder(dotColor.opacity(colorScheme == .dark ? 0.35 : 0.25), lineWidth: 1)
+                    )
+            )
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 6, leading: pageInset, bottom: 6, trailing: pageInset))
+        } header: {
+            IOSHubSectionHeader(title: copy("here"), dotColor: dotColor)
+                .textCase(nil)
+        }
+    }
 
     @ViewBuilder
     private func hostConversationsSection(_ rows: [AppleHostConversation]) -> some View {

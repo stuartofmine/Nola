@@ -49,25 +49,23 @@ internal fun rememberConversationLock(
     actions: ChatContinuity, id: String?, visible: Boolean, remote: Boolean, startedHere: (String) -> Boolean,
 ): ConversationLock? {
     val owner = LocalLifecycleOwner.current
-    val context = LocalContext.current
     val held by actions.currentOwner.collectAsStateWithLifecycle()
-    DisposableEffect(actions) {
-        onDispose { if ((context as? Activity)?.isChangingConfigurations != true) actions.leave() }
-    }
-    // While the selected Host chat opens, keep the previous conversation out of view.
-    if (visible && held != null && held != id) return null
+    val heldLock by actions.heldLock.collectAsStateWithLifecycle()
     // A new chat gets its id with the first message. Nobody else can hold it yet,
     // and covering the page would tear down the transcript, the editor and the keyboard.
     val draft = remember(actions) { booleanArrayOf(false) }
     val continuesDraft = remember(actions, id) { draft[0] && id != null && startedHere(id) }
     SideEffect { draft[0] = visible && id == null }
     var result by remember(actions, id, visible, remote, held) {
-        mutableStateOf<ConversationLock?>(if (visible && remote && id != null && !continuesDraft) null else ConversationLock())
+        mutableStateOf<ConversationLock?>(
+            when {
+                visible && id != null && held == id && heldLock != null -> heldLock
+                visible && remote && id != null && !continuesDraft -> null
+                else -> ConversationLock()
+            },
+        )
     }
     if (visible && id != null) {
-        DisposableEffect(id, actions) {
-            onDispose { if ((context as? Activity)?.isChangingConfigurations != true) actions.leave(id) }
-        }
         LaunchedEffect(actions, id, remote, owner, held) {
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 try {

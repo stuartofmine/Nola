@@ -337,7 +337,6 @@ internal fun ChatScreen(
     var showConversations by rememberSaveable { mutableStateOf(true) }
     var choosingHostConversation by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     fun setShowConversations(show: Boolean) {
-        if (show && !dualPane) viewModel.continuity.leave()
         if (!show) choosingHostConversation = false
         showConversations = show
         onDetailVisibilityChanged(!show && !dualPane)
@@ -448,6 +447,7 @@ internal fun ChatScreen(
     }
     val releasing by continuity.releasing.collectAsStateWithLifecycle()
     val releaseFailed by continuity.releaseFailed.collectAsStateWithLifecycle()
+    val heldHandoff by continuity.heldSummary.collectAsStateWithLifecycle()
     var returningChat by remember { mutableStateOf(false) }
     var returned by remember { mutableStateOf(false) }
     LaunchedEffect(returningChat) {
@@ -1487,6 +1487,21 @@ internal fun ChatScreen(
             onHandoff = ::chooseComputerConversation,
             handoffReleasing = releasing,
             handoffReturned = returned && !releaseFailed,
+            heldHandoff = heldHandoff,
+            onResumeHeldHandoff = {
+                val heldId = heldHandoff?.localConversationId ?: return@ConversationListScreen
+                dismissNavigationKeyboard()
+                scope.launch {
+                    if (viewModel.openFromDirectory(heldId)) setShowConversations(false)
+                }
+            },
+            onReleaseHeldHandoff = {
+                dismissNavigationKeyboard()
+                returningChat = heldHandoff != null
+                viewModel.continuity.leave()
+                viewModel.loadConversations()
+                inlineHostRefreshTick += 1
+            },
             onConversationSelected = { id ->
                 dismissNavigationKeyboard()
                 scope.launch {

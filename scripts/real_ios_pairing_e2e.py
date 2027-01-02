@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Pair a disposable iPhone with a real local Nola host through Photos.
+"""Pair a dedicated reusable iPhone simulator with a real local Nola host through Photos.
 
 Use the same Nola, relay and web builds as real_relay_hybrid_e2e.py, plus
 CairoSVG. With --from-mac, import a real Mac connection window instead of
-rendering the server SVG. Never import media into an existing simulator or device.
+rendering the server SVG. Reuses a single dedicated simulator (erased before
+and after every run) and never imports media into any other simulator or device.
 """
 
 import argparse
@@ -14,6 +15,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -23,6 +25,7 @@ from real_relay_hybrid_e2e import ROOT, RelayNodeProcess, real_mobile_pairing_ho
 
 
 TEST = "NolaUITests/IOSRealModelE2ETests/testMobilePairingFromPhotoAndReconnect"
+REUSABLE_SIMULATOR_NAME = "Nola-QR-E2E"
 PROJECT = ["-project", "apple/Nola.xcodeproj", "-scheme", "Nola", "-configuration", "Test",
            "-destination", "generic/platform=iOS Simulator"]
 
@@ -210,6 +213,23 @@ def run_phone_test(command, extra, folder: Path, switch_host=None):
     return subprocess.CompletedProcess(command, code)
 
 
+def reusable_simulator(runtime_identifier: str) -> str:
+    """Return the single dedicated Nola-QR-E2E simulator for this runtime, freshly erased."""
+    devices_by_runtime = json.loads(simctl("list", "devices", "-j")).get("devices", {})
+    for item in devices_by_runtime.get(runtime_identifier, []):
+        if item.get("isAvailable") and item.get("name") == REUSABLE_SIMULATOR_NAME:
+            device = str(uuid.UUID(item["udid"])).upper()
+            simctl("shutdown", device, check=False)
+            simctl("erase", device)
+            return device
+    return str(uuid.UUID(simctl(
+        "create",
+        REUSABLE_SIMULATOR_NAME,
+        "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
+        runtime_identifier,
+    ))).upper()
+
+
 def run(source: Path, appearance: str, evidence: Path, *, from_mac: bool,
         expired: Path | None = None, ios_version: str | None = None, mac_plan: Path | None = None,
         switch_transport: bool = False):
@@ -222,10 +242,12 @@ def run(source: Path, appearance: str, evidence: Path, *, from_mac: bool,
     if not runtimes:
         raise RuntimeError("Install an iOS simulator runtime before running this test")
     runtime = max(runtimes, key=lambda item: tuple(map(int, item["version"].split("."))))
-    print(f"Pairing with a disposable iPhone running iOS {runtime['version']}", flush=True)
-    name = "Nola QR Disposable " + uuid.uuid4().hex[:8]
-    device = str(uuid.UUID(simctl("create", name, "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
-                                  runtime["identifier"]))).upper()
+    print(f"Pairing with dedicated reusable simulator {REUSABLE_SIMULATOR_NAME} running iOS {runtime['version']}", flush=True)
+    device = reusable_simulator(runtime["identifier"])
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
+    def _handle_sigterm(signum, _frame):
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, _handle_sigterm)
     try:
         simctl("boot", device)
         simctl("bootstatus", device, "-b")
@@ -270,8 +292,9 @@ def run(source: Path, appearance: str, evidence: Path, *, from_mac: bool,
             rejected = "worker and expired" if expired else "worker"
             print(f"[PASS] iOS Photos, rejection of {rejected} invitations, confirmation, host receipt, restart and removal")
     finally:
+        signal.signal(signal.SIGTERM, previous_sigterm)
         simctl("shutdown", device, check=False)
-        simctl("delete", device)
+        simctl("erase", device, check=False)
 
 
 def main():

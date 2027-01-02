@@ -211,12 +211,16 @@ struct ChatTopBarHandoffHeader<CenterMenu: View, TrailingMenu: View>: View {
     let backIdentifier: String
     let backDisabled: Bool
     let showsTrailingMenu: Bool
+    var releaseLabel: String? = nil
+    var releaseIdentifier: String = "chat.handoff.release"
+    var releaseDisabled: Bool = false
+    var onRelease: (() -> Void)? = nil
     let onBack: () -> Void
     @ViewBuilder let centerMenu: () -> CenterMenu
     @ViewBuilder let trailingMenu: () -> TrailingMenu
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button(action: onBack) {
                 ChatTopBarIconCircle {
                     Image("nola-back").renderingMode(.template).resizable().scaledToFit()
@@ -247,12 +251,12 @@ struct ChatTopBarHandoffHeader<CenterMenu: View, TrailingMenu: View>: View {
                         .foregroundStyle(DesignTokens.contentColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .frame(maxWidth: 220, alignment: .leading)
+                        .frame(maxWidth: 180, alignment: .leading)
                     Image("nola-chevron-down").renderingMode(.template).resizable().scaledToFit()
                         .frame(width: 9, height: 9)
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .frame(minHeight: 38, alignment: .leading)
                 .glassSurface(in: Capsule(style: .continuous))
                 .frame(minHeight: 44, alignment: .leading)
@@ -263,6 +267,23 @@ struct ChatTopBarHandoffHeader<CenterMenu: View, TrailingMenu: View>: View {
             .accessibilityIdentifier("chat.handoff.active")
 
             Spacer(minLength: 4)
+
+            if let releaseLabel, let onRelease {
+                Button(action: onRelease) {
+                    Text(verbatim: releaseLabel)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                        .glassSurface(in: Capsule(style: .continuous))
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.nolaTactileControl)
+                .disabled(releaseDisabled)
+                .accessibilityIdentifier(releaseIdentifier)
+            }
 
             if showsTrailingMenu {
                 Menu {
@@ -276,7 +297,7 @@ struct ChatTopBarHandoffHeader<CenterMenu: View, TrailingMenu: View>: View {
                 .buttonStyle(.nolaTactileControl)
                 .accessibilityLabel(Text(String(localized: "common.more", defaultValue: "More")))
                 .accessibilityIdentifier("chat.handoff.more")
-            } else {
+            } else if releaseLabel == nil {
                 Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
             }
         }

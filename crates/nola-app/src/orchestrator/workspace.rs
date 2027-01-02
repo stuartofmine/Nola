@@ -178,9 +178,9 @@ fn commit_all(root: &Path, item: &WorkItem) -> Result<String, String> {
 }
 
 /// Save the agent's result as a commit, before anything else runs in the copy.
-pub(super) fn commit_result(item: &WorkItem) -> Result<(), String> {
-    let (Some(path), Some(_)) = (item.worktree_path.as_deref(), item.branch.as_deref()) else { return Ok(()) };
-    commit_all(Path::new(path), item).map(|_| ())
+pub(super) fn commit_result(item: &WorkItem) -> Result<Option<String>, String> {
+    let (Some(path), Some(_)) = (item.worktree_path.as_deref(), item.branch.as_deref()) else { return Ok(None) };
+    commit_all(Path::new(path), item).map(Some)
 }
 
 /// Count what the copy of an item has changed so far, committed or not.

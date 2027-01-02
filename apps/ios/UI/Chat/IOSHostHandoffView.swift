@@ -60,6 +60,7 @@ private struct IOSHostConversationDirectory: View {
     let chosenProfile: IOSPairedHostProfile?
     let onConnect: () -> Void
     let onChoose: (IOSPairedHostProfile) -> Void
+    @EnvironmentObject private var container: ServiceContainer
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -290,13 +291,19 @@ private struct IOSHostConversationDirectory: View {
     }
 
     private func conversation(_ row: AppleHostConversation) -> some View {
-        let locked = row.handoff?.active == true
+        let heldHere = host.map { container.activeHandoff.isHolding(hostID: $0.hostID, conversationID: row.id) } == true
+        let locked = row.handoff?.active == true && !heldHere
         let title = row.displayTitle ?? copy("untitled")
         let showID = row.displayTitle == nil || catalog.repeatedTitles.contains(title)
         return Button { selected = row } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if row.isPinned == true {
+                    if heldHere {
+                        Circle()
+                            .fill(DesignTokens.successColor)
+                            .frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
+                    } else if row.isPinned == true {
                         Image(systemName: "pin.fill").font(.footnote)
                             .accessibilityLabel(Text("chat.conversations.section.pinned"))
                     } else if row.isArchived == true {
@@ -321,7 +328,11 @@ private struct IOSHostConversationDirectory: View {
                     Text(verbatim: details.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
                 }
-                if let live = row.live { AppleLiveLine(chat: live).font(.subheadline) }
+                if heldHere {
+                    Label(copy("here"), systemImage: "iphone.and.arrow.forward")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DesignTokens.successColor)
+                } else if let live = row.live { AppleLiveLine(chat: live).font(.subheadline) }
                 if locked {
                     Label(copy("locked"), systemImage: "lock.fill").font(.subheadline.weight(.medium))
                 }
@@ -334,7 +345,7 @@ private struct IOSHostConversationDirectory: View {
         // A locked chat still needs a legible title, project and lock reason.
         // Avoid the additional dimming applied by the system plain style.
         .buttonStyle(.nolaTactileCard).disabled(locked)
-        .accessibilityValue(Text(verbatim: locked ? "" : copy("available")))
+        .accessibilityValue(Text(verbatim: locked ? "" : (heldHere ? copy("here") : copy("available"))))
         .accessibilityIdentifier("chat.handoff.select." + row.id)
     }
 
@@ -413,7 +424,78 @@ extension IOSConversationActions: AppleHandoffActions {
     }
 }
 
-private typealias IOSHostHandoffSession = AppleHostHandoffSession<IOSConversationActions>
+typealias IOSHostHandoffSession = AppleHostHandoffSession<IOSConversationActions>
+
+/// App-scoped owner of the active handed-off computer conversation on iOS so
+/// navigating back to the conversation list or switching tabs keeps the lease
+/// alive in the background until the user explicitly returns it to the computer.
+@MainActor @Observable final class IOSActiveHandoffManager {
+    private(set) var target: IOSHostHandoffTarget?
+    private(set) var session: IOSHostHandoffSession?
+
+    var isHolding: Bool {
+        guard target != nil, let session else { return false }
+        return session.active || session.starting || session.releasing || session.returnUnconfirmed
+    }
+
+    func matches(_ candidate: IOSHostHandoffTarget) -> Bool {
+        guard let target else { return false }
+        return target.host.hostID == candidate.host.hostID
+            && target.row.id.caseInsensitiveCompare(candidate.row.id) == .orderedSame
+    }
+
+    func isHolding(hostID: String, conversationID: String) -> Bool {
+        guard isHolding, let target else { return false }
+        return target.host.hostID == hostID
+            && target.row.id.caseInsensitiveCompare(conversationID) == .orderedSame
+    }
+
+    func existingSession(for candidate: IOSHostHandoffTarget) -> IOSHostHandoffSession? {
+        guard matches(candidate) else { return nil }
+        return session
+    }
+
+    @discardableResult
+    func beginSession(for candidate: IOSHostHandoffTarget) -> IOSHostHandoffSession {
+        if let existing = existingSession(for: candidate) {
+            if !existing.active && !existing.starting && !existing.releasing && !existing.returnUnconfirmed {
+                existing.startAcquire(host: candidate.host, storeEpoch: candidate.storeEpoch, row: candidate.row)
+            }
+            return existing
+        }
+        session?.end()
+        let fresh = IOSHostHandoffSession()
+        target = candidate
+        session = fresh
+        fresh.startAcquire(host: candidate.host, storeEpoch: candidate.storeEpoch, row: candidate.row)
+        return fresh
+    }
+
+    func releaseCurrent() async -> Bool {
+        guard let current = session else {
+            target = nil
+            return true
+        }
+        let released = await current.release()
+        if released, session === current {
+            target = nil
+            session = nil
+        }
+        return released
+    }
+
+    func clearIfFailed(for candidate: IOSHostHandoffTarget) {
+        guard matches(candidate), let current = session else { return }
+        if !current.active && !current.starting && !current.releasing && !current.returnUnconfirmed {
+            target = nil
+            session = nil
+        }
+    }
+
+    func refreshLeaseOnForeground() {
+        session?.renewIfNeeded()
+    }
+}
 
 private extension AppleHostHandoffSession where Actions == IOSConversationActions {
     static func tools(_ calls: [AppleLiveTurnToolCall]) -> [HostAgentToolEvent] {
@@ -476,10 +558,11 @@ struct IOSHostHandoffSurface: View {
     private var hostName: String { target.hostName }
     private var storeEpoch: String? { target.storeEpoch }
     private var row: AppleHostConversation { target.row }
+    @EnvironmentObject private var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
-    @State private var session = IOSHostHandoffSession()
+    @State private var standbySession = IOSHostHandoffSession()
     @State private var hasAutoStarted = false
     @State private var confirmLeave = false
     @State private var confirmLeaveHasDraft = false
@@ -487,6 +570,9 @@ struct IOSHostHandoffSurface: View {
     // SwiftUI `.focused(...)` binding always reads `false` and dismisses the keyboard on the
     // very first keystroke.
     @State private var focused = false
+    private var session: IOSHostHandoffSession {
+        container.activeHandoff.existingSession(for: target) ?? standbySession
+    }
     private var copy: AppleContinuityText { AppleContinuityText(locale) }
     private var title: String { row.displayTitle ?? copy("untitled") }
     // Scope reading positions to this computer and store as well as the chat.
@@ -508,9 +594,30 @@ struct IOSHostHandoffSurface: View {
         if let onBack { onBack() } else { dismiss() }
     }
 
+    private func requestRelease() {
+        focused = false
+        let hasDraft = !session.draft.isEmpty
+        if hasDraft || session.active {
+            confirmLeaveHasDraft = hasDraft
+            confirmLeave = true
+        } else {
+            leave()
+        }
+    }
+
     private func leave() {
-        guard session.active || session.starting || session.returnUnconfirmed else { closeView(); return }
-        Task { if await session.release() { closeView() } }
+        guard session.active || session.starting || session.returnUnconfirmed else {
+            container.activeHandoff.clearIfFailed(for: target)
+            closeView()
+            return
+        }
+        Task {
+            if container.activeHandoff.matches(target) {
+                if await container.activeHandoff.releaseCurrent() { closeView() }
+            } else if await session.release() {
+                closeView()
+            }
+        }
     }
 
     private var statusDotColor: Color {
@@ -523,31 +630,26 @@ struct IOSHostHandoffSurface: View {
         ChatTopBarHandoffHeader(
             hostName: headerTitle,
             statusDotColor: statusDotColor,
-            backLabel: session.active ? copy("release") : L10n.chatTitle,
-            backIdentifier: reviewing ? "chat.handoff.cancel" : "chat.handoff.release",
+            backLabel: L10n.chatTitle,
+            backIdentifier: reviewing ? "chat.handoff.cancel" : "chat.handoff.back",
             backDisabled: session.releasing,
             showsTrailingMenu: session.active,
+            releaseLabel: session.active ? copy("release") : nil,
+            releaseIdentifier: "chat.handoff.release",
+            releaseDisabled: session.releasing,
+            onRelease: session.active ? { requestRelease() } : nil,
             onBack: {
                 focused = false
-                let hasDraft = !session.draft.isEmpty
-                if hasDraft || (!autoAcquire && session.active) {
-                    confirmLeaveHasDraft = hasDraft
-                    confirmLeave = true
-                } else {
-                    leave()
+                if !session.active && !session.starting && !session.returnUnconfirmed {
+                    container.activeHandoff.clearIfFailed(for: target)
                 }
+                closeView()
             },
             centerMenu: {
                 Section(title) {
                     if session.active {
                         Button(role: .destructive) {
-                            focused = false
-                            if !session.draft.isEmpty {
-                                confirmLeaveHasDraft = true
-                                confirmLeave = true
-                            } else {
-                                leave()
-                            }
+                            requestRelease()
                         } label: {
                             Label(copy("release"), systemImage: "desktopcomputer")
                         }
@@ -564,13 +666,7 @@ struct IOSHostHandoffSurface: View {
                 IOSConversationActionButtons(actions: session.actions)
                 Divider()
                 Button(role: .destructive) {
-                    focused = false
-                    if !session.draft.isEmpty {
-                        confirmLeaveHasDraft = true
-                        confirmLeave = true
-                    } else {
-                        leave()
-                    }
+                    requestRelease()
                 } label: {
                     Label(copy("release"), systemImage: "arrow.uturn.backward")
                 }
@@ -580,7 +676,7 @@ struct IOSHostHandoffSurface: View {
 
     private func beginAcquire() {
         guard scenePhase == .active else { return }
-        session.startAcquire(host: host, storeEpoch: storeEpoch, row: row)
+        _ = container.activeHandoff.beginSession(for: target)
     }
 
     @ViewBuilder
@@ -622,12 +718,12 @@ struct IOSHostHandoffSurface: View {
         .navigationBarBackButtonHidden(true)
         .background {
             ChatNavigationGestureBridge(
-                isEnabled: !session.active && !session.starting && !session.releasing && session.draft.isEmpty,
+                isEnabled: !session.releasing,
                 hidesTabBarOnPush: true
             )
             .frame(width: 0, height: 0)
         }
-        .interactiveDismissDisabled(session.active || session.starting || session.releasing || !session.draft.isEmpty)
+        .interactiveDismissDisabled(session.releasing)
         .alert(confirmLeaveHasDraft ? copy("discardDraft") : copy("release"),
                isPresented: $confirmLeave) {
             Button("common.cancel", role: .cancel) {}.accessibilityIdentifier("chat.handoff.keep")
@@ -648,14 +744,20 @@ struct IOSHostHandoffSurface: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, autoAcquire, !hasAutoStarted, !session.active, session.failure == nil {
-                hasAutoStarted = true
-                beginAcquire()
-            } else if phase == .background, !reviewing {
-                session.end(reason: "expired")
+            if phase == .active {
+                if autoAcquire, !hasAutoStarted, !session.active, session.failure == nil {
+                    hasAutoStarted = true
+                    beginAcquire()
+                } else if session.active {
+                    container.activeHandoff.refreshLeaseOnForeground()
+                }
             }
         }
-        .onDisappear { session.end() }
+        .onDisappear {
+            // Keep active handoff leases alive in the background so users can browse
+            // the conversation list or other chats and return seamlessly.
+            container.activeHandoff.clearIfFailed(for: target)
+        }
     }
 
     private var confirmation: some View {
@@ -732,7 +834,7 @@ struct IOSHostHandoffSurface: View {
                         .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
                 }
                 if session.returnUnconfirmed {
-                    Button(copy("retry")) { Task { if await session.release() { closeView() } } }
+                    Button(copy("retry"), action: leave)
                         .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
                         .accessibilityIdentifier("chat.handoff.retryReturn")
                 } else if ["upgradeHost", "hostChanged", "connectHost", "releaseFailed", "locked"].contains(reason) {

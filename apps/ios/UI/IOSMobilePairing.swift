@@ -133,6 +133,7 @@ nonisolated struct IOSMobilePairingLink: Sendable, CustomStringConvertible {
 
 struct IOSMobilePairingInput: View {
     var showHandoffGuide = false
+    var compactHeader = false
     let onRead: (IOSMobilePairingLink) -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -150,33 +151,39 @@ struct IOSMobilePairingInput: View {
         let controlsLayout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         VStack(alignment: .leading, spacing: DesignTokens.spacing_md) {
-            Label {
-                if showHandoffGuide {
-                    Text("navigation.directoryPairFirst").accessibilityIdentifier("connections.handoff.guide")
-                } else {
-                    Text("model.web_host.scan.direction")
+            if !compactHeader || showHandoffGuide {
+                Label {
+                    if showHandoffGuide {
+                        Text("navigation.directoryPairFirst").accessibilityIdentifier("connections.handoff.guide")
+                    } else {
+                        Text("model.web_host.scan.direction")
+                    }
+                } icon: {
+                    Image(systemName: "laptopcomputer.and.iphone").accessibilityHidden(true)
                 }
-            } icon: {
-                Image(systemName: "laptopcomputer.and.iphone").accessibilityHidden(true)
-            }
-            .font(.headline)
-            .foregroundStyle(DesignTokens.contentColor)
-            .fixedSize(horizontal: false, vertical: true)
-            Text("model.web_host.setup.start")
-                .font(.subheadline)
+                .font(compactHeader ? .subheadline.weight(.medium) : .headline)
                 .foregroundStyle(DesignTokens.contentColor)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("model.web_host.first_steps")
+            }
+            if !compactHeader {
+                Text("model.web_host.setup.start")
+                    .font(.subheadline)
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("model.web_host.first_steps")
+            }
             controlsLayout { controls }
                 .font(.subheadline.weight(.semibold))
                 .multilineTextAlignment(.center)
                 .disabled(requestingCamera || photo != nil)
-            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.spacing_sm) {
-                Image(systemName: "checkmark.shield").accessibilityHidden(true)
-                Text("model.web_host.scan.role").fixedSize(horizontal: false, vertical: true)
+            if !compactHeader {
+                HStack(alignment: .firstTextBaseline, spacing: DesignTokens.spacing_sm) {
+                    Image(systemName: "checkmark.shield").accessibilityHidden(true)
+                    Text("model.web_host.scan.role").fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.subheadline)
+                .foregroundStyle(DesignTokens.secondaryContentColor)
             }
-            .font(.subheadline)
-            .foregroundStyle(DesignTokens.secondaryContentColor)
             if photo != nil {
                 HStack {
                     ProgressView("model.web_host.scan.reading")

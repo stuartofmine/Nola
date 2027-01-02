@@ -636,3 +636,288 @@ fn real_agent_of_the_open_protocol_works_for_a_run_and_its_service_holds_nothing
     let heard = std::fs::read_to_string(host.home.join("heard")).unwrap();
     assert!(heard.contains("session/resume") && heard.contains("demo/two"), "{heard}");
 }
+
+/// Real Codex app-server protocol agent that executes `$ ...` shell commands in its own worktree
+/// and supports session resume for follow-ups.
+const CODEX_AGENT: &str = r#"#!/usr/bin/env python3
+import json, os, subprocess, sys
+if "--version" in sys.argv: print("codex-cli 0.178.0"); sys.exit(0)
+if len(sys.argv) < 2 or sys.argv[1] != "app-server": print("expected app-server", file=sys.stderr); sys.exit(1)
+thread = None
+def say(**msg): print(json.dumps(msg), flush=True)
+def tell(method, **params): say(method=method, params={"threadId": thread, **params})
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, params = msg.get("method"), msg.get("params") or {}
+    if method == "initialize":
+        say(id=msg["id"], result={})
+    elif method in ("thread/start", "thread/resume"):
+        thread = params["threadId"] if method == "thread/resume" else f"codex-{os.getpid()}"
+        say(id=msg["id"], result={"thread": {"id": thread, "turns": []}, "model": "codex-e2e"})
+    elif method == "turn/start":
+        prompt = params["input"][0]["text"]
+        say(id=msg["id"], result={"turn": {"id": f"turn-{os.getpid()}"}})
+        with open(os.environ["AGENT_LOG"], "a") as log:
+            log.write(json.dumps({"backend": "codex", "cwd": os.getcwd(), "session": thread, "prompt": prompt}) + "\n")
+        output = ""
+        failed = None
+        for n, cmd in enumerate(l[2:] for l in prompt.splitlines() if l.startswith("$ ")):
+            tell("item/started", item={"id": f"c{n}", "type": "commandExecution", "status": "inProgress", "command": cmd})
+            done = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            output = (done.stdout or "").strip() or output
+            tell("item/completed", item={"id": f"c{n}", "type": "commandExecution", "status": "completed" if done.returncode == 0 else "failed", "command": cmd, "exitCode": done.returncode})
+            if done.returncode != 0:
+                failed = f"codex command failed ({done.returncode}): {cmd}: {output}"
+                break
+        if failed:
+            tell("error", error={"message": failed}, willRetry=False)
+            tell("turn/completed", turn={"status": "failed", "error": {"message": failed}})
+        else:
+            tell("item/agentMessage/delta", itemId="m1", delta=output or "codex done")
+            tell("turn/completed", turn={"status": "completed"})
+"#;
+
+#[cfg(unix)]
+fn install_codex_agent(host: &Host) {
+    let codex = host.home.join("codex_agent.py");
+    super::agent_programs::put_program(&codex, CODEX_AGENT);
+    assert!(host.http.put(format!("{}/api/execution-backends/codex/profile", host.base)).header("Origin", &host.base)
+        .json(&json!({"custom_binary_path": codex, "env_vars": {"AGENT_LOG": host.log}}))
+        .send().unwrap().status().is_success());
+}
+
+/// Complex heterogeneous 6-item Diamond DAG mixing `claude_code`, `codex`, and `nola` native backend:
+/// enforces `max_concurrency = 2`, tests UTF-8/CJK paths, handles `verify_cmd` failure (persisting
+/// `head_oid` even after worktree folder deletion), recovers via `send_followup`, automatically
+/// re-queues skipped downstream items (`join` + `audit`), and settles the entire DAG in one merge.
+#[cfg(unix)]
+#[test]
+fn real_heterogeneous_diamond_dag_concurrency_verify_followup_and_settle() {
+    let host = Host::start();
+    install_codex_agent(&host);
+    // Native Nola backend joins all 3 upstream branches into a UTF-8/CJK summary file.
+    let endpoint = model_that_calls(vec![
+        ("bash", json!({"command": "test -f core/schema.json && test -f 'svc_a/中文模块.txt' && grep -q READY svc_b/worker.txt && test -f svc_c/metrics.txt"})),
+        ("write_file", json!({"path": "docs/集成报告.md", "content": "# 集成报告\n- base: schema_v1\n- feat_a: codex\n- feat_b: claude_code\n- feat_c: codex\n"})),
+    ]);
+    assert!(host.http.post(format!("{}/api/models/config", host.base)).header("Origin", &host.base)
+        .json(&json!({"connection_id": "local-chat", "endpoint": endpoint, "protocol": "chat_completions", "model": "worker"}))
+        .send().unwrap().status().is_success());
+
+    let (status, made) = host.post("runs", json!({
+        "title": "Heterogeneous Diamond DAG",
+        "workspace_root": host.repo,
+        "merge_policy": "cautious",
+        "max_concurrency": 2,
+        "items": [
+            {
+                "id": "base", "title": "base", "backend": "claude_code",
+                "owned_paths": ["core", "shared.txt"],
+                "prompt": "$ mkdir -p core && echo '{\"version\":\"schema_v1\"}' > core/schema.json && sed -i.tmp 's/one/BASE_ONE/' shared.txt"
+            },
+            {
+                "id": "feat_a", "title": "feat_a", "backend": "codex",
+                "depends_on": ["base"], "owned_paths": ["svc_a"],
+                "prompt": "$ mkdir -p svc_a && cat core/schema.json > svc_a/handler.txt && echo '中文内容' > 'svc_a/中文模块.txt'",
+                "verify_cmd": "grep -q schema_v1 svc_a/handler.txt"
+            },
+            {
+                "id": "feat_b", "title": "feat_b", "backend": "claude_code",
+                "depends_on": ["base"], "owned_paths": ["svc_b"],
+                "prompt": "$ mkdir -p svc_b && echo BROKEN > svc_b/worker.txt",
+                "verify_cmd": "echo verify_log > svc_b/verify.tmp.log && grep -q READY svc_b/worker.txt"
+            },
+            {
+                "id": "feat_c", "title": "feat_c", "backend": "codex",
+                "depends_on": ["base"], "owned_paths": ["svc_c"],
+                "prompt": "$ mkdir -p svc_c && echo 'rps=420' > svc_c/metrics.txt",
+                "verify_cmd": "grep -q 420 svc_c/metrics.txt"
+            },
+            {
+                "id": "join", "title": "join", "backend": "nola",
+                "depends_on": ["feat_a", "feat_b", "feat_c"], "owned_paths": ["docs"],
+                "prompt": "Verify all three services and write docs/集成报告.md.",
+                "verify_cmd": "test -f 'docs/集成报告.md'"
+            },
+            {
+                "id": "audit", "title": "audit", "backend": "claude_code",
+                "workspace_mode": "inherit", "depends_on": ["join"],
+                "prompt": "Audit the joined result."
+            }
+        ]
+    }));
+    assert_eq!(status, 200, "{made}");
+    let run_id = text(&made["run"]["id"]).to_owned();
+
+    // Phase 1: feat_b fails verify_cmd, so join & audit are skipped (cancelled), while base/feat_a/feat_c succeed.
+    let phase1 = host.finished(&run_id);
+    assert_eq!(phase1["run"]["status"], "partial_failed", "{phase1:#}");
+    for (title, expected) in [
+        ("base", "ready_to_merge"),
+        ("feat_a", "ready_to_merge"),
+        ("feat_b", "failed"),
+        ("feat_c", "ready_to_merge"),
+        ("join", "cancelled"),
+        ("audit", "cancelled"),
+    ] {
+        assert_eq!(item(&phase1, title)["status"], expected, "{title}: {phase1:#}");
+    }
+    // Even though feat_b failed verify_cmd, commit_result saved its head_oid so deleting its worktree still restores diff.
+    let feat_b = item(&phase1, "feat_b");
+    assert!(feat_b["head_oid"].is_string(), "commit_result must persist head_oid before verify_cmd: {feat_b:#}");
+    let feat_b_wt = PathBuf::from(text(&feat_b["worktree_path"]));
+    std::fs::remove_dir_all(&feat_b_wt).unwrap();
+    let feat_b_diff = host.diff(&id(&phase1, "feat_b"));
+    assert!(text(&feat_b_diff["diff_patch"]).contains("+BROKEN"), "{feat_b_diff:#}");
+
+    // Phase 2: Fix feat_b via follow-up -> verify_cmd passes, join (nola) + audit auto-requeue and complete!
+    let (status, body) = host.post(&format!("work/{}/followup", id(&phase1, "feat_b")), json!({"prompt": "$ echo READY > svc_b/worker.txt"}));
+    assert_eq!(status, 200, "{body}");
+    let phase2 = host.finished(&run_id);
+    assert_eq!(phase2["run"]["status"], "completed", "{phase2:#}");
+    for (title, expected) in [
+        ("base", "ready_to_merge"),
+        ("feat_a", "ready_to_merge"),
+        ("feat_b", "ready_to_merge"),
+        ("feat_c", "ready_to_merge"),
+        ("join", "ready_to_merge"),
+        ("audit", "completed"),
+    ] {
+        assert_eq!(item(&phase2, title)["status"], expected, "{title}: {phase2:#}");
+    }
+    // Verify verify_cmd untracked artifact was cleaned by seal().
+    let feat_b_diff_after = host.diff(&id(&phase2, "feat_b"));
+    assert!(!text(&feat_b_diff_after["diff_patch"]).contains("verify.tmp.log"), "{feat_b_diff_after:#}");
+
+    // Phase 3: Merging the downstream `join` settles ALL upstream diamond items in one atomic merge!
+    let (status, merged) = host.post(&format!("work/{}/merge", id(&phase2, "join")), json!({}));
+    assert_eq!((status, &merged["work_item"]["status"]), (200, &json!("merged")), "{merged}");
+    let final_run = host.run(&run_id);
+    for title in ["base", "feat_a", "feat_b", "feat_c", "join"] {
+        assert_eq!(item(&final_run, title)["status"], "merged", "{title}: {final_run:#}");
+    }
+    assert_eq!(std::fs::read_to_string(host.repo.join("svc_b/worker.txt")).unwrap(), "READY\n");
+    assert_eq!(std::fs::read_to_string(host.repo.join("svc_a/中文模块.txt")).unwrap(), "中文内容\n");
+    assert_eq!(std::fs::read_to_string(host.repo.join("svc_c/metrics.txt")).unwrap(), "rps=420\n");
+    assert!(std::fs::read_to_string(host.repo.join("docs/集成报告.md")).unwrap().contains("集成报告"));
+    assert!(std::fs::read_to_string(host.repo.join("shared.txt")).unwrap().contains("BASE_ONE"));
+    assert!(!host.repo.join("svc_b/verify.tmp.log").exists());
+    host.assert_no_copies();
+}
+
+/// Two parallel heterogeneous agents (`claude_code` + `codex`) edit the exact same line under
+/// `MergePolicy::AllowAll`: one auto-merges cleanly, the other safely aborts merge without leaving
+/// `MERGE_HEAD` or dirty files, downstream join reports provision conflict, and follow-up conflict
+/// resolution completes the entire DAG cleanly.
+#[cfg(unix)]
+#[test]
+fn real_heterogeneous_parallel_merge_conflict_recovery_under_allow_all() {
+    let host = Host::start();
+    install_codex_agent(&host);
+    let (run_id, _) = host.dispatch(&host.repo, "allow_all", json!([
+        {"id": "p_claude", "backend": "claude_code", "prompt": "$ sed -i.tmp 's/two/CLAUDE_TWO/' shared.txt"},
+        {"id": "p_codex", "backend": "codex", "prompt": "$ sed -i.tmp 's/two/CODEX_TWO/' shared.txt"},
+        {"id": "verify_join", "backend": "claude_code", "depends_on": ["p_claude", "p_codex"], "prompt": "$ grep -q MERGED_BOTH shared.txt && echo OK > joined.txt"}
+    ]));
+    let phase1 = host.finished(&run_id);
+    // Main workspace must remain clean with zero leftover MERGE_HEAD.
+    assert!(!host.repo.join(".git/MERGE_HEAD").exists(), "MERGE_HEAD leaked into main workspace");
+    assert_eq!(git(&host.repo, &["status", "--porcelain", "-uno"]), "");
+
+    let p_claude = item(&phase1, "p_claude");
+    let p_codex = item(&phase1, "p_codex");
+    let statuses = [text(&p_claude["status"]), text(&p_codex["status"])];
+    assert!(statuses.contains(&"merged") && statuses.contains(&"ready_to_merge"), "expected one merged + one conflicted ready_to_merge: {phase1:#}");
+    let conflicted = if p_claude["status"] == "ready_to_merge" { p_claude } else { p_codex };
+    assert!(text(&conflicted["error"]).contains("merge conflict") && text(&conflicted["error"]).contains("shared.txt"), "{conflicted:#}");
+    // Downstream join must fail cleanly on provision conflict rather than corrupting main.
+    let join = item(&phase1, "verify_join");
+    assert_eq!(join["status"], "failed", "{phase1:#}");
+    assert!(text(&join["error"]).contains("shared.txt"), "{join:#}");
+
+    // Coordinator instructs the conflicted sibling to merge main, resolve shared.txt, and commit.
+    let resolve_cmd = "$ git merge --no-edit main || (printf 'one\\nMERGED_BOTH\\nthree\\n' > shared.txt && git add shared.txt && git -c user.name=E2E -c user.email=e2e@example.org commit --no-edit)";
+    let (status, body) = host.post(&format!("work/{}/followup", text(&conflicted["id"])), json!({"prompt": resolve_cmd}));
+    assert_eq!(status, 200, "{body}");
+    let phase2 = host.finished(&run_id);
+    assert_eq!(item(&phase2, text(&conflicted["title"]))["status"], "merged", "{phase2:#}");
+    assert_eq!(std::fs::read_to_string(host.repo.join("shared.txt")).unwrap(), "one\nMERGED_BOTH\nthree\n");
+
+    // Coordinator re-runs downstream join now that conflict is resolved.
+    let (status, body) = host.post(&format!("work/{}/followup", id(&phase2, "verify_join")), json!({"prompt": "$ grep -q MERGED_BOTH shared.txt && echo OK > joined.txt"}));
+    assert_eq!(status, 200, "{body}");
+    let phase3 = host.finished(&run_id);
+    assert_eq!(phase3["run"]["status"], "completed", "{phase3:#}");
+    assert_eq!(item(&phase3, "verify_join")["status"], "merged", "{phase3:#}");
+    assert_eq!(std::fs::read_to_string(host.repo.join("joined.txt")).unwrap(), "OK\n");
+    host.assert_no_copies();
+}
+
+/// Validates DAG error rejection matrix (self-dep, 3-node cycle, unknown dep, duplicate ID,
+/// invalid backend, parallel vs dependent owned_paths overlap) and mid-flight cancellation
+/// hygiene across `claude_code`, `codex`, and `opencode`.
+#[cfg(unix)]
+#[test]
+fn real_heterogeneous_dag_validation_and_midflight_cancel_hygiene() {
+    let host = Host::start();
+    install_codex_agent(&host);
+    let opencode = host.home.join("opencode_agent.py");
+    super::agent_programs::put_program(&opencode, super::agent_programs::OPEN);
+    assert!(host.http.put(format!("{}/api/execution-backends/opencode/profile", host.base)).header("Origin", &host.base)
+        .json(&json!({"custom_binary_path": opencode})).send().unwrap().status().is_success());
+
+    // 1. Rejection matrix
+    let bad_cases: Vec<(&str, Value, &str)> = vec![
+        ("self-dep", json!([{"id": "a", "title": "a", "backend": "claude_code", "prompt": "x", "depends_on": ["a"]}]), "cannot depend on itself"),
+        ("3-node cycle", json!([
+            {"id": "a", "title": "a", "backend": "claude_code", "prompt": "x", "depends_on": ["c"]},
+            {"id": "b", "title": "b", "backend": "codex", "prompt": "x", "depends_on": ["a"]},
+            {"id": "c", "title": "c", "backend": "opencode", "prompt": "x", "depends_on": ["b"]}
+        ]), "cycle"),
+        ("unknown dep", json!([{"id": "a", "title": "a", "backend": "codex", "prompt": "x", "depends_on": ["ghost"]}]), "unknown item"),
+        ("duplicate id", json!([
+            {"id": "dup", "title": "a", "backend": "claude_code", "prompt": "x"},
+            {"id": "dup", "title": "b", "backend": "codex", "prompt": "y"}
+        ]), "duplicate"),
+        ("unsupported backend", json!([{"id": "a", "title": "a", "backend": "imaginary_cli", "prompt": "x"}]), "unsupported execution backend"),
+        ("parallel owned_paths overlap", json!([
+            {"id": "a", "title": "a", "backend": "claude_code", "prompt": "x", "owned_paths": ["src"]},
+            {"id": "b", "title": "b", "backend": "codex", "prompt": "y", "owned_paths": ["./src/api/auth.rs"]}
+        ]), "overlapping owned_paths"),
+    ];
+    for (label, items, expected_err) in bad_cases {
+        let (status, body) = host.post("runs", json!({"title": label, "workspace_root": host.repo, "items": items}));
+        assert!(status >= 400 && body.to_string().contains(expected_err), "{label}: got {status} {body}");
+    }
+
+    // 2. Dependent owned_paths overlap MUST be accepted!
+    let (dep_run, _) = host.dispatch(&host.repo, "cautious", json!([
+        {"id": "first", "backend": "claude_code", "owned_paths": ["src"], "prompt": "$ mkdir -p src/api && echo v1 > src/api/auth.rs"},
+        {"id": "second", "backend": "codex", "depends_on": ["first"], "owned_paths": ["src/api/auth.rs"], "prompt": "$ echo v2 >> src/api/auth.rs"}
+    ]));
+    let dep_done = host.finished(&dep_run);
+    assert_eq!(dep_done["run"]["status"], "completed", "{dep_done:#}");
+    assert_eq!(host.post(&format!("work/{}/merge", id(&dep_done, "second")), json!({})).0, 200);
+    assert_eq!(std::fs::read_to_string(host.repo.join("src/api/auth.rs")).unwrap(), "v1\nv2\n");
+    host.assert_no_copies();
+
+    // 3. Mid-flight cancel hygiene across 3 backends: untouched copy returned, partial copy kept & inspectable, blocked copy never created.
+    let (cancel_run, _) = host.dispatch(&host.repo, "cautious", json!([
+        {"id": "partial", "backend": "claude_code", "prompt": "$ echo half > partial.txt\n$ sleep 60"},
+        {"id": "untouched", "backend": "codex", "prompt": "$ sleep 60"},
+        {"id": "blocked", "backend": "opencode", "depends_on": ["partial", "untouched"], "prompt": "inside"}
+    ]));
+    host.until(&cancel_run, "waiting for both parallel workers to start", |run| {
+        item(run, "partial")["steps"].as_u64().unwrap_or(0) >= 2 && item(run, "untouched")["status"] == "running"
+    });
+    assert_eq!(host.post(&format!("runs/{cancel_run}/cancel"), json!({})).0, 200);
+    let stopped = host.until(&cancel_run, "untouched worktree was not cleaned up after cancel", |run| {
+        run["run"]["status"] == "cancelled"
+            && item(run, "untouched")["worktree_path"].is_null()
+            && item(run, "partial")["files_changed"] == 1
+    });
+    assert!(item(&stopped, "blocked")["worktree_path"].is_null(), "{stopped:#}");
+    assert!(text(&host.diff(&id(&stopped, "partial"))["diff_patch"]).contains("+half"));
+    assert_eq!(host.post(&format!("work/{}/discard", id(&stopped, "partial")), json!({})).0, 200);
+    host.assert_no_copies();
+}

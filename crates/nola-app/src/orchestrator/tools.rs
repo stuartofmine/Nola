@@ -423,10 +423,17 @@ impl ToolHandler for MergeOrDiscardWorkTool {
         if let Err(e) = ensure_work_owned_by_session(&self.store, ctx, work_id) {
             return ToolExecutionResult::err_structured("forbidden", &e, None);
         }
-        let action = args.str_any(&["action"]).unwrap_or("merge");
-        let res = match action {
+        let action = args.str_any(&["action"]).unwrap_or("merge").trim().to_ascii_lowercase();
+        let res = match action.as_str() {
             "discard" => ExternalAgentOrchestrator::global().discard_work_branch(&self.store, work_id),
-            _ => ExternalAgentOrchestrator::global().merge_work_branch(&self.store, work_id),
+            "merge" => ExternalAgentOrchestrator::global().merge_work_branch(&self.store, work_id),
+            other => {
+                return ToolExecutionResult::err_structured(
+                    "invalid_arguments",
+                    &format!("unsupported action '{other}' (expected 'merge' or 'discard')"),
+                    None,
+                );
+            }
         };
         match res {
             Ok(item) => ToolExecutionResult::ok_structured(

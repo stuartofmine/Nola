@@ -218,7 +218,12 @@ pub(super) fn attempt(
             _ => Outcome::Failed(reason),
         },
     }
-    if let Err(error) = workspace::commit_result(item) { return Outcome::Failed(error); }
+    if let Some(oid) = workspace::commit_result(item).map_err(|error| error).transpose() {
+        match oid {
+            Ok(oid) => item.state.head_oid = Some(oid),
+            Err(error) => return Outcome::Failed(error),
+        }
+    }
     if let Some(command) = item.verify_cmd.clone() {
         if cancel.load(Ordering::Relaxed) { return Outcome::Failed("cancelled".into()); }
         let announced = update_item(store, &item.id, |stored| {
@@ -284,7 +289,7 @@ fn run_verify_command(
     use nola_tools::{shell_pipeline::BashTool, ToolContext, ToolHandler};
     let args = json!({"command": command, "timeout_secs": 300});
     let cfg = crate::config::load_active_config(store);
-    let home = crate::config::default_home_dir();
+    let home = nola_tools::RuntimeManager::real_user_home().unwrap_or_else(crate::config::default_home_dir);
     let turn_policy = crate::turn_context::resolve_turn_policy(store, &cfg, conversation_id, None, None);
     let plan_mode = conversation_id
         .map(str::trim)
@@ -400,7 +405,7 @@ fn run_nola_agent(
     let mut reg = nola_tools::ToolRegistry::with_builtin_tools();
     crate::register_media_generation_tools(&mut reg, Arc::new(store.clone()), None);
     reg.unregister("request_user_input");
-    let home = Some(crate::config::default_home_dir());
+    let home = Some(nola_tools::RuntimeManager::real_user_home().unwrap_or_else(crate::config::default_home_dir));
     let turn_policy = crate::turn_context::resolve_turn_policy(store, &cfg, conversation_id, None, None);
     let plan_mode = conversation_id
         .map(str::trim)
@@ -454,6 +459,29 @@ fn run_nola_agent(
     ctx.network_allowed = network_allowed;
     ctx.permission_profile = policy.profile;
     ctx.sandbox_mode = nola_tools::SandboxMode::Auto;
+
+    struct WorkerSessionResourceGuard {
+        session_id: String,
+        shell: Arc<nola_tools::ShellExecutionPipeline>,
+        pty: Arc<nola_tools::PtyManager>,
+        browser: Arc<nola_tools::BrowserManager>,
+        lsp: Arc<nola_tools::LspPool>,
+    }
+    impl Drop for WorkerSessionResourceGuard {
+        fn drop(&mut self) {
+            self.shell.close_for_conversation(&self.session_id);
+            self.pty.close_for_conversation(&self.session_id);
+            self.browser.close_for_conversation(&self.session_id);
+            self.lsp.close_for_conversation(&self.session_id);
+        }
+    }
+    let _worker_resource_guard = WorkerSessionResourceGuard {
+        session_id: session_id.clone(),
+        shell: Arc::clone(&ctx.shell),
+        pty: Arc::clone(&ctx.pty),
+        browser: Arc::clone(&ctx.browser),
+        lsp: Arc::clone(&ctx.lsp),
+    };
 
     let engine = nola_engine::AgentEngine::new(store.clone(), Arc::new(reg), resolved_target.caller);
     let run_cfg = nola_engine::AgentRunConfig {
