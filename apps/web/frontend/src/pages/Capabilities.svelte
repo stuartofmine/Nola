@@ -407,7 +407,7 @@
         {/if}
         {#if error}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={() => void load()} aria-disabled={refreshing || busy}>{t($locale, 'capability.reload')}</button></div>{/if}
         {#if notice}<p role="status">{t($locale, notice, noticeParams)}</p>{/if}
-        <div id="capability-panel" role="tabpanel" tabindex="-1" aria-labelledby="capability-{mode}" aria-busy={refreshing || busy}>
+        <div id="capability-panel" class="capability-results" role="tabpanel" tabindex="-1" aria-labelledby="capability-{mode}" aria-busy={refreshing || busy}>
             {#if !settings && refreshing}<p role="status">{t($locale, 'capability.loading')}</p>{:else if settings}
                 {#each sections as section (section.id)}
                 <section class="category" aria-label={t($locale, section.titleKey)}>
@@ -677,7 +677,8 @@
         .tools-compact { display: inline; }
         .tools-full { display: none; }
     }
-    #capability-panel, .capability-panel { min-width: 0; } .capability-list-panel { display: contents; }
+    .capability-results { container: capabilities / inline-size; }
+    .capability-results, .capability-panel { min-width: 0; } .capability-list-panel { display: contents; }
     .capability-open {
         display: grid;
         align-content: start;
@@ -733,7 +734,11 @@
     @media (max-width: 760px) {
         .page-header p { display: none; }
         .capability-filters > label { flex: 1 1 90px; } .capability-filters > :global(.search-field) { flex: 2 1 130px; }
-        /* One grouped list with the switch at the end of each row. */
+        .github-result-item { flex-wrap: wrap; }
+        .github-result-info { flex: 1 1 min(192px, 100%); }
+    }
+    /* Where only one column fits: one grouped list with the switch at the end of each row. */
+    @container capabilities (width < 624px) {
         .gallery { gap: 0; overflow: hidden; border-radius: var(--panel-radius); background: var(--surface); }
         .gallery .capability, .gallery .capability:hover { border-radius: 0; background: transparent; transform: none; box-shadow: none; }
         .gallery .capability + .capability { border-top: 1px solid var(--row-divider); }
@@ -742,7 +747,5 @@
         .capability-open > :not(.capability-title-row) { padding-inline-start: 44px; }
         .capability-footer { align-self: center; margin-inline: 0 14px; padding: 0; border: 0; }
         .capability-footer .capability-badge { display: none; }
-        .github-result-item { flex-wrap: wrap; }
-        .github-result-info { flex: 1 1 min(192px, 100%); }
     }
 </style>

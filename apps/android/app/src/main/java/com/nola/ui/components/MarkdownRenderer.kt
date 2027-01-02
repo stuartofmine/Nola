@@ -1248,6 +1248,7 @@ private object MarkwonCache {
                         .linkColor(key.linkColor)
                         .blockQuoteColor(key.secondaryTextColor)
                         .listItemColor(key.secondaryTextColor)
+                        .bulletWidth(kotlin.math.round(key.bodyTextSizePx * 0.34f).toInt())
                         .codeTextColor(key.textColor)
                         .codeBlockTextColor(key.textColor)
                         .codeTextSize(kotlin.math.round(key.bodyTextSizePx * 0.865f).toInt())

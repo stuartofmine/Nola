@@ -1287,13 +1287,8 @@
         color: color-mix(in srgb, var(--success) 75%, var(--content));
     }
     .card-subtitle { font-size: 0.875rem; color: var(--content-muted); line-height: 1.5; }
-    .account-traffic-box {
-        padding: 12px 14px;
-        border-radius: var(--field-radius);
-        background: color-mix(in srgb, var(--content) 3.5%, var(--surface));
-        border: 1px solid var(--hairline);
-        gap: 10px;
-    }
+    /* A part of its card, set off by a line above and below like the rows of every other card. */
+    .account-traffic-box { gap: 10px; padding-block: 12px; border-block: 1px solid var(--row-divider); }
     .account-row { gap: 8px 12px; }
     .account-identity {
         display: inline-flex;
@@ -1356,9 +1351,7 @@
     .step-strip {
         list-style: none;
         margin: 0;
-        padding: 10px 12px;
-        border-radius: var(--field-radius);
-        background: color-mix(in srgb, var(--content) 4%, var(--surface));
+        padding: 0;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
