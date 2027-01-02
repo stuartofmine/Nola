@@ -75,11 +75,7 @@ pub(crate) use run_journal::{
     build_and_store_terminal_seal, journal_identity_value, local_context_usage_record, publish_journal_part, remote_context_usage,
 };
 
-use compaction_aux::{
-    dispatch_auxiliary_invocation, dispatch_evaluate_compaction_maintenance,
-    dispatch_list_conversation_auxiliary_sources, dispatch_load_auxiliary_source_slot,
-    dispatch_step_compaction_summary,
-};
+use compaction_aux::{dispatch_auxiliary_invocation, dispatch_load_auxiliary_source_slot};
 use context::{
     build_context_usage_json, build_conversation_projection_response, dispatch_context_command,
     load_conversation_settings_str, read_permission_state, resolve_remote_model_profile,
@@ -3371,14 +3367,11 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "begin_receive_assistant_run_terminal" => dispatch_begin_receive_assistant_run_terminal(store, args),
         "stage_assistant_run_terminal_manifest" => dispatch_stage_assistant_run_terminal_manifest(store, args),
         "commit_received_assistant_run_terminal" => dispatch_commit_received_assistant_run_terminal(store, args),
-        "list_conversation_auxiliary_sources" => dispatch_list_conversation_auxiliary_sources(store, args),
         "read_admitted_remote_run_identity" => dispatch_read_admitted_remote_run_identity(store, args),
         "load_run_identity" => match args.str_non_empty(&["run_id", "id"]) {
             Some(run) => Ok(host_run::admitted(store, run).storage_err()?.unwrap_or(Value::Null)),
             None => Err(("invalid_argument", "missing run_id".into())),
         },
-        "step_compaction_summary" => dispatch_step_compaction_summary(args),
-        "evaluate_compaction_maintenance" => dispatch_evaluate_compaction_maintenance(args),
         "load_auxiliary_source_slot" => dispatch_load_auxiliary_source_slot(store, args),
         "auxiliary_invocation" => dispatch_auxiliary_invocation(store, args),
         "local_run_message_admission_head" => dispatch_local_run_message_admission_head(store, args),

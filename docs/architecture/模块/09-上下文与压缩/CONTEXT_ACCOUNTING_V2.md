@@ -5,16 +5,11 @@
 Status: partially implemented, acceptance incomplete. This document refines ARCHITECTURE_V2 sections
 3, 12 and 16; it does not declare those requirements complete.
 
-## 2026-10-21：跨端共享维护契约
+## 2027-01-01：压缩只在 Core 中进行
 
-当前改造已接线，集中验收进行中；以当前任务（本地工作记录，不随仓库分发）记录结果，不继承下方历史测试结论。
-
-- Kernel `compaction_summary` 拥有冷分段、滚动摘要与有界拆分计划。CLI Host 直接调用共享计划；移动端经 Application `step_compaction_summary` 的 `start / accept / split` 执行不透明状态，返回下一次 `request` 或最终 `complete`，客户端不解析状态或另算分段。
-- Kernel `evaluate_compaction_maintenance` 统一摘要验收、续写及预算重写决策。Host 只报告实际 provider 完成原因、工具调用和可用 continuation；缺少完成原因不等于完成，不能提交被截断的摘要。协议无法续写时明确失败，不伪造 continuation。
-- 移动端手动维护先捕获来源见证，再读取输入，经 `Context::PrepareMaintenance` 验证来源并生成计划；`CommitMaintenance` 重新校验摘要和预算，通过 Store 原子来源校验提交。旧 `CommitCompaction` 命令及客户端包装已删除。
-- 运行中自动维护仍由 Agent 的持久 attempt、恢复及取消机制驱动；手动维护使用 Application 事务，两者共用策略。每次物理模型请求保留原 attempt/辅助 operation 计量；中间分段成功不意味着最终压缩成功。
-- iOS 删除回复完成后另行触发压缩的阈值与后台入口。客户端不在 Core 维护之外再启动一套自动压缩工作流。
-- 热分叉实际请求快照、缓存前缀、Responses continuation、usage 和物理取消继续由 provider/Host 适配负责。共享策略不以重新生成的逻辑历史冒充实际请求前缀。
+- 自动压缩由运行中的 Agent 触发，手动压缩由 `compact_conversation` 触发，两者共用 `nola-engine` 中的预算、分段和摘要验收。入口与行为见[上下文与计量](CONTEXT_AND_ACCOUNTING.md#维护规划拒绝与原生待处理记录2026-11-10)。
+- 客户端只显示结果和用量，不判断阈值，不规划分段，不调用摘要模型。自动压缩的阈值是一项全局设置。
+- 供应商没有报告完成原因不等于完成，不能提交被截断的摘要。
 
 ## October 10: bounded incremental compaction
 

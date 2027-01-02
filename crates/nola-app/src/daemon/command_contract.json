@@ -16,7 +16,6 @@
         "conversation_transcript",
         "current_run",
         "custom_tools_list",
-        "evaluate_compaction_maintenance",
         "execution_backend_profile_get",
         "execution_backends_list",
         "execution_backends_usage",
@@ -29,7 +28,6 @@
         "get_sync_cursor",
         "health",
         "list_activity",
-        "list_conversation_auxiliary_sources",
         "list_conversations",
         "list_open_user_input_waits",
         "list_pending_automation_executions",
@@ -120,7 +118,6 @@
         "security_policy_get",
         "sessions_list",
         "slash_commands_list",
-        "step_compaction_summary",
         "toolset_export",
         "toolsets_list"
     ],
@@ -267,9 +264,7 @@
             "inspect_source"
         ],
         "context": [
-            "count_checkpoints",
-            "prepare_compaction",
-            "prepare_maintenance"
+            "count_checkpoints"
         ],
         "conversation_plan": [
             "get",

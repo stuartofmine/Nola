@@ -11,7 +11,6 @@ mod product_settings;
 mod change_feed;
 mod change_list;
 mod chat_search;
-mod context_preparation;
 mod continuity;
 mod conversation_goals;
 mod conversation_knowledge;

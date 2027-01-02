@@ -615,10 +615,6 @@ pub fn extract_document_text_from_bytes(name: &str, mime: &str, bytes: &[u8]) ->
     (parsed.status == "ok").then_some(parsed.text)
 }
 
-pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
-    extract_word(bytes, &mut office::Assets::default(), MAX_DOCUMENT_CHARS)
-}
-
 fn extract_word(bytes: &[u8], assets: &mut office::Assets, limit: usize) -> Result<String, String> {
     let xml = read_zip_xml_entry(bytes, "docx", "word/document.xml", "word/document.xml")?;
     let tail = assets.word_parts(bytes, &xml);
@@ -859,10 +855,6 @@ fn ordered_slides(xml: &str, rels: &str, partial: &mut bool) -> Vec<Option<Strin
         }
     }
     order
-}
-
-pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
-    extract_slides(bytes, None, &mut office::Assets::default(), MAX_DOCUMENT_CHARS, &mut false)
 }
 
 fn extract_slides(

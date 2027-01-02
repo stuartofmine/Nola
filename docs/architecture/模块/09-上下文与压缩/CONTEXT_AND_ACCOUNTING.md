@@ -323,9 +323,9 @@ Host 取得一份完成的物理响应后，先通过现有 `ModelUsageReported`
 
 ### 维护规划拒绝与原生待处理记录（2026-11-10）
 
-`step_compaction_summary`、`evaluate_compaction_maintenance` 以及 Context 的 `prepare_compaction`、`prepare_maintenance`、`count_checkpoints`、`load_checkpoint` 是当前协议的只读操作。iOS 的观察边界与 Core 的命令效果契约保持一致；规划失败保留实际拒绝，不登记为未知写入，也不阻塞后续会话配置或保存。`commit_maintenance`、`replace_summary`、`commit_checkpoint` 继续经过原有持久回执与写入排序。
+手动压缩只有一个入口：各端（含斜杠命令和即时通讯）调用 `compact_conversation {conversation_id}`，由 Core 的 `turn_context::compact_now` 完成。摘要由该会话自己的模型撰写；Core 无法调用该模型时改为摘录，不会换用别的模型。会话正在运行时拒绝并返回 `active_run_in_progress`。没有可压缩的内容时返回 `compacted: false`，不调用模型。
 
-`prepare_compaction` 可返回 `has_archive_candidates`。当其为 `false` 时，这份已保存快照中的活跃消息都在 `keep_recent_messages` 保留范围内，客户端可以在完成后异步刷新用量。该刷新只读，不得调用摘要模型或提交归档。字段缺失或为 `true` 时，客户端等待完整维护流程。历史、预算或待发送的消息有变化时，必须重新规划。是否实际需要摘要由 `prepare_maintenance` 根据消息、工具和上下文组件共同决定。
+客户端不再规划分段、不调用摘要模型，也不提交归档。原先供客户端分步执行的 `step_compaction_summary`、`evaluate_compaction_maintenance`、`prepare_compaction` 和 `prepare_maintenance` 已于 2027-01-01 删除。`count_checkpoints`、`load_checkpoint` 仍是只读操作。
 
 摘要请求必须同时容纳输出预留、证据保留指令、历史来源与滚动检查点。较小窗口可能在首个模型调用前就无法满足保守输入界限；此时明确拒绝、保留原文，并指引选择更大上下文窗口的模型。不能截断保留契约或把规划错误变成待确认的压缩成功。回归覆盖 8K 窗口/4K 输出预留的拒绝、零模型调用和零待处理写入，以及有效窗口下提交、再次维护与冷启动恢复。
 

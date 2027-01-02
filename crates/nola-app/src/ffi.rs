@@ -19,7 +19,7 @@ use nola_modules::{effective_mcp_servers, ModulesSuite};
 use nola_store::{Store, PROTOCOL_VERSION};
 
 use nola_types::{
-    sha256_hex, estimate_text_tokens, new_id, now_ms,
+    estimate_text_tokens, new_id, now_ms,
 };
 use serde_json::{json, Value};
 
@@ -193,9 +193,9 @@ unsafe fn ffi_start_handle<T>(error_out: *mut *mut c_char, panic_msg: &str, f: i
 }
 
 ffi_abi_v1!(
-    nola_core_application_abi_version, nola_core_intelligence_abi_version, nola_core_context_engine_abi_version,
-    nola_core_memory_selection_abi_version, nola_core_data_source_abi_version, nola_core_resource_access_abi_version,
-    nola_core_prompt_composer_abi_version, nola_core_llm_stream_abi_version,
+    nola_core_application_abi_version, nola_core_intelligence_abi_version, nola_core_data_source_abi_version,
+    nola_core_resource_access_abi_version,
+    nola_core_llm_stream_abi_version,
     nola_core_agent_turn_abi_version, nola_core_remote_host_abi_version,
 );
 
@@ -312,22 +312,6 @@ pub unsafe extern "C" fn nola_core_application_intelligence_ingest(app: *mut Nol
     })
 }
 
-/// Recall matching intelligence memory items and build formatted recall context.
-/// # Safety
-/// `app` must be valid; `json_ptr` must point to `json_len` readable bytes.
-#[no_mangle]
-pub unsafe extern "C" fn nola_core_application_intelligence_recall(app: *mut NolaCoreApplication, json_ptr: *const u8, json_len: usize) -> *mut c_char {
-    ffi_catch_cstr(|| {
-        if app.is_null() { return to_owned_c_string(json!({"ok": false, "context": "", "items": []}).to_string()); }
-        let req = unsafe { parse_json_slice(json_ptr, json_len) }.unwrap_or_else(|| json!({}));
-        let limit = req.u64_any(&["limit"]).unwrap_or(20) as usize;
-        let items: Vec<_> = nola_modules::memory::public_recall(&unsafe { &*app }.inner.store, req.str_or(&["query"], ""), None, limit)
-            .unwrap_or_default().into_iter().take(limit).map(|rec| rec.item).collect();
-        let context = items.iter().map(|i| format!("- {}: {}", i.title, i.content)).collect::<Vec<_>>().join("\n");
-        to_owned_c_string(json!({"ok": true, "context": context, "items": items}).to_string())
-    })
-}
-
 /// Snapshot stored intelligence state in schema v1 format.
 /// # Safety
 /// `app` must be valid.
@@ -359,77 +343,6 @@ pub unsafe extern "C" fn nola_core_application_intelligence_clear(app: *mut Nola
         }).is_ok()
     })
 }
-
-ffi_json_opt_fn!(nola_core_context_prepare, |req| {
-    let messages = req.arr_any(&["messages"]).cloned().unwrap_or_default();
-    crate::context_preparation::prepare(&req, messages, false)
-});
-
-ffi_json_opt_fn!(nola_core_memory_select_json, |req| {
-    let mode = req.str_or(&["mode"], "on_demand");
-    let long_term_enabled = req.ptr_bool(&["/policy/long_term_enabled"]).unwrap_or(true);
-    let min_conf = req.ptr_f64(&["/policy/minimum_confidence"]).unwrap_or(0.0);
-    let search_limit = req.ptr_u64(&["/policy/search_limit"]).unwrap_or(20) as usize;
-    let allowed_sensitivities = req.get("policy").map(|p| p.str_vec(&["allowed_sensitivities"])).unwrap_or_default();
-    let allowed_namespaces = req.arr_any(&["allowed_namespaces"]).cloned().unwrap_or_default();
-    let include_session = req.bool_any(&["include_session_retention"]).unwrap_or(false);
-    let max_tokens = req.u64_any(&["maximum_input_tokens"]).map(|v| v as usize);
-    let token_accounting = req.str_or(&["token_accounting"], "core_estimate");
-    let token_counts = req.get("token_counts").and_then(Value::as_object);
-    let records = req.arr_any(&["records"]).cloned().unwrap_or_default();
-
-    let superseded_ids: BTreeSet<String> = records
-        .iter()
-        .flat_map(|r| r.str_vec(&["supersedes"]))
-        .collect();
-    let (mut selected, mut rejected, mut used_tokens) = (Vec::new(), Vec::new(), 0usize);
-    let reason_tag = if mode == "resident_profile" { "resident_profile" } else { "host_ranked_on_demand" };
-
-    for rec in records {
-        let id = rec.str_or(&["id"], "").to_string();
-        let deny = if !long_term_enabled { Some("disabled") }
-            else if superseded_ids.contains(&id) { Some("superseded") }
-            else if !allowed_namespaces.is_empty() && rec.get("namespace").is_some_and(|ns| !allowed_namespaces.contains(ns)) { Some("namespace_not_allowed") }
-            else if rec.str_non_empty(&["sensitivity"]).is_some_and(|s| !allowed_sensitivities.iter().any(|a| a == s)) { Some("sensitivity_not_allowed") }
-            else if !include_session && rec.ptr_str(&["/retention/mode"]) == Some("session") { Some("session_only") }
-            else if rec.f64_any(&["confidence"]).unwrap_or(1.0) < min_conf { Some("below_confidence") }
-            else if selected.len() >= search_limit { Some("limit_exceeded") }
-            else { None };
-        if let Some(reason) = deny {
-            rejected.push(json!({"memory_id": id, "reason": reason}));
-            continue;
-        }
-        let content = rec.str_or(&["content"], "");
-        let (tok, is_est) = if token_accounting == "host_exact" {
-            if let Some(exact) = token_counts.and_then(|m| m.get(&id)).and_then(Value::as_u64) {
-                (exact as usize, false)
-            } else if max_tokens.is_some() {
-                rejected.push(json!({"memory_id": id, "reason": "missing_token_count"}));
-                continue;
-            } else {
-                (estimate_text_tokens(content), true)
-            }
-        } else {
-            (estimate_text_tokens(content), true)
-        };
-        if max_tokens.is_some_and(|limit| used_tokens + tok > limit) {
-            rejected.push(json!({"memory_id": id, "reason": "token_budget_exceeded"}));
-            continue;
-        }
-        used_tokens += tok;
-        selected.push(json!({
-            "record": rec, "requires_current_state_verification": false,
-            "token_count": tok, "token_count_is_estimated": is_est, "selection_reason": reason_tag
-        }));
-    }
-    json!({
-        "mode": mode, "selected": selected, "rejected": rejected,
-        "used_input_tokens": used_tokens,
-        "remaining_input_tokens": max_tokens.map(|m| m.saturating_sub(used_tokens)),
-        "token_counts_are_estimated": token_accounting != "host_exact",
-        "plan_digest": sha256_hex(json!(&selected).to_string().as_bytes())
-    })
-});
 
 fn parse_timestamp_utc(val: &Value) -> Option<DateTime<Utc>> {
     if let Some(s) = val.as_str() {
@@ -544,103 +457,6 @@ ffi_json_opt_fn!(nola_core_resource_access_evaluate_json, |req| {
         })));
     let reason = if is_owner { "owner" } else if granted { "explicit_grant" } else { "denied" };
     json!({"schema_version": 1, "decision": {"allowed": granted, "reason": reason, "tool_execution_authorized": false}})
-});
-
-fn prompt_layer_rank(layer: &str) -> Option<u8> {
-    const LAYERS: [&str; 10] = [
-        "identity", "safety", "tool_policy", "execution_policy", "memory_policy",
-        "host_capabilities", "runtime_state", "skill_context", "conversation_context", "response_style",
-    ];
-    LAYERS.iter().position(|&l| l == layer).map(|i| i as u8)
-}
-
-fn is_valid_prompt_trust(trust: &str) -> bool {
-    matches!(trust, "policy" | "host_fact" | "host_instruction" | "user_instruction" | "reference")
-}
-
-// Deterministically compose stable cacheable prefix + dynamic suffix with canonical layer ordering.
-ffi_json_fn!(nola_core_compose_agent_prompt_json, |req| {
-    let err_resp = |code: &str, msg: String| json!({"schema_version": 1, "error": {"code": code, "message": msg}});
-    let Some(req) = req else {
-        return err_resp("invalid_json", "invalid prompt composer JSON".into());
-    };
-    if let Some(sv) = req.u64_any(&["schema_version"]).filter(|&sv| sv != 1) {
-        return err_resp("incompatible_schema", format!("Unsupported prompt composer schema version: {sv}"));
-    }
-    let fragments = req.arr_any(&["fragments"]).cloned().unwrap_or_default();
-    if fragments.len() > 256 {
-        return err_resp("too_many_fragments", format!("Prompt has {} fragments; maximum is 256", fragments.len()));
-    }
-    let (mut seen_ids, mut stable, mut dynamic, mut total_chars) = (BTreeSet::new(), Vec::new(), Vec::new(), 0usize);
-    for (idx, frag) in fragments.iter().enumerate() {
-        let id = frag.str_or(&["id"], "").trim().to_string();
-        if id.is_empty() { return err_resp("empty_id", "Prompt fragment id is empty".into()); }
-        if !seen_ids.insert(id.clone()) { return err_resp("duplicate_id", id); }
-        let layer = frag.str_or(&["layer"], "conversation_context").trim();
-        let Some(layer_rank) = prompt_layer_rank(layer) else {
-            return err_resp("invalid_layer", format!("Unknown prompt layer '{layer}'"));
-        };
-        let trust = frag.str_or(&["trust"], "reference").trim();
-        if !is_valid_prompt_trust(trust) {
-            return err_resp("invalid_trust", format!("Unknown prompt trust '{trust}'"));
-        }
-        let cacheable = frag.bool_any(&["cacheable"]).unwrap_or(false);
-        let content = frag.str_or(&["content"], "").trim().to_string();
-        if content.is_empty() {
-            if trust == "policy" { return err_resp("empty_policy_fragment", id); }
-            continue;
-        }
-        let chars = content.chars().count();
-        if chars > 64_000 {
-            return err_resp("fragment_too_large", format!("Prompt fragment {id} has {chars} characters; maximum is 64000"));
-        }
-        total_chars = total_chars.saturating_add(chars);
-        if total_chars > 256_000 {
-            return err_resp("prompt_content_too_large", format!("Prompt fragments contain {total_chars} characters; maximum is 256000"));
-        }
-        if trust == "reference" && cacheable { return err_resp("reference_marked_cacheable", id); }
-        if layer == "runtime_state" {
-            if cacheable { return err_resp("runtime_state_marked_cacheable", id); }
-            if trust != "host_fact" { return err_resp("runtime_state_invalid_trust", id); }
-        }
-        if cacheable {
-            let typed = json!({"id": &id, "layer": layer, "trust": trust, "cacheable": true, "content": &content});
-            stable.push(((layer_rank, idx), id, content, typed));
-        } else {
-            dynamic.push(((layer_rank, idx), id, content));
-        }
-    }
-    stable.sort_by_key(|(key, _, _, _)| *key);
-    dynamic.sort_by_key(|(key, _, _)| *key);
-    let mut stable_hashes = BTreeMap::new();
-    let mut fragment_ids = Vec::with_capacity(stable.len() + dynamic.len());
-    let mut stable_parts = Vec::with_capacity(stable.len());
-    for (_, id, content, typed) in stable {
-        stable_hashes.insert(id.clone(), sha256_hex(typed.to_string().as_bytes()));
-        fragment_ids.push(id);
-        stable_parts.push(content);
-    }
-    let mut dynamic_parts = Vec::with_capacity(dynamic.len());
-    for (_, id, content) in dynamic {
-        fragment_ids.push(id);
-        dynamic_parts.push(content);
-    }
-    let stable_prefix = stable_parts.join("\n\n");
-    let dynamic_suffix = dynamic_parts.join("\n\n");
-    let rendered = match (stable_prefix.is_empty(), dynamic_suffix.is_empty()) {
-        (true, _) => dynamic_suffix.clone(),
-        (_, true) => stable_prefix.clone(),
-        (false, false) => format!("{stable_prefix}\n\n{dynamic_suffix}"),
-    };
-    json!({
-        "schema_version": 1,
-        "composition": {
-            "stable_prefix": stable_prefix, "dynamic_suffix": dynamic_suffix, "rendered": rendered,
-            "fragment_ids": fragment_ids,
-            "stable_prefix_sha256": sha256_hex(stable_prefix.as_bytes()),
-            "stable_fragment_sha256": stable_hashes
-        }
-    })
 });
 
 struct McpCancelGuard { keys: Vec<String> }

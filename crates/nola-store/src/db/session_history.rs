@@ -462,20 +462,8 @@ impl super::StoreSnapshot<'_> {
 
 impl super::StoreTx<'_> {
     /// Take out the turns from `from` on. Monotonic user sequences reject stale windows and
-    /// repeated submissions of the same edit.
-    pub fn take_out_turns(&self, scope: &str, from: i64, latest_user: i64) -> Result<bool, StoreError> {
-        self.take_out_turns_with(scope, from, latest_user, |_| Ok(()))
-    }
-
-    /// Invoke the hook only after verifying the edit and before removing its old messages.
-    pub fn take_out_turns_with(
-        &self, scope: &str, from: i64, latest_user: i64,
-        before_cut: impl FnOnce(i64) -> Result<(), StoreError>,
-    ) -> Result<bool, StoreError> {
-        self.replace_turns_with(scope, from, latest_user, &Value::Null, before_cut)
-    }
-
-    /// Keep any verified originals that are still attached to the replacement.
+    /// repeated submissions of the same edit. The hook runs only after that check, before the
+    /// old messages go. Verified originals that the replacement still carries are kept.
     pub fn replace_turns_with(
         &self, scope: &str, from: i64, latest_user: i64, replacement: &Value,
         before_cut: impl FnOnce(i64) -> Result<(), StoreError>,

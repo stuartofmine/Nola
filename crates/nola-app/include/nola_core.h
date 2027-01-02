@@ -26,11 +26,8 @@ void nola_model_privacy_free(char *ptr);
 uint32_t nola_core_application_abi_version(void);
 uint32_t nola_core_application_service_protocol_version(void);
 uint32_t nola_core_intelligence_abi_version(void);
-uint32_t nola_core_context_engine_abi_version(void);
-uint32_t nola_core_memory_selection_abi_version(void);
 uint32_t nola_core_data_source_abi_version(void);
 uint32_t nola_core_resource_access_abi_version(void);
-uint32_t nola_core_prompt_composer_abi_version(void);
 
 /* Application store & command execution */
 NolaCoreApplication *nola_core_application_open(const uint8_t *path_utf8, size_t path_len);
@@ -48,20 +45,12 @@ char *nola_core_application_intelligence_ingest(
     const uint8_t *json_ptr,
     size_t json_len
 );
-char *nola_core_application_intelligence_recall(
-    NolaCoreApplication *app,
-    const uint8_t *json_ptr,
-    size_t json_len
-);
 char *nola_core_application_intelligence_snapshot(NolaCoreApplication *app);
 bool nola_core_application_intelligence_clear(NolaCoreApplication *app);
 
-/* Stateless policy / context / prompt / model interop engines */
-char *nola_core_context_prepare(const uint8_t *json_ptr, size_t json_len);
-char *nola_core_memory_select_json(const uint8_t *json_ptr, size_t json_len);
+/* Stateless policy and model helpers */
 char *nola_core_data_source_resolve(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_resource_access_evaluate_json(const uint8_t *json_ptr, size_t json_len);
-char *nola_core_compose_agent_prompt_json(const uint8_t *json_ptr, size_t json_len);
 
 /* Mobile MCP / skill host */
 NolaCoreApplication *nola_core_mobile_mcp_retain(NolaCoreApplication *app);
