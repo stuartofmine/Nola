@@ -166,7 +166,7 @@
     if (!saving) close();
 }} />
 
-<section class="goal" data-testid="inspector-goal" data-status={goal?.status ?? 'idle'} aria-busy={saving}>
+<section class="goal" class:plain={!goal && !panel} data-testid="inspector-goal" data-status={goal?.status ?? 'idle'} aria-busy={saving}>
     <div class="heading">
         <h3>{t($locale, 'chatInspector.goal')}</h3>
         {#if goal}
@@ -286,8 +286,10 @@
         border-radius: var(--radius-card); padding: 14px; font-size: var(--text-detail); line-height: 1.45;
         overflow-wrap: anywhere; box-sizing: border-box;
     }
+    /* Without a goal it is a section like the others. A goal is a card. */
+    .plain { border: 0; background: transparent; padding: 0; }
     h3, h4, p, ul { margin: 0; }
-    h3, h4, summary { font-size: var(--text-caption); font-weight: 600; }
+    h3, h4, summary { font-size: var(--text-caption); font-weight: 600; } h3 { font-size: var(--text-detail); }
     .heading, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
     .heading .link { margin-inline-start: auto; }
     .badge, .muted, label, h4, summary { color: var(--content-muted); font-size: var(--text-caption); }
@@ -306,7 +308,7 @@
         border-radius: 9px; border: 1px solid var(--border); min-width: 0; max-width: 100%;
     }
     button { padding: 5px 10px; min-height: 32px; font-size: var(--text-caption); font-weight: 550; cursor: pointer; }
-    button.link { padding-inline: 4px; border: 0; background: transparent; }
+    button.link { padding-inline: 4px; border: 0; background: transparent; color: var(--info); }
     input, textarea { font-size: var(--text-detail); width: 100%; padding: 8px 10px; color: var(--content); resize: vertical; }
     button.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
     button:disabled { cursor: default; opacity: .56; }

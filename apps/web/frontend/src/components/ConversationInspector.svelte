@@ -1822,7 +1822,7 @@
             </section>
 
             <!-- 5. Conditional Managed Browser (hidden when healthy/connected) -->
-            <InspectorBrowserPanel active={activeTab === 'context'} hideWhenConnected={true} {conversationId} {messages} {refreshToken} />
+            <InspectorBrowserPanel actions={refreshBtn} active={activeTab === 'context'} hideWhenConnected={true} {conversationId} {messages} {refreshToken} />
         </div>
         {/if}
         {/if}
@@ -1922,7 +1922,7 @@
     .inspector-tab:not(:disabled):hover { color: var(--content); border-color: transparent; background: var(--composer-pill-hover-bg); }
     .inspector-tab.active,
     .inspector-tab.active:not(:disabled):hover { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
-    .inspector-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px; display: flex; flex-direction: column; gap: 16px; }
+    .inspector-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px; display: flex; flex-direction: column; gap: 18px; }
     .inspector-body > :global(*) { flex-shrink: 0; }
     .inspector-section { gap: 8px; }
     .inspector-section h3 { margin: 0; font-size: var(--text-detail); font-weight: 600; color: var(--content); overflow-wrap: anywhere; }
@@ -1980,7 +1980,7 @@
 
     /* Context panel & donut chart */
     .context-est-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface-subtle); color: var(--muted); font-size: var(--text-micro); font-weight: 500; }
-    .context-panel { padding: 12px 16px 24px; gap: 18px; }
+    .context-panel { padding-bottom: 24px; }
     .context-panel .inspector-section h3 { margin-inline-end: auto; }
     .context-panel .context-action { background: transparent; box-shadow: none; border: none; color: var(--info); max-width: 55%; flex-shrink: 1; overflow-wrap: anywhere; padding: 4px 6px; white-space: normal; }
     .context-panel .context-action:hover:not(:disabled) { background: var(--hairline); }

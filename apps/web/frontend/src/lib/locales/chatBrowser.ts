@@ -4,7 +4,6 @@ const languages: readonly Locale[] = ["zh-Hans","en","de","es","fr","ja","ru","z
 type Translations = readonly [string, string, string, string, string, string, string, string, string, string, string, string, string, string];
 const entries: Record<string, Translations> = {
     "chatBrowser.title": ["浏览器","Browser","Browser","Navegador","Navigateur","ブラウザー","Браузер","瀏覽器","브라우저","Navegador","المتصفح","Browser","ब्राउज़र","Browser"],
-    "chatBrowser.refresh": ["刷新","Refresh","Aktualisieren","Actualizar","Actualiser","更新","Обновить","重新整理","새로고침","Atualizar","تحديث","Aggiorna","रीफ़्रेश करें","Segarkan"],
     "chatBrowser.managed": ["托管浏览器","Managed browser","Verwalteter Browser","Navegador administrado","Navigateur géré","管理ブラウザー","Управляемый браузер","託管瀏覽器","관리형 브라우저","Navegador gerenciado","متصفح مُدار","Browser gestito","प्रबंधित ब्राउज़र","Browser terkelola"],
     "chatBrowser.active": ["已连接","Connected","Verbunden","Conectado","Connecté","接続済み","Подключено","已連線","연결됨","Conectado","متصل","Connesso","कनेक्टेड","Terhubung"],
     "chatBrowser.available": ["可用","Available","Verfügbar","Disponible","Disponible","利用可能","Доступно","可用","사용 가능","Disponível","متاح","Disponibile","उपलब्ध","Tersedia"],

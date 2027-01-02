@@ -1,17 +1,18 @@
 <script lang="ts">
-    import { onDestroy, untrack } from 'svelte';
+    import { onDestroy, untrack, type Snippet } from 'svelte';
     import { errorMessage } from '../lib/api';
     import { locale, localizedToolName, t } from '../lib/i18n';
     import { getV2BrowserState, type V2BrowserState, type V2Message } from '../lib/v2Chat';
     import { safeExternalHttpUrl } from '../lib/safeUrl';
     const CHROME_WEB_STORE_EXTENSION_URL = 'https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic';
 
-    let { conversationId, messages, active = true, refreshToken = 0, hideWhenConnected = false }: {
+    let { conversationId, messages, active = true, refreshToken = 0, hideWhenConnected = false, actions }: {
         conversationId: string;
         messages: V2Message[];
         active?: boolean;
         refreshToken?: number;
         hideWhenConnected?: boolean;
+        actions?: Snippet;
     } = $props();
 
     let browserState = $state<V2BrowserState>({ managedAvailable: false, managedConnected: false, nativeConnected: false, pages: [] });
@@ -108,7 +109,7 @@
     <section class="bp-section" aria-label={t($locale, 'chatBrowser.title')}>
         <div class="bp-head">
             <h3>{t($locale, 'chatBrowser.title')}</h3>
-            <button type="button" class="bp-btn" onclick={() => void load(conversationId)} disabled={loading}>{t($locale, 'chatBrowser.refresh')}</button>
+            {@render actions?.()}
         </div>
         <div class="bp-status-grid">
             <div class="bp-stat">
@@ -170,13 +171,13 @@
     .preview-box, .bp-sub, .bp-item { gap: 6px; }
     .bp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .bp-item strong { min-width: 0; overflow-wrap: anywhere; }
-    h3 { margin: 0; font-size: var(--text-caption); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
+    h3 { margin: 0; font-size: var(--text-detail); font-weight: 600; }
     .bp-status-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-    .bp-stat, .bp-item { padding: 12px 14px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--surface); font-size: var(--text-caption); }
+    .bp-stat, .bp-item { padding: 12px 14px; border: 1px solid var(--glass-rim); border-radius: var(--panel-radius); background: var(--surface); font-size: var(--text-caption); }
     .bp-stat { gap: 2px; }
     .bp-stat span { font-size: var(--text-micro); color: var(--muted); }
     .bp-stat strong.connected { color: var(--success); }
-    .browser-iframe { width: 100%; height: 180px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--canvas); }
+    .browser-iframe { width: 100%; height: 180px; border: 1px solid var(--glass-rim); border-radius: var(--panel-radius); background: var(--canvas); }
     .browser-iframe.expanded { height: 360px; }
     .bp-sub-label { font-size: var(--text-micro); font-weight: 600; color: var(--muted); }
     .bp-list { list-style: none; margin: 0; padding: 0; }
