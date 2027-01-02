@@ -85,6 +85,8 @@ import com.nola.domain.model.UnifiedDataSource
 import com.nola.domain.model.UnifiedDataSourceCapability
 import com.nola.domain.model.UnifiedDataSourceConnectionState
 import com.nola.domain.model.UnifiedDataSourcePrivacyScope
+import com.nola.domain.model.contextSize
+import com.nola.domain.model.tokenCount
 import com.nola.ui.components.NolaActionButton
 import com.nola.ui.components.NolaCard
 import com.nola.ui.components.NolaColors
@@ -927,16 +929,6 @@ internal fun computeContextDonutBreakdown(usage: ContextUsage): ContextDonutBrea
     )
 }
 
-internal fun compactContextTokenCount(tokens: Int): String {
-    val safe = tokens.coerceAtLeast(0)
-    return when {
-        safe >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", safe / 1_000_000.0)
-        safe >= 10_000 -> "${safe / 1_000}K"
-        safe >= 1_000 -> String.format(java.util.Locale.US, "%.1fK", safe / 1_000.0)
-        else -> safe.toString()
-    }
-}
-
 internal fun resolvePromptCacheHitRatePercent(usage: ContextUsage): Double? {
     val cached = usage.cachedInputTokens
     val input = usage.totalTokens
@@ -993,7 +985,7 @@ private fun ContextStructureDonutSection(contextUsage: ContextUsage) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("$usagePercentInt%", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                     color = if (usagePercentInt >= 80) NolaColors.warning else MaterialTheme.colorScheme.onSurface)
-                Text("${compactContextTokenCount(contextUsage.totalTokens)} / ${compactContextTokenCount(contextUsage.maxTokens)}",
+                Text("${tokenCount(contextUsage.totalTokens.toLong(), contextUsage.maxTokens.toLong())} / ${contextSize(contextUsage.maxTokens.toLong())}",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
         }
@@ -1005,7 +997,7 @@ private fun ContextStructureDonutSection(contextUsage: ContextUsage) {
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Box(Modifier.size(8.dp).clip(CircleShape).background(color))
                             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(compactContextTokenCount(count), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                            Text(tokenCount(count.toLong(), contextUsage.maxTokens.toLong()), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                     repeat(2 - pair.size) { Spacer(Modifier.weight(1f)) }
@@ -1027,7 +1019,7 @@ private fun PromptCacheHitRateBanner(contextUsage: ContextUsage) {
     val rateLabel = hitRatePercent?.let { String.format(java.util.Locale.getDefault(), "%.1f%%", it) } ?: "—"
     val detailLabel = when {
         contextUsage.cachedInputTokens != null && contextUsage.totalTokens > 0 ->
-            stringResource(R.string.chat_cache_hit_ratio_format, compactContextTokenCount(contextUsage.cachedInputTokens), compactContextTokenCount(contextUsage.totalTokens))
+            stringResource(R.string.chat_cache_hit_ratio_format, tokenCount(contextUsage.cachedInputTokens.toLong(), contextUsage.maxTokens.toLong()), tokenCount(contextUsage.totalTokens.toLong(), contextUsage.maxTokens.toLong()))
         hitRatePercent != null -> stringResource(R.string.chat_cache_conversation_rate)
         else -> stringResource(R.string.chat_cache_no_data)
     }

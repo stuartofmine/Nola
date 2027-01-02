@@ -88,21 +88,6 @@ export function buildDonutModel(
     };
 }
 
-export function formatCompactTokens(tokens: number): string {
-    const n = clampNonNegativeInt(tokens);
-    if (n >= 1_000_000) {
-        const val = n / 1_000_000;
-        return `${val >= 10 || Number.isInteger(val) ? Math.round(val) : Number(val.toFixed(2))}M`;
-    }
-    if (n >= 1_000) {
-        const val = n / 1_000;
-        if (val >= 100) return `${Math.round(val)}k`;
-        const rounded = Math.round(val * 10) / 10;
-        return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}k`;
-    }
-    return `${n}`;
-}
-
 export function classifyCacheHitRate(rate: number | null, inputTokens: number): CacheHitTier {
     if (rate === null) return 'none';
     if (!Number.isFinite(rate) || inputTokens <= 0) return 'low';

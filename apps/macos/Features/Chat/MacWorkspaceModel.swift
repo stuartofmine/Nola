@@ -1946,8 +1946,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     var contextUsageText: String {
         guard contextUsageIsAvailable else { return String(localized: "Context not measured") }
         let prefix = contextUsageIsEstimated ? "~" : ""
-        return String(format: String(localized: "Context %@ / %@"), "\(prefix)\(ApplePromptUsage.tokens(contextUsed))",
-            ApplePromptUsage.tokens(contextPromptLimit))
+        return String(format: String(localized: "Context %@ / %@"), "\(prefix)\(ApplePromptUsage.tokens(contextUsed, of: contextPromptLimit))",
+            ApplePromptUsage.contextSize(contextPromptLimit))
     }
 
     var promptUsage: ApplePromptUsage { ApplePromptUsage(used: contextUsed, limit: contextPromptLimit) }

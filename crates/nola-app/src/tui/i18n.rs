@@ -689,15 +689,14 @@ impl TuiLocale {
         let used_tokens = latest_usage.prompt_tokens(excl_cache);
         let window = route.context_window.max(1) as u64;
         let pct = ((used_tokens as f64 / window as f64) * 100.0).min(100.0);
-        let used_k = used_tokens as f64 / 1000.0;
-        let win_k = window as f64 / 1000.0;
+        let size = nola_types::token_count(used_tokens as usize, window as usize) + " / " + &nola_types::context_size(window as usize);
         let ctx_lbl = self.context_word();
         let cache_lbl = self.pick(["cache hit", "缓存命中", "快取命中", "キャッシュヒット", "캐시 적중", "Cache-Treffer", "acierto caché", "taux cache", "попадание кэша", "cache hit", "إصابة ذاكرة التخزين المؤقت", "cache hit", "कैश हिट", "cache hit"]);
         let Some(cache_bps) = latest_usage.cache_hit_rate_bps_normalized(excl_cache) else {
-            return format!("{ctx_lbl} {pct:.0}% · {used_k:.1}k/{win_k:.0}k · {cache_lbl} —");
+            return format!("{ctx_lbl} {pct:.0}% · {size} · {cache_lbl} —");
         };
         let cache_pct = cache_bps as f64 / 100.0;
-        format!("{ctx_lbl} {pct:.0}% · {used_k:.1}k/{win_k:.0}k · {cache_lbl} {cache_pct:.0}%")
+        format!("{ctx_lbl} {pct:.0}% · {size} · {cache_lbl} {cache_pct:.0}%")
     }
 }
 

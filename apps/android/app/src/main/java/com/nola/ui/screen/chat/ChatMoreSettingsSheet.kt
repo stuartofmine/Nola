@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.domain.model.*
+import com.nola.domain.model.contextSize
+import com.nola.domain.model.tokenCount
 import com.nola.ui.components.*
 import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaIcons
@@ -137,7 +139,7 @@ fun ChatMoreSettingsScreen(
     val enabledDocumentCount = hostUploadedDocuments.count { it.enabled }
     val measuredContextUsage = contextUsage?.takeIf { it.maxTokens > 0 }
     val contextUsageSummary = measuredContextUsage?.let {
-        "${compactContextTokenCount(it.totalTokens)} / ${compactContextTokenCount(it.maxTokens)} · ${it.usagePercent.toInt().coerceIn(0, 100)}%"
+        "${tokenCount(it.totalTokens.toLong(), it.maxTokens.toLong())} / ${contextSize(it.maxTokens.toLong())} · ${it.usagePercent.toInt().coerceIn(0, 100)}%"
     }
 
     fun <T> launchRollbackSave(

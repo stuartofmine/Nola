@@ -17,22 +17,18 @@ nonisolated struct ApplePromptUsage: Equatable, Sendable {
         return fraction.formatted(.percent.precision(.fractionLength(0)))
     }
 
-    var ratio: String { "\(Self.tokens(used)) / \(Self.tokens(limit))" }
+    var ratio: String { "\(Self.tokens(used, of: limit)) / \(Self.contextSize(limit))" }
 
     /// The size of a context window, as `nola_types::context_size` writes it: 200000 is 200K, 131072 is 128K, 1048576 is 1M.
-    static func contextSize(_ value: Int) -> String {
-        let base = value % 1_000 != 0 && value % 1_024 == 0 ? 1_024 : 1_000
-        if value < base { return String(max(0, value)) }
-        if value < base * base { return "\((value + base / 2) / base)K" }
-        let tenths = (value * 10 + base * base / 2) / (base * base)
-        return tenths % 10 == 0 ? "\(tenths / 10)M" : "\(tenths / 10).\(tenths % 10)M"
-    }
+    static func contextSize(_ value: Int) -> String { tokens(value, of: value) }
 
-    static func tokens(_ value: Int) -> String {
-        let safe = max(0, value)
-        if safe >= 1_000_000 { return String(format: "%.1fM", locale: .current, Double(safe) / 1_000_000) }
-        if safe >= 1_000 { return String(format: "%.1fK", locale: .current, Double(safe) / 1_000) }
-        return String(safe)
+    /// A count of tokens, as `nola_types::token_count` writes it. The window says how much a K is: 65536 of 131072 is 64K of 128K.
+    static func tokens(_ value: Int, of window: Int) -> String {
+        let count = max(0, value), base = window % 1_000 != 0 && window % 1_024 == 0 ? 1_024 : 1_000
+        if count < base { return String(count) }
+        let (unit, letter) = (count + base / 2) / base < base ? (base, "K") : (base * base, "M")
+        let tenths = (count * 10 + unit / 2) / unit
+        return (tenths < 100 && tenths % 10 != 0 ? "\(tenths / 10).\(tenths % 10)" : "\((count + unit / 2) / unit)") + letter
     }
 }
 
@@ -81,7 +77,7 @@ struct ApplePromptUsageChart: View {
         } else {
             let legend = VStack(spacing: 7) {
                 ForEach(parts) { segment in
-                    let tokens = ApplePromptUsage.tokens(segment.tokens)
+                    let tokens = ApplePromptUsage.tokens(segment.tokens, of: usage.limit)
                     HStack(spacing: 7) {
                         Circle().fill(segment.color).frame(width: 7, height: 7)
                         Text(segment.title).foregroundStyle(.secondary)

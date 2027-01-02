@@ -412,7 +412,7 @@ struct ChatContextSheet: View {
                     } else {
                         Text("chat.context.metric.occupancy_unknown").font(.subheadline)
                     }
-                    promptCacheHitRateCard(cachePresentation, promptCacheStatus: contextUsage.promptCacheStatus)
+                    promptCacheHitRateCard(cachePresentation, limit: contextUsage.estimatedTokenLimit, promptCacheStatus: contextUsage.promptCacheStatus)
                     contextDiagnosticsDisclosure(usage: contextUsage, cache: cachePresentation)
                     if let lastCompactedAt = contextUsage.lastCompactedAt {
                         Text("\(String(localized: "chat.context.last_compact.prefix"))\(lastCompactedAt.formatted(date: .abbreviated, time: .shortened))")
@@ -718,8 +718,8 @@ struct ChatContextSheet: View {
                               value: cache.hitRatePercent.map { ($0 / 100).formatted(.percent.precision(.fractionLength(1))) } ?? String(localized: "chat.context.metric.cache_unknown"))
                 if let v = usage.cacheReportedRequests { contextMetric(title: String(localized: "chat.context.metric.cache_reported"), value: v.formatted()) }
                 if let v = usage.cacheUnreportedRequests, v > 0 { contextMetric(title: String(localized: "chat.context.metric.cache_unreported"), value: v.formatted()) }
-                if let v = usage.cachedInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_read"), value: ApplePromptUsage.tokens(v)) }
-                if let v = usage.cacheWriteInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_write"), value: ApplePromptUsage.tokens(v)) }
+                if let v = usage.cachedInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_read"), value: ApplePromptUsage.tokens(v, of: usage.estimatedTokenLimit)) }
+                if let v = usage.cacheWriteInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_write"), value: ApplePromptUsage.tokens(v, of: usage.estimatedTokenLimit)) }
                 if usage.hasEstimatedBreakdown {
                     contextMetric(title: String(localized: "chat.context.metric.supplemental"), value: "\(usage.supplementalTokens)")
                     contextMetric(title: String(localized: "chat.context.metric.archived"), value: "\(usage.archivedMessageCount)")
@@ -754,7 +754,7 @@ struct ChatContextSheet: View {
     }
 
     @ViewBuilder
-    private func promptCacheHitRateCard(_ cache: IOSPromptCacheRatePresentation, promptCacheStatus: String?) -> some View {
+    private func promptCacheHitRateCard(_ cache: IOSPromptCacheRatePresentation, limit: Int, promptCacheStatus: String?) -> some View {
         let tint = cacheTierTint(cache.tier)
         HStack(spacing: 12) {
             Image(systemName: cache.tier == .empty ? "bolt.slash" : "bolt.fill")
@@ -766,7 +766,7 @@ struct ChatContextSheet: View {
                 if cache.hitRatePercent != nil {
                     if let cached = cache.cachedInputTokens, let total = cache.totalInputTokens {
                         Text(String(format: NSLocalizedString("chat.context.cache.hit_ratio_format", value: "Hit %@ / Input %@", comment: "Prompt cache hit over input tokens"),
-                                    ApplePromptUsage.tokens(cached), ApplePromptUsage.tokens(total)))
+                                    ApplePromptUsage.tokens(cached, of: limit), ApplePromptUsage.tokens(total, of: limit)))
                             .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                     } else if let status = promptCacheStatus {
                         Text(promptCacheStatusLabel(status)).font(.caption2).foregroundStyle(.secondary)

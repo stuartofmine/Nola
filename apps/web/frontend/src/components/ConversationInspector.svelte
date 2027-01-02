@@ -41,9 +41,9 @@
     import {
         buildDonutModel,
         classifyCacheHitRate,
-        formatCompactTokens,
         type ContextSegmentKey,
     } from '../lib/contextBreakdown';
+    import { tokenCount } from '../lib/contextSize';
     import InspectorArtifactsPanel from './InspectorArtifactsPanel.svelte';
     import InspectorBrowserPanel from './InspectorBrowserPanel.svelte';
     import InspectorRecallPanel from './InspectorRecallPanel.svelte';
@@ -1214,7 +1214,7 @@
         <div class="context-visual-card">
             {#if showDonut}
                 <div class="context-visual-row">
-                    <div class="context-donut-wrap" role="img" aria-label={model ? t($locale, 'chatInspector.contextUsageAria', { percent: displayedPercent, used: formatCompactTokens(model.usedTokens), window: formatCompactTokens(model.windowTokens) }) : t($locale, 'chatInspector.contextStructure')}>
+                    <div class="context-donut-wrap" role="img" aria-label={model ? t($locale, 'chatInspector.contextUsageAria', { percent: displayedPercent, used: tokenCount(model.usedTokens, model?.windowTokens ?? 0), window: tokenCount(model.windowTokens, model?.windowTokens ?? 0) }) : t($locale, 'chatInspector.contextStructure')}>
                         <svg class="context-donut-svg" viewBox="0 0 104 104" width="104" height="104" aria-hidden="true">
                             <circle class="context-donut-track" cx="52" cy="52" r="40" fill="none" stroke-width="11" />
                             {#if model}
@@ -1227,7 +1227,7 @@
                         </svg>
                         <div class="context-donut-center">
                             <strong class="context-donut-pct">{model ? `${displayedPercent}%` : '0%'}</strong>
-                            <span class="context-donut-ratio">{model ? `${formatCompactTokens(model.usedTokens)} / ${formatCompactTokens(model.windowTokens)}` : '-- / --'}</span>
+                            <span class="context-donut-ratio">{model ? `${tokenCount(model.usedTokens, model?.windowTokens ?? 0)} / ${tokenCount(model.windowTokens, model?.windowTokens ?? 0)}` : '-- / --'}</span>
                         </div>
                     </div>
                     {#if model}
@@ -1236,7 +1236,7 @@
                                 <li class="context-legend-item">
                                     <span class="context-legend-dot" style:background={item.color} aria-hidden="true"></span>
                                     <span class="context-legend-name">{t($locale, segmentLabels[item.key])}</span>
-                                    <span class="context-legend-val">{formatCompactTokens(item.tokens)}</span>
+                                    <span class="context-legend-val">{tokenCount(item.tokens, model?.windowTokens ?? 0)}</span>
                                 </li>
                             {/each}
                         </ul>
@@ -1255,7 +1255,7 @@
                     <div class="cache-hit-head"><span class="cache-hit-dot" aria-hidden="true"></span><span class="cache-hit-label">{t($locale, 'chatInspector.cacheHitRate')}</span></div>
                     {#if effectiveCacheHitRate !== null}
                         <strong class="cache-hit-value">{effectiveCacheHitRate.toFixed(1)}%</strong>
-                        <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheHitRatio', { read: formatCompactTokens(usage.cache_read_tokens), input: formatCompactTokens(usage.input_tokens) })}</span>
+                        <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheHitRatio', { read: tokenCount(usage.cache_read_tokens, model?.windowTokens ?? 0), input: tokenCount(usage.input_tokens, model?.windowTokens ?? 0) })}</span>
                     {:else}
                         <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheNoData')}</span>
                     {/if}
@@ -1263,7 +1263,7 @@
             {/if}
             <div class="context-engine-row">
                 <span class="inspector-muted">{t($locale, 'chatInspector.executionEngine')}</span>
-                <strong class="context-engine-val">{executionEngineLabel || 'Nola'} · {idle ? '--' : model ? formatCompactTokens(model.windowTokens) : '—'}</strong>
+                <strong class="context-engine-val">{executionEngineLabel || 'Nola'} · {idle ? '--' : model ? tokenCount(model.windowTokens, model?.windowTokens ?? 0) : '—'}</strong>
             </div>
         </div>
         {#if !idle && compactNotice}<p class="inspector-notice" role="status">{compactNotice}</p>{/if}

@@ -44,7 +44,7 @@ pub use model::*;
 pub use modules::*;
 pub use policy::*;
 pub use presentation::{
-    classify_tool_execution_stage, context_size, strip_markdown_preview, summarize_completed_stages,
+    classify_tool_execution_stage, context_size, strip_markdown_preview, summarize_completed_stages, token_count,
     CompletedStageCount,
 };
 pub use tool::*;
