@@ -9356,7 +9356,8 @@ test('Real Chrome E2E: assistant defaults live in Core and reach open pages from
             defaultReasoningEffort: 'high', externalAgentDefaults: { codex: { modelId: 'kept-model', enabledModelIds: ['kept-model'] } } })), true`);
         await cdp.navigate(baseUrl + '/chat?new=1');
         await ready(`localStorage.getItem('nola.web.assistantDefaults.moved') === '1' && ${engine}.includes('Claude Code')`);
-        assert.deepEqual(await saved(), { default_execution_backend: 'claude_code', default_reasoning_effort: 'high', external_agents: {
+        const { default_execution_backend, default_reasoning_effort, external_agents } = await saved();
+        assert.deepEqual({ default_execution_backend, default_reasoning_effort, external_agents }, { default_execution_backend: 'claude_code', default_reasoning_effort: 'high', external_agents: {
             codex: { default_model_id: 'kept-model', enabled_model_ids: ['kept-model'], default_reasoning_effort: null },
         } });
 
@@ -9393,6 +9394,70 @@ test('Real Chrome E2E: assistant defaults live in Core and reach open pages from
         assert.equal(await cdp.evalJson(`${field('claude_code')}.value`), 'nola');
         await cdp.evalJson('letFeedStart();true');
         await ready(`${field('claude_code')}?.value === 'codex'`);
+    });
+});
+
+test('Real Chrome E2E: the way of answering is the same for every chat until one has its own', { timeout: 90000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport, query, click } = pageActions(cdp);
+        const send = async (method, path, body) => {
+            const response = await fetch(baseUrl + path, { method, headers: { 'Content-Type': 'application/json', Origin: baseUrl }, ...(body ? { body: JSON.stringify(body) } : {}) });
+            assert.ok(response.ok, await response.clone().text());
+            return response.json();
+        };
+        const general = '/api/settings/assistant';
+        const until = async (path, holds) => {
+            for (let tries = 0; !holds(await send('GET', path)); tries++) {
+                assert.ok(tries < 50, `${path} did not change`);
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+        };
+        const pick = (selector, value) => cdp.evalJson(`(() => { const select = ${query(selector)}; select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+        await viewport(1440, 900, false);
+
+        // The styles and their names come from Core.
+        await cdp.navigate(baseUrl + '/settings?section=agent');
+        const style = '[data-testid="settings-reply-style"]', text = '[data-testid="settings-instructions"]';
+        await ready(`${query(style)}?.value === 'balanced' && !${query(text)}.disabled`);
+        const { response_styles: styles } = await send('GET', general);
+        assert.deepEqual(await cdp.evalJson(`[...${query(style)}.options].map(option => option.textContent)`), styles.map(item => item.name));
+        await pick(style, 'concise');
+        await until(general, saved => saved.response_style === 'concise');
+
+        // Typing saves itself after a pause. A change from another device shows, but not over unsaved words.
+        await cdp.evalJson(`${query(text)}.focus(), true`);
+        await cdp.send('Input.insertText', { text: 'Use metric units.' });
+        await until(general, saved => saved.custom_instructions === 'Use metric units.');
+        await send('PATCH', general, { custom_instructions: 'Call me Alex.', response_style: 'detailed' });
+        await ready(`${query(text)}.value === 'Call me Alex.' && ${query(style)}.value === 'detailed'`);
+
+        // One chat can have its own style and give it up again.
+        const made = await send('POST', '/api/chat/conversations', { title: 'Own style' });
+        const id = made.conversationId ?? made.conversation?.conversationId, configuration = `/api/chat/conversations/${id}/configuration`;
+        await cdp.navigate(`${baseUrl}/chat?conversation=${id}`);
+        await click('[data-testid="inspector-toggle-context"]');
+        const own = '[data-testid="inspector-reply-style"]', name = key => styles.find(item => item.id === key).name;
+        await ready(`${query(own)}?.value === '' && ${query(own)}.options[0].textContent.endsWith(${JSON.stringify(name('detailed'))})`);
+        await pick(own, 'playful');
+        await until(configuration, saved => saved.promptResponseStyle === 'playful');
+        await ready(`!${query(own)}.disabled`);
+        await pick(own, '');
+        await until(configuration, saved => saved.promptResponseStyle === null);
+        await ready(`!${query(own)}.disabled && ${query(own)}.value === ''`);
+
+        // So can its use of saved memories, also after the page was closed.
+        const memory = at => `document.querySelectorAll('[data-testid="inspector-working-context-section"] .wc-row [aria-pressed]')[${at}]`;
+        await pick(own, 'playful');
+        await until(configuration, saved => saved.promptResponseStyle === 'playful');
+        await ready(`!${memory(2)}.disabled`);
+        await cdp.evalJson(`${memory(2)}.click(), true`);
+        await until(configuration, saved => saved.memoryEnabledOverride === false);
+        await cdp.navigate(`${baseUrl}/chat?conversation=${id}`);
+        await ready(`document.querySelector('[data-testid="inspector-reply-style"]') || document.querySelector('[data-testid="inspector-toggle-context"]')`);
+        if (!await cdp.evalJson(`!!${query(own)}`)) await click('[data-testid="inspector-toggle-context"]');
+        await ready(`${query(own)}?.value === 'playful' && ${memory(2)}.getAttribute('aria-pressed') === 'true'`);
+        await cdp.evalJson(`${memory(0)}.click(), true`);
+        await until(configuration, saved => saved.memoryEnabledOverride === null && saved.promptResponseStyle === 'playful');
     });
 });
 

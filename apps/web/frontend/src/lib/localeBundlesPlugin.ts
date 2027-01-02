@@ -70,6 +70,7 @@ const sharedCatalogPaths = [
     resolve(dirname(toolNamesPath), 'permissions.json'),
     resolve(dirname(toolNamesPath), 'reply-endings.json'),
     resolve(dirname(toolNamesPath), 'model-choice.json'),
+    resolve(dirname(toolNamesPath), 'answering.json'),
     relayCatalogPath,
 ];
 

@@ -404,6 +404,8 @@ export interface V2DataSourceItem {
 export interface V2ConversationConfiguration {
     permissionProfile: V2PermissionProfile; reasoningEffort: V2ReasoningEffort; knowledge: string; keyPointsMarkdown: string;
     wikiMarkdown: string; executionBackend?: string; selectedModelId?: string; configurationRevision?: number; memoryEnabledOverride?: boolean | null;
+    /** The reply style of this chat, or null for the one of all chats. */
+    promptResponseStyle?: string | null;
 }
 interface V2TurnOutcome { status: 'failed' | 'cancelled' | 'incomplete'; stopReason?: string; error?: string; }
 
@@ -778,6 +780,7 @@ export async function getV2ConversationConfiguration(
         selectedModelId: rawModelId || undefined,
         configurationRevision: pickNum(res, 'configurationRevision'),
         memoryEnabledOverride: pickBool(res, 'memoryEnabledOverride', 'memory_enabled_override') ?? null,
+        promptResponseStyle: pickStr(res, 'promptResponseStyle') ?? null,
     };
 }
 
@@ -792,6 +795,7 @@ export async function patchV2ConversationConfiguration(
         selectedModelId?: string;
         selectedModelSource?: string;
         memoryEnabledOverride?: boolean | null;
+        promptResponseStyle?: string | null;
     },
     signal?: AbortSignal,
 ): Promise<{ status: string; snapshot?: Obj }> {

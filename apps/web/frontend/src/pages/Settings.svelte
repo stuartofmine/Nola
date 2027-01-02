@@ -27,6 +27,7 @@
     import DesktopSettings from '../components/DesktopSettings.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import SoftwareUpdateSettings from '../components/SoftwareUpdateSettings.svelte';
+    import AnsweringSettings from '../components/AnsweringSettings.svelte';
     import LanguagePreference from '../components/LanguagePreference.svelte';
     import SubagentRoutingSettingsCard from '../components/SubagentRoutingSettingsCard.svelte';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
@@ -473,6 +474,7 @@
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
         {#if visited.has('agent')}
+            <AnsweringSettings />
             <section class="card preferences-card">
                 <h2>{t($locale, 'settings.agentDefaults.title')}</h2>
                 <label>{t($locale, 'settings.agentDefaults.executionBackend')}

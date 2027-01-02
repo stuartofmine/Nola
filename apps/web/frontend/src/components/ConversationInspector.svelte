@@ -7,6 +7,7 @@
     import { onDestroy, tick, untrack } from 'svelte';
     import { locale, localizedToolName, t, type Locale } from '../lib/i18n';
     import { slideTabs } from '../lib/slideTabs';
+    import { loadAnswering, type Answering } from '../lib/answering';
     import { ApiError, api, errorMessage, isAbortError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { pushToast } from '../lib/toast';
@@ -154,6 +155,10 @@
     let knowledgeSubTab = $state<'points' | 'wiki' | 'recall'>('points');
     let accessSectionOpen = $state(true);
     let memoryEnabledOverride = $state<boolean | null>(null);
+    /** The reply style of this chat, or null for the one of all chats. */
+    let replyStyle = $state<string | null>(null);
+    let answering = $state<Answering | null>(null);
+    const styleOfAll = $derived(answering?.response_styles.find(style => style.id === answering?.response_style)?.name);
     let workingContextSaving = $state(false);
     let workingContextError = $state('');
 
@@ -393,7 +398,7 @@
         planBusy = diffLoading = diffBusy = compacting = false;
         dataSourcesLoading = dataSourcesSaving = knowledgeLoading = knowledgeLoaded = knowledgeSaving = knowledgeConflict = workingContextSaving = accessLoading = accessSaving = false;
         stoppingTaskIds = new Set();
-        conversationAccess = selectedFocusTaskId = diffSnapshot = memoryEnabledOverride = null;
+        conversationAccess = selectedFocusTaskId = diffSnapshot = memoryEnabledOverride = replyStyle = null;
         displayedTasks = [];
         taskFeedOffline = false;
         checkpoints = [];
@@ -811,6 +816,8 @@
             if (wikiDraft === savedWiki) wikiDraft = savedWiki = cfg.wikiMarkdown;
             knowledgeLoaded = true;
             memoryEnabledOverride = cfg.memoryEnabledOverride ?? null;
+            replyStyle = cfg.promptResponseStyle ?? null;
+            void loadAnswering(signal).then(saved => { answering = saved; }, () => {});
             if (unread.delete('knowledge')) knowledgeError = '';
         } catch (cause) {
             if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
@@ -874,7 +881,7 @@
     }
 
     async function patchWorkingContext(
-        patch: { memoryEnabledOverride?: boolean | null },
+        patch: { memoryEnabledOverride?: boolean | null; promptResponseStyle?: string | null },
         apply: () => void,
         rollback: () => void,
     ) {
@@ -968,6 +975,7 @@
     }, () => accessSaving || dataSourcesSaving || knowledgeSaving || workingContextSaving);
     // Files, restore points, plan and goal of this conversation can come from
     // another client, a tool or an automation while the panel is open.
+    onCoreChange(['settings'], () => { if (answering) void loadAnswering().then(saved => { answering = saved; }, () => {}); });
     onCoreChange(['conversation_state', 'goals'], () => {
         if (!conversationId || activeTab === 'context') return;
         // Tasks keep their own event stream; only what it does not carry is read again.
@@ -1715,6 +1723,15 @@
                             {/each}
                         </div>
                     </div>
+                    {#if answering}
+                        <label class="wc-row">
+                            <span class="wc-label">{t($locale, 'answering.style')}</span>
+                            <select data-testid="inspector-reply-style" value={replyStyle ?? ''} disabled={workingContextSaving} onchange={e => { const prev = replyStyle, next = e.currentTarget.value || null; void patchWorkingContext({ promptResponseStyle: next }, () => (replyStyle = next), () => (replyStyle = prev)); }}>
+                                <option value="">{[t($locale, 'answering.sameAsAll'), styleOfAll].filter(Boolean).join(' · ')}</option>
+                                {#each answering.response_styles as style (style.id)}<option value={style.id}>{style.name}</option>{/each}
+                            </select>
+                        </label>
+                    {/if}
                     {#if workingContextError}<p class="inspector-error" role="alert">{workingContextError}</p>{/if}
                 </div>
 
