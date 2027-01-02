@@ -10,9 +10,10 @@
 
 use std::collections::HashMap;
 use std::sync::{mpsc, LazyLock, Mutex};
+use std::time::Instant;
 
 use nola_engine::{ConversationRuntime, InteractionHub, PersonNeeded};
-use nola_store::Store;
+use nola_store::{Store, StoreError, StoreTx};
 use nola_types::new_id;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -77,8 +78,8 @@ fn turns() -> std::sync::MutexGuard<'static, HashMap<String, (Store, String)>> {
     TURNS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Shown while it lives.
-pub(crate) struct Turn { store: Store, conversation: String, token: String }
+/// Shown while it lives. Who looks elsewhere hears how it ended.
+pub(crate) struct Turn { store: Store, conversation: String, token: String, after: i64, since: Instant }
 
 impl Turn {
     pub(crate) fn begin(store: &Store, conversation: &str) -> Self {
@@ -88,7 +89,10 @@ impl Turn {
             eprintln!("nola: the lists do not show that a chat runs: {error}");
         }
         turns().insert(conversation.to_owned(), (store.clone(), token.clone()));
-        Self { store: store.clone(), conversation: conversation.to_owned(), token }
+        // Who sends the next message has seen how the last one ended.
+        let _ = nola_modules::mark_notifications_read(store, None, Some(conversation), false);
+        let after = store.latest_event_sequence(conversation).unwrap_or(i64::MAX);
+        Self { store: store.clone(), conversation: conversation.to_owned(), token, after, since: Instant::now() }
     }
 }
 
@@ -98,30 +102,47 @@ impl Drop for Turn {
             let mut turns = turns();
             if turns.get(&self.conversation).is_some_and(|(_, token)| *token == self.token) { turns.remove(&self.conversation); }
         }
-        let _ = change(&self.store, &self.conversation, &self.token, |_| None);
+        let _ = change(&self.store, &self.conversation, &self.token, |tx, _| {
+            crate::notices::waits_no_more(tx, &self.conversation)?;
+            Ok(None)
+        });
+        if let Err(error) = crate::notices::turn_ended(&self.store, &self.conversation, self.after, self.since.elapsed()) {
+            eprintln!("nola: the end of a turn was not announced: {error}");
+        }
     }
 }
 
 /// Change the row, or remove it, unless it belongs to a later turn.
-fn change(store: &Store, conversation: &str, token: &str, edit: impl FnOnce(Value) -> Option<Value>) -> Result<(), nola_store::StoreError> {
+fn change(
+    store: &Store, conversation: &str, token: &str, edit: impl FnOnce(&StoreTx<'_>, Value) -> Result<Option<Value>, StoreError>,
+) -> Result<(), StoreError> {
     let key = format!("{PREFIX}{conversation}");
     store.with_write_tx(|tx| {
         let Some(row) = tx.get_kv(&key)?.filter(|row| row["token"] == token) else { return Ok(()) };
-        match edit(row) {
+        match edit(tx, row)? {
             Some(row) => tx.set_kv(&key, &row),
             None => tx.delete_kv(&key).map(|_| ()),
         }
     })
 }
 
-/// Write down for other processes when a turn of this one needs the person.
+/// Write down for other processes when a turn of this one needs the person, and tell the person.
 pub(crate) fn follow(hub: &InteractionHub) {
     let (changes, inbox) = mpsc::channel::<(String, Option<PersonNeeded>)>();
     // The hub reports under its own lock, possibly inside a write to the store.
     let writer = std::thread::Builder::new().name("nola-live-chats".into()).spawn(move || {
         for (conversation, need) in inbox {
             let Some((store, token)) = turns().get(&conversation).cloned() else { continue };
-            let _ = change(&store, &conversation, &token, |mut row| { row["needs"] = json!(need); Some(row) });
+            let asked = crate::shared_conversation_runtime().interactions().pending_for_conversation(&conversation)
+                .into_iter().find(|request| request.person_needed().is_some());
+            let _ = change(&store, &conversation, &token, |tx, mut row| {
+                row["needs"] = json!(need);
+                match &asked {
+                    Some(request) => crate::notices::waits(tx, &conversation, request)?,
+                    None => crate::notices::waits_no_more(tx, &conversation)?,
+                }
+                Ok(Some(row))
+            });
         }
     });
     if writer.is_ok() {
@@ -132,6 +153,8 @@ pub(crate) fn follow(hub: &InteractionHub) {
 /// A process that was killed cannot take its rows away.
 pub(crate) fn forget_stopped_processes(store: &Store) {
     for (key, turn) in store.list_kv_prefix(PREFIX).unwrap_or_default() {
-        if host_worker_alive(&turn) == Some(false) { let _ = store.delete_kv_if_unchanged(&key, &turn); }
+        if host_worker_alive(&turn) != Some(false) { continue; }
+        let _ = store.delete_kv_if_unchanged(&key, &turn);
+        let _ = store.with_write_tx(|tx| crate::notices::waits_no_more(tx, &key[PREFIX.len()..]));
     }
 }

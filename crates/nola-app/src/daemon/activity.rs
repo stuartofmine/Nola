@@ -481,14 +481,16 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
     });
     if include_notifications {
         let req_locale = pick_str(&[input, args], &["locale"]);
-        let (notifs, _) = nola_modules::list_notifications(store, req_locale, true, None, usize::MAX).storage_err()?;
+        let (notifs, _) = crate::notices::list(store, req_locale, true, None, usize::MAX).storage_err()?;
         for n in notifs {
-            // The delegated work is listed itself.
+            // What a chat of this process asks and the delegated work are listed themselves.
+            let asks = matches!(n.kind, nola_modules::NotificationKind::ApprovalRequired | nola_modules::NotificationKind::QuestionPending);
+            if asks && n.conversation_id.as_ref().is_some_and(|id| live_interaction_conv_ids.contains(id)) { continue; }
             if include_orchestration && n.tier == nola_modules::NotificationTier::Actionable && n.opens == nola_modules::NotificationPage::Review { continue; }
             let (section, status, needs_resp, tier_str) = match n.tier {
                 nola_modules::NotificationTier::Critical => ("attention", "waiting", true, "critical"),
                 nola_modules::NotificationTier::Actionable => ("attention", "waiting", true, "actionable"),
-                nola_modules::NotificationTier::Digest | nola_modules::NotificationTier::Silent => {
+                nola_modules::NotificationTier::Digest => {
                     ("outcome", "completed", false, "digest")
                 }
             };

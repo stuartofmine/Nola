@@ -13,7 +13,8 @@
     let loaded = $state(false);
     onMount(() => { void Promise.resolve(page).then(async () => { await tick(); if (alive) loaded = true; }, () => {}); });
     $effect.pre(() => {
-        if (loaded && active && scroller) scroller.scrollTop = reading.top;
+        // A page that opens at one of its sections has scrolled there itself.
+        if (loaded && active && scroller && reading.top) scroller.scrollTop = reading.top;
     });
     onDestroy(() => { alive = false; scope.destroy(); });
     const initial = new URL(untrack(() => path), typeof window === 'undefined' ? 'http://nola.invalid/' : window.location.origin);

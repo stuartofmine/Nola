@@ -1519,6 +1519,10 @@ fn real_phone_scheduled_task_has_a_result_e2e() {
     assert_eq!(app.native("active_run", json!({"conversation_id": chat})), Value::Null);
     let receipt = result("monday");
     assert_eq!(receipt["terminal"]["result"]["value"]["kind"], "answered", "{receipt}");
+    // The result is told once, however often the phone asks for it.
+    result("monday");
+    let told = || app.native("notifications_take", json!({"since_ms": 0, "locale": "en"}));
+    assert_eq!((told()["unread_count"].clone(), &told()["alerts"][0]["body"]), (json!(1), &json!("Automation \"Weekly\" completed.")), "{}", told());
     assert_eq!((&row("monday")["status"], &row("monday")["lease_token"]), (&json!("completed"), &Value::Null));
     // The same claim cannot start a second turn.
     let repeat = turn(json!({"conversation_id": "elsewhere", "automation_lease": first["automation_lease"]}));
@@ -1578,6 +1582,9 @@ fn real_phone_scheduled_task_has_a_result_e2e() {
     assert!(!opened.is_null());
     unsafe { nola_app::ffi::nola_core_application_free(opened) };
     assert_eq!(result("wednesday")["terminal"]["result"]["value"]["kind"], "incomplete");
+    let news = told();
+    let failed = news["alerts"].as_array().unwrap().iter().find(|n| n["kind"] == "automation_failed").unwrap_or_else(|| panic!("{news:#}"));
+    assert!(news["unread_count"] == 2 && failed["body"].as_str().unwrap().starts_with("Automation \"Weekly\" failed: "), "{news:#}");
     assert_eq!(row("wednesday")["status"], "failed");
 }
 

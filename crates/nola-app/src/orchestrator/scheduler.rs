@@ -355,8 +355,8 @@ fn notify(store: &Store, run: &OrchestrationRun, kind: nola_modules::Notificatio
         kind, dedupe_key, collapse_key: notification_scope(&run.id), conversation_id: run.conversation_id.clone(),
         run_id: Some(run.id.clone()),
         params: BTreeMap::from([("title".into(), run.title.clone()), ("detail".into(), detail.to_owned())]),
-        duration_secs: took.map(|took| took.as_secs() as u32), source_tag: Some("orchestrator".into()),
-    }, None);
+        duration_secs: took.map(|took| took.as_secs() as u32),
+    });
     if let Err(error) = sent { eprintln!("nola: could not notify about {}: {error}", run.id); }
 }
 

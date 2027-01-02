@@ -182,8 +182,8 @@ Mac 初次自动化与恢复共用 `MacAgentHostRuntime`，不再由 Scheduler r
   原子写 receipt 与待通知记录，occurrence 状态为 reconciled；业务六态保留在 seal。
 - `ObserveAutomationWorker` 只记录当前 worker 的 exited/disconnected/launch_failed 事实。
   旧 `AutomationRunCommand::Finish` / Store finish authority 已删除。
-- `ListPendingAutomationExecutions { after_occurrence_id, limit }` 以 ID keyset 分页恢复待协调/未通知记录，
-  limit 1...256；`AckAutomationNotification` 保留第一次交付确认时间且不允许早于协调提交。
+- `ListPendingAutomationExecutions { after_occurrence_id, limit }` 以 ID keyset 分页列出还没有结束的记录，
+  limit 1...256。通知在协调时由 Core 写入收件箱，客户端不再回报是否送达。
 - 定义新增必填 Domain `AutomationExecutionSpec`，单独存储 execution_spec_json；
   prompt/workspace_root/permission_profile/model_selection/context_refs/skill_refs 随定义 revision CAS。
   私有 metadata 不是授权来源。首次准入核 typed Host witness 与定义一致，并检查唯一实际 User item

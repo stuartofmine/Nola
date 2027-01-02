@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Authoritative Rust Core Notification Engine.
+//! What the person is told about, and when it may interrupt them.
 //!
-//! Single source of truth for:
-//! - Strict allowlist of Nola agent/automation events (hard-blocking passive
-//!   sources like health/step stats, calendar holidays/festivals, and low-noise
-//!   process steps).
-//! - 4-tier attention classification (`critical`, `actionable`, `digest`, `silent`).
-//! - 5-stage anti-spam decision pipeline (tier gate, foreground focus guard,
-//!   idempotent dedupe + `collapse_key` in-place merging, per-scope cooldown &
-//!   global rate limit, and quiet hours).
-//! - Real-time template rendering in the selected locale, including inbox history.
+//! Every notice is one of `NotificationKind`. Nothing else can reach the person: what a data
+//! source holds (health, calendar, contacts) is for the chat to read. Core stores a notice
+//! once, decides whether it interrupts (importance, quiet hours, pauses), and renders it in
+//! the language of the reader, so the history follows a change of the language.
+//!
+//! A client keeps no rule and no list of its own. It calls `take_alerts` after each change,
+//! shows what it gets, and takes back what is settled.
 
 use std::collections::BTreeMap;
 
@@ -22,11 +20,10 @@ use serde_json::{json, Value};
 
 pub const KIND_NOTIFICATION_ITEM: &str = "notification_item";
 const KV_NOTIFICATION_PREFS: &str = "notification_preferences";
-const KV_NOTIFICATION_FOCUS: &str = "notification_focus_state";
 const KV_NOTIFICATION_RATE_LOG: &str = "notification_os_alert_timestamps";
 
-/// Focus state TTL (90 seconds): if a client stops heartbeating, assume unfocused.
-const FOCUS_TTL_MS: i64 = 90_000;
+/// A client that asks for the first time hears only of what just happened.
+const FIRST_ALERTS_MS: i64 = 60_000;
 /// Maximum inbox items retained in SQLite (oldest read items pruned first).
 const MAX_INBOX_ITEMS: usize = 200;
 
@@ -36,7 +33,6 @@ pub enum NotificationTier {
     Critical,
     Actionable,
     Digest,
-    Silent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,37 +94,6 @@ impl NotificationKind {
     }
 }
 
-/// Hard-block passive/noisy sources (health stats, step counters, calendar
-/// holidays/festivals, birthday scans, intermediate delegation/cancel events).
-/// Those remain readable as Data Sources in chat context, never OS alerts.
-pub fn is_blocked_passive_source(raw_source: &str) -> bool {
-    let s = raw_source.trim().to_ascii_lowercase();
-    matches!(
-        s.as_str(),
-        "health"
-            | "healthkit"
-            | "steps"
-            | "step_reminder"
-            | "step_reminders"
-            | "sleep"
-            | "heart_rate"
-            | "calendar"
-            | "calendars"
-            | "holiday"
-            | "holidays"
-            | "festival"
-            | "festivals"
-            | "birthday"
-            | "birthdays"
-            | "contacts"
-            | "delegation_accepted"
-            | "cancelled"
-            | "canceled"
-            | "memory_worker"
-            | "data_source_index"
-    )
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TierPreferences {
     #[serde(default = "default_true")]
@@ -137,6 +102,16 @@ pub struct TierPreferences {
     pub actionable: bool,
     #[serde(default)]
     pub digest: bool,
+}
+
+impl TierPreferences {
+    fn want(&self, tier: NotificationTier) -> bool {
+        match tier {
+            NotificationTier::Critical => self.critical,
+            NotificationTier::Actionable => self.actionable,
+            NotificationTier::Digest => self.digest,
+        }
+    }
 }
 
 impl Default for TierPreferences {
@@ -239,16 +214,6 @@ fn default_max_alerts_per_min() -> u32 {
     2
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct ClientFocusState {
-    #[serde(default)]
-    pub app_focused: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_conversation_id: Option<String>,
-    #[serde(default)]
-    pub updated_at_ms: i64,
-}
-
 /// Persisted language-neutral notification item stored in SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationRecord {
@@ -271,6 +236,8 @@ pub struct NotificationRecord {
     pub os_alerted: bool,
     #[serde(default)]
     pub last_os_alert_ms: i64,
+    #[serde(default)]
+    pub os_sound: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -298,6 +265,9 @@ pub struct RenderedNotification {
     pub locale: String,
     pub is_read: bool,
     pub os_alerted: bool,
+    /// The alert may be heard.
+    #[serde(default)]
+    pub sound: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -310,22 +280,23 @@ pub struct NotificationCandidate {
     pub conversation_id: Option<String>,
     pub run_id: Option<String>,
     pub params: BTreeMap<String, String>,
-    /// Optional duration of the completed task in seconds (for `LongTurnCompleted`).
+    /// How long the finished work took. Short work is not worth a notice.
     pub duration_secs: Option<u32>,
-    /// Optional explicit source tag to double-check against passive-source blocklist.
-    pub source_tag: Option<String>,
 }
 
+/// What a client does now: show `alerts`, take back `withdrawn`, and pass `until_ms` next time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NotificationDispatchDecision {
-    pub stored: bool,
-    pub should_alert_os: bool,
-    pub play_sound: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suppressed_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item: Option<RenderedNotification>,
+pub struct NotificationAlerts {
+    pub alerts: Vec<RenderedNotification>,
+    pub withdrawn: Vec<String>,
+    pub until_ms: i64,
+    pub unread_count: usize,
+    /// The number on the icon of the app: what is unread and of a kind that the person wants to hear.
+    pub badge: usize,
 }
+
+/// The detail of a notice in the language of the reader, when the record names a thing and not a text.
+pub type NotificationWords = fn(&NotificationRecord, &str) -> Option<String>;
 
 /// Normalize any BCP-47 / Accept-Language tag to a supported Nola locale.
 pub fn normalize_locale(raw: Option<&str>) -> &'static str {
@@ -396,8 +367,9 @@ fn subst(template: &str, title: &str, count: u32, detail: &str) -> String {
 }
 
 /// Render a language-neutral `NotificationRecord` into the selected locale.
-pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>) -> RenderedNotification {
+fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>, words: NotificationWords) -> RenderedNotification {
     let locale = normalize_locale(raw_locale);
+    let words = words(record, locale);
     let subject = record
         .params
         .get("title")
@@ -405,10 +377,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Nola");
-    let detail = record
-        .params
-        .get("detail")
-        .map(String::as_str)
+    let detail = words
+        .as_deref()
+        .or_else(|| record.params.get("detail").map(String::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(subject);
@@ -829,6 +800,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         locale: locale.to_string(),
         is_read: record.is_read,
         os_alerted: record.os_alerted,
+        sound: record.os_sound,
         created_at_ms: record.created_at_ms,
         updated_at_ms: record.updated_at_ms,
     }
@@ -838,19 +810,30 @@ fn decode_setting<T: serde::de::DeserializeOwned + Default>(value: Option<Value>
     Ok(value.map(serde_json::from_value).transpose()?.unwrap_or_default())
 }
 
+/// The switches by importance say all. An older version also had one for everything.
+fn decode_preferences(value: Option<Value>) -> Result<NotificationPreferences, StoreError> {
+    let mut prefs: NotificationPreferences = decode_setting(value)?;
+    if !std::mem::replace(&mut prefs.enabled, true) { prefs.tiers = TierPreferences { critical: false, actionable: false, digest: false }; }
+    Ok(prefs)
+}
+
 pub fn load_notification_preferences(store: &Store) -> Result<NotificationPreferences, StoreError> {
-    decode_setting(store.get_kv(KV_NOTIFICATION_PREFS)?)
+    decode_preferences(store.get_kv(KV_NOTIFICATION_PREFS)?)
 }
 
 pub fn patch_notification_preferences(store: &Store, patch: &Value) -> Result<NotificationPreferences, StoreError> {
     store.with_write_tx(|tx| {
-        let mut prefs: NotificationPreferences = decode_setting(tx.get_kv(KV_NOTIFICATION_PREFS)?)?;
+        let mut prefs = decode_preferences(tx.get_kv(KV_NOTIFICATION_PREFS)?)?;
         let flag = |v: &Value, dst: &mut bool| {
             if let Some(b) = v.as_bool() {
                 *dst = b;
             }
         };
-        flag(&patch["enabled"], &mut prefs.enabled);
+        match patch["enabled"].as_bool() {
+            Some(false) => prefs.tiers = TierPreferences { critical: false, actionable: false, digest: false },
+            Some(true) if !(prefs.tiers.critical || prefs.tiers.actionable || prefs.tiers.digest) => prefs.tiers = TierPreferences::default(),
+            _ => {}
+        }
         flag(&patch["sound_for_critical"], &mut prefs.sound_for_critical);
         let tiers = &patch["tiers"];
         flag(&tiers["critical"], &mut prefs.tiers.critical);
@@ -872,226 +855,90 @@ pub fn patch_notification_preferences(store: &Store, patch: &Value) -> Result<No
     })
 }
 
-pub fn report_client_focus(
-    store: &Store,
-    app_focused: bool,
-    active_conversation_id: Option<String>,
-) -> Result<ClientFocusState, StoreError> {
-    let state = ClientFocusState {
-        app_focused,
-        active_conversation_id: active_conversation_id
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
-        updated_at_ms: now_ms(),
-    };
-    store.set_kv(KV_NOTIFICATION_FOCUS, &serde_json::to_value(&state)?)?;
-    Ok(state)
+/// Store a notice and decide whether it interrupts the person.
+pub fn dispatch_notification(store: &Store, candidate: NotificationCandidate) -> Result<(), StoreError> {
+    store.with_write_tx(|tx| dispatch_in_tx(tx, candidate))
 }
 
-/// Evaluate and persist a candidate notification through the 5-stage anti-spam pipeline.
-pub fn dispatch_notification(
-    store: &Store,
-    candidate: NotificationCandidate,
-    locale: Option<&str>,
-) -> Result<NotificationDispatchDecision, StoreError> {
-    let local_hour = Local::now().hour() as u8;
-    store.with_write_tx(|tx| dispatch_in_tx(tx, candidate, locale, now_ms(), local_hour))
-}
-
-fn dispatch_in_tx(
-    store: &StoreTx<'_>,
-    candidate: NotificationCandidate,
-    locale: Option<&str>,
-    ts_ms: i64,
-    local_hour: u8,
-) -> Result<NotificationDispatchDecision, StoreError> {
-    if let Some(src) = candidate.source_tag.as_deref() {
-        if is_blocked_passive_source(src) {
-            return Ok(NotificationDispatchDecision {
-                stored: false,
-                should_alert_os: false,
-                play_sound: false,
-                suppressed_reason: Some("blocked_passive_source".to_string()),
-                item: None,
-            });
-        }
-    }
-
-    let prefs: NotificationPreferences = decode_setting(store.get_kv(KV_NOTIFICATION_PREFS)?)?;
-    let tier = candidate.kind.default_tier();
-    if tier == NotificationTier::Silent {
-        return Ok(NotificationDispatchDecision {
-            stored: false,
-            should_alert_os: false,
-            play_sound: false,
-            suppressed_reason: Some("silent_tier".to_string()),
-            item: None,
-        });
-    }
-
-    // Short work is silent and never clutters the inbox.
-    if matches!(candidate.kind, NotificationKind::LongTurnCompleted | NotificationKind::OrchestrationCompleted) {
-        if let Some(dur) = candidate.duration_secs {
-            if dur < prefs.long_task_threshold_secs {
-                return Ok(NotificationDispatchDecision {
-                    stored: false,
-                    should_alert_os: false,
-                    play_sound: false,
-                    suppressed_reason: Some("short_turn_below_threshold".to_string()),
-                    item: None,
-                });
-            }
-        }
-    }
-
+/// The same inside the change that the notice is about.
+pub fn dispatch_in_tx(store: &StoreTx<'_>, candidate: NotificationCandidate) -> Result<(), StoreError> {
+    let prefs = decode_preferences(store.get_kv(KV_NOTIFICATION_PREFS)?)?;
+    if candidate.duration_secs.is_some_and(|took| took < prefs.long_task_threshold_secs) { return Ok(()); }
     let existing = store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?;
+    if existing.iter().any(|r| r.dedupe_key == candidate.dedupe_key) { return Ok(()); }
 
-    // Stage 3a: Strict dedupe_key idempotency.
-    if !candidate.dedupe_key.trim().is_empty() {
-        if let Some(dup) = existing.iter().find(|r| r.dedupe_key == candidate.dedupe_key) {
-            return Ok(NotificationDispatchDecision {
-                stored: false,
-                should_alert_os: false,
-                play_sound: false,
-                suppressed_reason: Some("duplicate_dedupe_key".to_string()),
-                item: Some(render_notification(dup, locale)),
-            });
+    let now = now_ms();
+    let NotificationCandidate { kind, dedupe_key, collapse_key, conversation_id, run_id, params, .. } = candidate;
+    let tier = kind.default_tier();
+    // More of the same adds to the notice that was not read yet.
+    let mut record = match existing.iter().find(|r| !r.is_read && r.collapse_key == collapse_key && r.kind == kind) {
+        Some(prev) => {
+            let mut merged = prev.clone();
+            merged.count = merged.count.saturating_add(1);
+            merged.dedupe_key = dedupe_key;
+            merged.conversation_id = conversation_id.or(merged.conversation_id);
+            merged.run_id = run_id.or(merged.run_id);
+            merged.params.extend(params);
+            merged.updated_at_ms = now;
+            merged
         }
-    }
-
-    // Stage 3b: Collapse-key in-place merge on existing unread item.
-    let collapse_key = if candidate.collapse_key.trim().is_empty() {
-        format!("{:?}:{}", candidate.kind, candidate.conversation_id.as_deref().unwrap_or("global"))
-    } else {
-        candidate.collapse_key.trim().to_string()
+        None => NotificationRecord {
+            id: format!("ntf_{}", &new_id()[..12]), kind, tier, dedupe_key, collapse_key, conversation_id, run_id, count: 1, params,
+            is_read: false, os_alerted: false, last_os_alert_ms: 0, os_sound: false, created_at_ms: now, updated_at_ms: now,
+        },
     };
 
-    let mut record = if let Some(prev) = existing
-        .iter()
-        .find(|r| !r.is_read && r.collapse_key == collapse_key && r.kind == candidate.kind)
-    {
-        let mut merged = prev.clone();
-        merged.dedupe_key = candidate.dedupe_key;
-        merged.count = merged.count.saturating_add(1);
-        merged.updated_at_ms = ts_ms;
-        if candidate.conversation_id.is_some() {
-            merged.conversation_id = candidate.conversation_id;
-        }
-        if candidate.run_id.is_some() {
-            merged.run_id = candidate.run_id;
-        }
-        for (k, v) in candidate.params {
-            merged.params.insert(k, v);
-        }
-        merged
-    } else {
-        NotificationRecord {
-            id: format!("ntf_{}", &new_id()[..12]),
-            kind: candidate.kind,
-            tier,
-            dedupe_key: candidate.dedupe_key,
-            collapse_key,
-            conversation_id: candidate.conversation_id,
-            run_id: candidate.run_id,
-            count: 1,
-            params: candidate.params,
-            is_read: false,
-            os_alerted: false,
-            last_os_alert_ms: 0,
-            created_at_ms: ts_ms,
-            updated_at_ms: ts_ms,
-        }
-    };
-
-    // Determine whether this stored item should also trigger an OS-level alert.
-    let mut should_alert_os = prefs.enabled
-        && match tier {
-            NotificationTier::Critical => prefs.tiers.critical,
-            NotificationTier::Actionable => prefs.tiers.actionable,
-            NotificationTier::Digest => prefs.tiers.digest,
-            NotificationTier::Silent => false,
-        };
-    let mut suppressed_reason: Option<String> = None;
-
-    if !should_alert_os {
-        suppressed_reason = Some(if !prefs.enabled {
-            "notifications_disabled".to_string()
-        } else {
-            "tier_inbox_only".to_string()
-        });
-    }
-
-    // Stage 2: Foreground focus suppression.
-    if should_alert_os {
-        let focus: ClientFocusState = decode_setting(store.get_kv(KV_NOTIFICATION_FOCUS)?)?;
-        let focus_fresh = focus.updated_at_ms > 0 && ts_ms.saturating_sub(focus.updated_at_ms) <= FOCUS_TTL_MS;
-        if focus_fresh
-            && focus.app_focused
-            && record.conversation_id.is_some()
-            && focus.active_conversation_id == record.conversation_id
-        {
-            should_alert_os = false;
-            suppressed_reason = Some("foreground_conversation_focused".to_string());
-        }
-    }
-
-    // Stage 5: Quiet hours.
-    let mut play_sound = should_alert_os && tier == NotificationTier::Critical && prefs.sound_for_critical;
-    if should_alert_os && prefs.quiet_hours.is_quiet_at_hour(local_hour) {
-        if tier == NotificationTier::Critical && prefs.quiet_hours.allow_critical {
-            play_sound = false; // Allow banner silently during quiet hours.
-        } else {
-            should_alert_os = false;
-            play_sound = false;
-            suppressed_reason = Some("quiet_hours".to_string());
-        }
-    }
-
-    // Stage 4a: Per-scope collapse_key cooldown (non-critical).
-    if should_alert_os && tier != NotificationTier::Critical && record.last_os_alert_ms > 0 {
-        let cooldown_ms = i64::from(prefs.cooldown_secs) * 1000;
-        if ts_ms.saturating_sub(record.last_os_alert_ms) < cooldown_ms {
-            should_alert_os = false;
-            play_sound = false;
-            suppressed_reason = Some("scope_cooldown".to_string());
-        }
-    }
-
-    // Stage 4b: Global per-minute alert budget (non-critical).
-    if should_alert_os && tier != NotificationTier::Critical {
-        let mut recent_ts: Vec<i64> = decode_setting(store.get_kv(KV_NOTIFICATION_RATE_LOG)?)?;
-        recent_ts.retain(|&t| ts_ms.saturating_sub(t) < 60_000);
-        if recent_ts.len() >= prefs.max_alerts_per_minute as usize {
-            should_alert_os = false;
-            play_sound = false;
-            suppressed_reason = Some("global_rate_limit".to_string());
-        } else {
-            recent_ts.push(ts_ms);
-            store.set_kv(KV_NOTIFICATION_RATE_LOG, &json!(recent_ts))?;
-        }
-    }
-
-    if should_alert_os {
+    let critical = tier == NotificationTier::Critical;
+    let quiet = prefs.quiet_hours.is_quiet_at_hour(Local::now().hour() as u8);
+    let wanted = prefs.tiers.want(tier);
+    let paused = !critical && now.saturating_sub(record.last_os_alert_ms) < i64::from(prefs.cooldown_secs) * 1000;
+    if wanted && !paused && (!quiet || critical && prefs.quiet_hours.allow_critical) && (critical || within_rate(store, &prefs, now)?) {
         record.os_alerted = true;
-        record.last_os_alert_ms = ts_ms;
+        record.last_os_alert_ms = now;
+        record.os_sound = critical && prefs.sound_for_critical && !quiet;
     }
 
     store.put_module_record(KIND_NOTIFICATION_ITEM, &record.id, &record)?;
     if existing.len() >= MAX_INBOX_ITEMS && !existing.iter().any(|r| r.id == record.id) {
         let mut items = existing;
-        items.push(record.clone());
+        items.push(record);
         items.sort_by_key(|r| (r.is_read, std::cmp::Reverse(r.updated_at_ms)));
         for excess in items.into_iter().skip(MAX_INBOX_ITEMS) {
             store.delete_module_record(KIND_NOTIFICATION_ITEM, &excess.id)?;
         }
     }
+    Ok(())
+}
 
-    Ok(NotificationDispatchDecision {
-        stored: true,
-        should_alert_os,
-        play_sound,
-        suppressed_reason,
-        item: Some(render_notification(&record, locale)),
+/// Whether one more alert fits into this minute. Counts it when it does.
+fn within_rate(store: &StoreTx<'_>, prefs: &NotificationPreferences, now: i64) -> Result<bool, StoreError> {
+    let mut recent: Vec<i64> = decode_setting(store.get_kv(KV_NOTIFICATION_RATE_LOG)?)?;
+    recent.retain(|&at| now.saturating_sub(at) < 60_000);
+    let fits = recent.len() < prefs.max_alerts_per_minute as usize;
+    if fits {
+        recent.push(now);
+        store.set_kv(KV_NOTIFICATION_RATE_LOG, &json!(recent))?;
+    }
+    Ok(fits)
+}
+
+/// What a client has to show since `since_ms`. The chat in front of the person, `shown`, needs no
+/// alert: what it says is read. Of the notices the client still shows, `showing`, it learns which are settled.
+pub fn take_alerts(
+    store: &Store, since_ms: Option<i64>, shown: Option<&str>, showing: &[&str], locale: Option<&str>, words: NotificationWords,
+) -> Result<NotificationAlerts, StoreError> {
+    if let Some(shown) = shown { mark_notifications_read(store, None, Some(shown), false)?; }
+    let since = since_ms.unwrap_or_else(|| now_ms() - FIRST_ALERTS_MS);
+    let tiers = load_notification_preferences(store)?.tiers;
+    let mut open = store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?;
+    open.retain(|r| !r.is_read);
+    open.sort_by_key(|r| r.last_os_alert_ms);
+    Ok(NotificationAlerts {
+        alerts: open.iter().filter(|r| r.last_os_alert_ms > since).map(|r| render_notification(r, locale, words)).collect(),
+        withdrawn: showing.iter().filter(|id| !open.iter().any(|r| r.id == **id)).map(|id| (*id).to_owned()).collect(),
+        until_ms: open.last().map_or(since, |r| r.last_os_alert_ms.max(since)),
+        unread_count: open.len(),
+        badge: open.iter().filter(|r| tiers.want(r.tier)).count(),
     })
 }
 
@@ -1101,6 +948,7 @@ pub fn list_notifications(
     unread_only: bool,
     tier_filter: Option<NotificationTier>,
     limit: usize,
+    words: NotificationWords,
 ) -> Result<(Vec<RenderedNotification>, usize), StoreError> {
     let mut records = store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?;
     records.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
@@ -1111,62 +959,64 @@ pub fn list_notifications(
         .filter(|r| !unread_only || !r.is_read)
         .filter(|r| tier_filter.map_or(true, |t| r.tier == t))
         .take(cap)
-        .map(|r| render_notification(&r, locale))
+        .map(|r| render_notification(&r, locale, words))
         .collect();
     Ok((rendered, unread_count))
 }
 
+/// A chat answers what is about the chat itself. Work that waits for a decision on its own page stays open.
 pub fn mark_notifications_read(
     store: &Store,
     id: Option<&str>,
     conversation_id: Option<&str>,
     all: bool,
 ) -> Result<usize, StoreError> {
+    // An app can write the identifier of a chat in capitals.
+    let about = |r: &NotificationRecord| r.conversation_id.as_deref().zip(conversation_id).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    let answered = |r: &NotificationRecord| !r.is_read && (all || id == Some(r.id.as_str())
+        || about(r) && r.kind.opens() == NotificationPage::Conversation);
+    // Clients ask this all the time, so look before taking the write lock.
+    if !store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?.iter().any(answered) { return Ok(0); }
     store.with_write_tx(|store| {
-        let records = store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?;
         let mut updated = 0usize;
-        for mut rec in records {
-            if rec.is_read {
-                continue;
-            }
-            let matches = all
-                || id.is_some_and(|target| rec.id == target)
-                || conversation_id.is_some_and(|cid| rec.conversation_id.as_deref() == Some(cid));
-            if matches {
-                rec.is_read = true;
-                store.put_module_record(KIND_NOTIFICATION_ITEM, &rec.id, &rec)?;
-                updated += 1;
-            }
+        for mut rec in store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?.into_iter().filter(answered) {
+            rec.is_read = true;
+            store.put_module_record(KIND_NOTIFICATION_ITEM, &rec.id, &rec)?;
+            updated += 1;
         }
         Ok(updated)
     })
 }
 
+/// The same record with what is still open of it, or nothing when the record is right.
+fn settled(record: &NotificationRecord, open: &[&str]) -> Option<NotificationRecord> {
+    let mut r = record.clone();
+    match open.last() {
+        Some(name) => {
+            r.count = open.len() as u32;
+            let known = r.params.get("detail").is_some_and(|shown| open.contains(&shown.as_str()));
+            if !known { r.params.insert("detail".into(), (*name).to_owned()); }
+        }
+        None => r.is_read = true,
+    }
+    (r != *record).then_some(r)
+}
+
 /// Bring an unread notification in line with what is still open: the names of the
 /// open subjects, newest last. Without any it needs nobody's attention anymore.
 pub fn settle_notification(store: &Store, kind: NotificationKind, collapse_key: &str, open: &[&str]) -> Result<(), StoreError> {
-    let current = |r: &NotificationRecord| !r.is_read && r.kind == kind && r.collapse_key == collapse_key;
-    let settled = |mut r: NotificationRecord| {
-        match open.last() {
-            Some(name) => {
-                r.count = open.len() as u32;
-                let known = r.params.get("detail").is_some_and(|shown| open.contains(&shown.as_str()));
-                if !known { r.params.insert("detail".into(), (*name).to_owned()); }
-            }
-            None => r.is_read = true,
-        }
-        r
-    };
     // Most changes concern no notification, so look before taking the write lock.
-    let stale = |r: &NotificationRecord| current(r) && settled(r.clone()) != *r;
+    let stale = |r: &NotificationRecord| !r.is_read && r.kind == kind && r.collapse_key == collapse_key && settled(r, open).is_some();
     if !store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?.iter().any(stale) { return Ok(()); }
-    store.with_write_tx(|store| {
-        for record in store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?.into_iter().filter(stale) {
-            let record = settled(record);
-            store.put_module_record(KIND_NOTIFICATION_ITEM, &record.id, &record)?;
-        }
-        Ok(())
-    })
+    store.with_write_tx(|tx| settle_in_tx(tx, kind, collapse_key, open))
+}
+
+pub fn settle_in_tx(store: &StoreTx<'_>, kind: NotificationKind, collapse_key: &str, open: &[&str]) -> Result<(), StoreError> {
+    for record in store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)? {
+        if record.is_read || record.kind != kind || record.collapse_key != collapse_key { continue; }
+        if let Some(record) = settled(&record, open) { store.put_module_record(KIND_NOTIFICATION_ITEM, &record.id, &record)?; }
+    }
+    Ok(())
 }
 
 /// The scopes with an unread notification of this kind.

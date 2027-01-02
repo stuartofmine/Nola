@@ -1,7 +1,8 @@
 export const notificationPreferenceKey = 'nola.browserNotifications.enabled';
 
 type NotifyOptions = {
-    tag?: string;
+    id: string;
+    silent: boolean;
     onClick?: () => void;
 };
 
@@ -32,15 +33,10 @@ export function createBrowserNotifications(environment: Environment) {
             environment.write(String(enabled));
             return enabled;
         },
-        notify(title: string, body: string, options?: NotifyOptions): boolean {
+        notify(title: string, body: string, options: NotifyOptions) {
             const state = snapshot();
-            if (!state.supported || !state.enabled || state.permission !== 'granted') return false;
-            try {
-                environment.show(title, body, options);
-                return true;
-            } catch {
-                return false;
-            }
+            if (!state.supported || !state.enabled || state.permission !== 'granted') return;
+            try { environment.show(title, body, options); } catch { /* The list in the page still has it. */ }
         },
         test(title: string, body: string) {
             const state = snapshot();
@@ -50,6 +46,14 @@ export function createBrowserNotifications(environment: Environment) {
     };
 }
 
+/** Until the person closes them or Core takes them back. */
+const shownNotifications = new Map<string, Notification>();
+export const shownNotificationIds = () => [...shownNotifications.keys()];
+export function withdrawNotification(id: string) {
+    shownNotifications.get(id)?.close();
+    shownNotifications.delete(id);
+}
+
 export const browserNotifications = createBrowserNotifications({
     supported: () => typeof window !== 'undefined' && window.isSecureContext && 'Notification' in window,
     permission: () => Notification.permission,
@@ -57,7 +61,11 @@ export const browserNotifications = createBrowserNotifications({
     write: value => localStorage.setItem(notificationPreferenceKey, value),
     request: () => Notification.requestPermission(),
     show: (title, body, options) => {
-        const notification = new Notification(title, { body, tag: options?.tag });
+        const notification = new Notification(title, { body, tag: options?.id, silent: options?.silent });
+        if (options) {
+            shownNotifications.set(options.id, notification);
+            notification.onclose = () => { if (shownNotifications.get(options.id) === notification) shownNotifications.delete(options.id); };
+        }
         notification.onclick = event => {
             event.preventDefault();
             window.focus();

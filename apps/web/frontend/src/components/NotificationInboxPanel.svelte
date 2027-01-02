@@ -9,6 +9,7 @@
 <script lang="ts">
     import { onDestroy, onMount } from 'svelte';
     import { errorMessage } from '../lib/api';
+    import { onCoreChange } from '../lib/changes';
     import { locale, t } from '../lib/i18n';
     import { relativeTime } from '../lib/relativeTime';
     import { slideTabs } from '../lib/slideTabs';
@@ -17,7 +18,6 @@
     import type { ConfirmationHandle } from '../lib/confirmation';
     import {
         clearCoreNotifications,
-        coreNotificationsUpdatedEvent,
         deleteCoreNotification,
         fetchCoreNotifications,
         markCoreNotificationsRead,
@@ -52,6 +52,8 @@
     export function refresh() {
         if (mounted && !busy && !loading) return load();
     }
+
+    onCoreChange(['notifications'], refresh, () => busy || loading);
 
     async function load() {
         pending?.abort();
@@ -116,16 +118,11 @@
     }
 
     onMount(() => {
-        const onUpdated = () => {
-            void refresh();
-        };
         const onVisible = () => {
             if (!document.hidden) void refresh();
         };
-        window.addEventListener(coreNotificationsUpdatedEvent, onUpdated);
         document.addEventListener('visibilitychange', onVisible);
         return () => {
-            window.removeEventListener(coreNotificationsUpdatedEvent, onUpdated);
             document.removeEventListener('visibilitychange', onVisible);
         };
     });
@@ -157,7 +154,7 @@
                 </div>
                 <div class="inbox-actions">
                     {#if unreadCount > 0}
-                        <button type="button" class="quiet" disabled={busy} onclick={() => void markRead()}>{t($locale, 'settings.notifications.markAllRead')}</button>
+                        <button type="button" class="quiet" disabled={busy} onclick={() => void markRead()}>{t($locale, 'notice.readAll')}</button>
                     {/if}
                     <button type="button" class="quiet" disabled={busy} onclick={() => void clearAll()}>{t($locale, 'settings.notifications.clearAll')}</button>
                 </div>

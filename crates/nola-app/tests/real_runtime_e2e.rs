@@ -51,6 +51,8 @@ mod continuity;
 mod queued_messages;
 #[path = "real_runtime_e2e/shared_state.rs"]
 mod shared_state;
+#[path = "real_runtime_e2e/notices.rs"]
+mod notices;
 #[path = "real_runtime_e2e/audit_20_round_invariants.rs"]
 mod audit_20_round_invariants;
 #[path = "real_runtime_e2e/media_and_messaging_e2e.rs"]
@@ -6262,6 +6264,10 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         let revision = store.latest_event_sequence(&projection).unwrap();
         assert_eq!(command("begin_receive_assistant_run_terminal", terminal.clone()), committed);
         assert_eq!(command("commit_received_assistant_run_terminal", terminal), committed);
+        // The device that asked tells of each end once, as it would of a turn of its own.
+        let heard = command("notifications_list", json!({"locale": "en", "unread_only": true}))["items"].as_array().unwrap().iter()
+            .filter(|notice| notice["run_id"] == run).map(|notice| json!([notice["kind"], notice["conversation_id"], notice["count"]])).collect::<Vec<_>>();
+        assert_eq!(heard, [json!(["run_failed", conv, 1 + u8::from(replaces.is_some())])]);
         assert!(command("active_run", json!({"conversation_id":conv})).is_null());
         assert_eq!(seq,store.latest_event_sequence(conv).unwrap());
         assert_eq!(revision,store.latest_event_sequence(&projection).unwrap());
@@ -11495,18 +11501,9 @@ fn real_one_shot_automation_full_lifecycle_execution_and_notification_e2e() {
     );
 
     // 6. Verify unread Actionable Core notification with os_alerted: true
-    let (notifications, unread_count) =
-        nola_modules::notifications::list_notifications(&store, Some("en"), true, None, 20)
-            .expect("list unread notifications");
-    assert!(unread_count >= 1, "expected unread notification count >= 1");
-    let notif = notifications
-        .iter()
-        .find(|n| n.tier == nola_modules::notifications::NotificationTier::Actionable)
-        .expect("expected unread Actionable notification after automation completion");
-    assert!(
-        notif.os_alerted,
-        "expected os_alerted == true on Actionable automation notification: {notif:?}"
-    );
+    let inbox: Value = client.get(format!("{base_url}/api/notifications?unread_only=1&locale=en")).send().expect("list notifications").json().unwrap();
+    assert_eq!(inbox["unread_count"], 1, "{inbox}");
+    assert!(inbox["items"][0]["tier"] == "actionable" && inbox["items"][0]["os_alerted"] == true, "{inbox}");
 }
 
 #[test]

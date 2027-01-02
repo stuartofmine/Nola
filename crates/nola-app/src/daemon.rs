@@ -1420,7 +1420,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "digest" => Some(nola_modules::NotificationTier::Digest),
                 _ => None,
             });
-            let (items, unread_count) = nola_modules::list_notifications(
+            let (items, unread_count) = crate::notices::list(
                 store, req_locale, args.bool_any(&["unread_only", "unreadOnly"]).unwrap_or(false),
                 tier_filter, args.u64_any(&["limit"]).unwrap_or(50) as usize,
             ).storage_err()?;
@@ -1442,11 +1442,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             Ok(json!({"ok": true, "deleted": nola_modules::delete_notification(store, id).storage_err()?, "id": id}))
         },
         "notifications_clear" => Ok(json!({"ok": true, "deleted": nola_modules::clear_notifications(store).storage_err()?})),
-        "notifications_report_focus" => {
-            let active = args.str_non_empty(&["active_conversation_id", "activeConversationId", "conversation_id"]).map(ToString::to_string);
-            let focus = nola_modules::report_client_focus(store, args.bool_any(&["app_focused", "appFocused"]).unwrap_or(true), active).storage_err()?;
-            Ok(json!({"ok": true, "focus": focus}))
-        },
+        "notifications_take" => crate::notices::take(store, args).storage_err(),
         "orchestration_list" => Ok(json!({
             "ok": true,
             "runs": crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(store, crate::orchestrator::RunScope {
@@ -2858,7 +2854,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         },
         "reconcile_automation_execution" => automation_run::reconcile(store, args),
         "observe_automation_worker" => automation_run::observe_worker(store, suite, args),
-        "ack_automation_notification" => automation_run::acknowledge_notice(store, args),
         "load_conversation_metadata" => {
             let id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing conversation_id")?;
             let Some(sess) = get_session_case_insensitive(store, id).storage_err()? else { return Ok(Value::Null); };

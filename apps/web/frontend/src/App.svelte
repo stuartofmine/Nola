@@ -12,7 +12,7 @@
     import { provideSidebarNotices } from './lib/sidebarNotices';
     import ToastHost from './components/ToastHost.svelte';
     import type { ConfirmationHandle } from './lib/confirmation';
-    import { onMount, setContext, tick } from 'svelte';
+    import { onMount, setContext, tick, untrack } from 'svelte';
     import { loadWorkspaceWidths } from './lib/workspaceLayout';
     let viewportWidth = $state(window.innerWidth);
     let confirmation: ConfirmationHandle;
@@ -32,10 +32,9 @@
     import { workspacePageLocation } from './lib/workspacePageLocation';
     import { provideMobileWorkspace } from './lib/mobileWorkspace';
     import { api } from './lib/api';
-    import { browserNotifications } from './lib/browserNotifications';
+    import { browserNotifications, shownNotificationIds, withdrawNotification } from './lib/browserNotifications';
     import {
-        coreNotificationsUpdatedEvent,
-        fetchCoreNotifications,
+        takeCoreNotifications,
         markCoreNotificationsRead,
         notificationActionKey,
         notificationPath,
@@ -129,27 +128,15 @@
     let availableUpdate = $state<SoftwareUpdateBannerInfo | null>(null);
     let dismissedUpdateKey = $state<string | null>(null);
     let inAppBanner = $state<CoreNotificationItem | null>(null);
-    const dismissedBannerKeys = new Set<string>();
     const showUpdateBanner = $derived(
         path !== '/login'
         && !!availableUpdate
         && updateBannerDismissKey(availableUpdate) !== dismissedUpdateKey,
     );
-    function dismissInAppBanner() {
-        if (inAppBanner) {
-            dismissedBannerKeys.add(`${inAppBanner.id}:${inAppBanner.updated_at_ms}`);
-        }
-        inAppBanner = null;
-    }
+    function dismissInAppBanner() { inAppBanner = null; }
     function openInAppNotification(item: CoreNotificationItem) {
-        dismissedBannerKeys.add(`${item.id}:${item.updated_at_ms}`);
         inAppBanner = null;
-        void markCoreNotificationsRead({ id: item.id })
-            .then(() => {
-                unreadNotificationCount.update(c => Math.max(0, c - 1));
-                window.dispatchEvent(new CustomEvent(coreNotificationsUpdatedEvent));
-            })
-            .catch(() => {});
+        void markCoreNotificationsRead({ id: item.id }).catch(() => {});
         navigate(notificationPath(item));
     }
     function navigate(href: string) {
@@ -173,6 +160,40 @@
         const event = new CustomEvent(workspaceNavigationEvent, { detail: '/settings?section=updates', cancelable: true });
         if (window.dispatchEvent(event)) window.location.assign('/settings?section=updates');
     }
+    let noticesUntil: number | undefined, takingNotices = false, noticesAgain = false;
+    /** Ask Core what the person has to hear, and what is settled. */
+    async function takeNotices() {
+        if (path === '/login') return;
+        if (takingNotices) { noticesAgain = true; return; }
+        takingNotices = true;
+        try {
+            const inFront = new URL($shownPage, location.href);
+            const news = await takeCoreNotifications({
+                since_ms: noticesUntil, locale: $locale, showing: [...shownNotificationIds(), ...(inAppBanner ? [inAppBanner.id] : [])],
+                shown_conversation_id: document.hidden || inFront.pathname !== '/chat' ? undefined : inFront.searchParams.get('conversation') ?? undefined,
+            });
+            noticesUntil = news.until_ms;
+            unreadNotificationCount.set(news.unread_count);
+            for (const id of news.withdrawn) {
+                withdrawNotification(id);
+                if (inAppBanner?.id === id) inAppBanner = null;
+            }
+            for (const item of news.alerts) {
+                if (alreadyShown(item)) continue;
+                inAppBanner = item;
+                // Another window is in front, so the system has to say it.
+                if (!document.hasFocus()) browserNotifications.notify(item.title, item.body, {
+                    id: item.id, silent: !item.sound, onClick: () => openInAppNotification(item),
+                });
+            }
+        } catch { /* Ignore errors while offline or unauthenticated. */ }
+        finally {
+            takingNotices = false;
+            if (noticesAgain) { noticesAgain = false; void takeNotices(); }
+        }
+    }
+    // A chat that comes to the front answers its own notices.
+    $effect(() => { if ($shownPage && untrack(() => $unreadNotificationCount) > 0) untrack(() => void takeNotices()); });
     // Opening the page by another way answers the banner too.
     $effect(() => {
         if (inAppBanner && alreadyShown(inAppBanner)) dismissInAppBanner();
@@ -242,95 +263,16 @@
     onMount(() => {
         try { loadWorkspaceWidths(localStorage); } catch { /* Optional browser preference. */ }
         try { dismissedUpdateKey = sessionStorage.getItem(UPDATE_BANNER_DISMISS_STORAGE_KEY); } catch { /* Optional browser preference. */ }
-        const seenNotificationIds = new Set<string>();
-        const MAX_SEEN_NOTIFICATIONS = 200;
-        const RECENT_INITIAL_WINDOW_MS = 10 * 60_000;
-        let notificationsPrimed = false;
-        let lastUnreadSignature = '';
-        let disposed = false;
-        let activeNotifAbort: AbortController | undefined;
-        let notifPollTimer: ReturnType<typeof setInterval> | undefined;
-        function rememberNotificationKey(key: string) {
-            seenNotificationIds.add(key);
-            if (seenNotificationIds.size > MAX_SEEN_NOTIFICATIONS) {
-                const oldest = seenNotificationIds.values().next().value;
-                if (oldest !== undefined) seenNotificationIds.delete(oldest);
-            }
-        }
-        function isBannerWorthy(item: CoreNotificationItem): boolean {
-            if (alreadyShown(item)) return false;
-            return item.tier === 'critical'
-                || item.tier === 'actionable'
-                || item.kind === 'automation_completed'
-                || item.kind === 'automation_failed';
-        }
-        async function pollCoreNotifications() {
-            if (disposed || path === '/login') return;
-            activeNotifAbort?.abort();
-            const controller = new AbortController();
-            activeNotifAbort = controller;
-            try {
-                const res = await fetchCoreNotifications({ locale: $locale, unreadOnly: true, limit: 15 }, controller.signal);
-                if (disposed || controller.signal.aborted) return;
-                const list = res.items ?? [];
-                const nextUnread = typeof res.unread_count === 'number' ? res.unread_count : list.length;
-                unreadNotificationCount.set(nextUnread);
-                const sig = `${nextUnread}:${list.map(i => `${i.id}:${i.updated_at_ms}`).join(',')}`;
-                if (sig !== lastUnreadSignature) {
-                    lastUnreadSignature = sig;
-                    window.dispatchEvent(new CustomEvent(coreNotificationsUpdatedEvent, { detail: { unreadCount: nextUnread, items: list } }));
-                }
-                if (inAppBanner && !list.some(i => i.id === inAppBanner?.id)) {
-                    inAppBanner = null;
-                }
-                const snap = browserNotifications.snapshot();
-                const canOsNotify = snap.supported && snap.enabled && snap.permission === 'granted';
-                const now = Date.now();
-                if (!notificationsPrimed) {
-                    let latestRecent: CoreNotificationItem | null = null;
-                    for (const item of list) {
-                        const key = `${item.id}:${item.updated_at_ms}`;
-                        rememberNotificationKey(key);
-                        if (
-                            !dismissedBannerKeys.has(key)
-                            && isBannerWorthy(item)
-                            && (now - item.updated_at_ms <= RECENT_INITIAL_WINDOW_MS || !item.updated_at_ms)
-                            && (!latestRecent || item.updated_at_ms >= latestRecent.updated_at_ms)
-                        ) {
-                            latestRecent = item;
-                        }
-                    }
-                    if (latestRecent) inAppBanner = latestRecent;
-                    notificationsPrimed = true;
-                    return;
-                }
-                for (const item of list) {
-                    const key = `${item.id}:${item.updated_at_ms}`;
-                    if (seenNotificationIds.has(key)) continue;
-                    rememberNotificationKey(key);
-                    if (!dismissedBannerKeys.has(key) && isBannerWorthy(item)) {
-                        inAppBanner = item;
-                    }
-                    if (canOsNotify && item.os_alerted) {
-                        browserNotifications.notify(item.title, item.body, {
-                            tag: item.collapse_key || item.id,
-                            onClick: item.conversation_id ? () => navigate(notificationPath(item)) : undefined,
-                        });
-                    }
-                }
-            } catch { /* Ignore background polling errors while offline or unauthenticated. */ }
-        }
-        void pollCoreNotifications();
-        const stopNotifFeed = subscribeChanges(['notifications'], () => { if (!document.hidden) void pollCoreNotifications(); });
+        void takeNotices();
+        // Also in a hidden tab: that is when the system has to tell.
+        const stopNotifFeed = subscribeChanges(['notifications'], () => void takeNotices());
         // The feed delivers changes; this only covers a Host without one.
-        notifPollTimer = setInterval(() => { void pollCoreNotifications(); }, 60_000);
-        const onVisible = () => { if (!document.hidden) void pollCoreNotifications(); };
+        const notifPollTimer = setInterval(() => void takeNotices(), 60_000);
+        const onVisible = () => { if (!document.hidden) void takeNotices(); };
         document.addEventListener('visibilitychange', onVisible);
         return () => {
-            disposed = true;
             stopNotifFeed();
-            activeNotifAbort?.abort();
-            if (notifPollTimer !== undefined) clearInterval(notifPollTimer);
+            clearInterval(notifPollTimer);
             document.removeEventListener('visibilitychange', onVisible);
         };
     });
@@ -512,7 +454,7 @@
 {#snippet inboxNotice(inList: boolean)}
     {#if inAppBanner}
         {@const item = inAppBanner}
-        <AppBanner layout={inList ? 'card' : 'bar'} icon={conceptIcons.notifications} tone={item.tier === 'critical' ? 'danger' : item.tier === 'actionable' ? 'warning' : 'info'}
+        <AppBanner layout={inList ? 'card' : 'bar'} icon={conceptIcons.notifications} tone={item.kind.endsWith('failed') ? 'danger' : item.tier === 'critical' ? 'warning' : 'info'}
             title={item.title} body={item.body} action={t($locale, notificationActionKey(item))}
             onaction={() => openInAppNotification(item)} ondismiss={dismissInAppBanner} data-testid="in-app-notification-banner" data-tier={item.tier} />
     {/if}

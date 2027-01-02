@@ -3316,6 +3316,57 @@ if (useOpenAI || scripted) test('Real Chrome E2E for reviewing a command beyond 
     });
 });
 
+if (useOpenAI || scripted) test('Real Chrome E2E for a notice about a chat that waits out of sight', { timeout: 100000 }, async t => {
+    await withChatTools(t, async ({ cdp, baseUrl }) => {
+        const { viewport, query, ready, click } = pageActions(cdp);
+        const id = await createToolChat(baseUrl, '清理目录', '仅运行命令', 'bash');
+        const post = (path, body) => fetch(baseUrl + '/api/chat/conversations/' + id + path, {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        const ask = word => {
+            const reply = post('/messages', { content: 'Call the bash tool exactly once with this command: `sleep 1 && echo ' + word + '`. Wait for its output, then repeat only the result.', permission_profile: 'cautious' });
+            reply.then(r => r.text()).catch(() => {});
+            return reply;
+        };
+        const waiting = async () => (await (await fetch(baseUrl + '/api/chat/conversations/' + id + '/runtime-snapshot')).json()).pending_interactions[0];
+        const banner = query('[data-testid="in-app-notification-banner"][data-tier="critical"]');
+        await viewport(1180, 780);
+        await cdp.send('Browser.grantPermissions', { permissions: ['notifications'], origin: baseUrl });
+        // Another window is in front, and the notices that the system gets are kept to look at.
+        await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+            document.hasFocus = () => false;
+            window.given = [];
+            window.Notification = class extends Notification {
+                constructor(title, options) { super(title, options); window.given.push({ title, body: options.body, silent: options.silent, open: true }); this.at = window.given.length - 1; }
+                close() { window.given[this.at].open = false; super.close(); }
+            };` });
+        await cdp.navigate(baseUrl + '/api/health');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light');localStorage.setItem('nola.browserNotifications.enabled','true');true");
+        await cdp.navigate(baseUrl + '/models');
+        await ready('!!window.given');
+        await ask('NOLA_ONE');
+        await ready(banner + "?.textContent.includes('清理目录')", 45000);
+        const [told] = await cdp.evalJson('window.given');
+        assert.equal(told.title, '需要你的权限确认');
+        assert.match(told.body, /清理目录.*sleep 1 && echo NOLA_ONE/);
+        assert.deepEqual([told.open, told.silent], [true, false]);
+        await screenshot(cdp, 'notice-waiting-chat');
+        // Another client answers it: the banner and the system notice both go.
+        assert.ok((await post('/permission', { request_id: (await waiting()).request_id, allow: false })).ok);
+        await ready('!' + banner, 8000);
+        assert.equal(await cdp.evalJson('window.given[0].open'), false);
+        // The chat in front of the person has the card, so it needs no notice.
+        await cdp.navigate(baseUrl + '/chat?conversation=' + id);
+        await ready('!' + query('.composer-stop-btn') + ' && !!' + query('#chat-composer'), 30000);
+        await ask('NOLA_TWO');
+        await ready(query('.permission-card'), 45000);
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        assert.deepEqual(await cdp.evalJson(`[!!${banner}, window.given.length]`), [false, 0]);
+        await click('.permission-footer .danger-outline');
+        await ready('!' + query('.permission-card'), 8000);
+    });
+});
+
 test('Real Chrome E2E for slash now and text-only queues during tool approval', { timeout: 131000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl, wsDir }) => {
         const { query, ready, click, fill, appearance } = pageActions(cdp);
@@ -10353,9 +10404,10 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
             conversation_id: null,
             run_id: null,
             count: 1,
-            params: { tool: 'shell', summary: 'E2E approval required' },
+            params: { title: 'E2E approval', tool: 'bash' },
             is_read: false,
-            os_alerted: false,
+            os_alerted: true,
+            last_os_alert_ms: notifNow,
             created_at_ms: notifNow,
             updated_at_ms: notifNow,
         });

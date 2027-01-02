@@ -2090,7 +2090,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, "/api/notifications/preferences") => core_command(req, "notifications_preferences_get", json!({})),
         (Method::Patch, "/api/notifications/preferences") => core_command(req, "notifications_preferences_patch", body),
-        (Method::Post, "/api/notifications/focus") => core_command(req, "notifications_report_focus", body),
+        (Method::Post, "/api/notifications/take") => core_command(req, "notifications_take", body),
         (Method::Get, "/api/orchestration/runs") => {
             let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
             core_command(req, "orchestration_list", json!({

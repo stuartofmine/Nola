@@ -403,6 +403,7 @@ pub(super) fn execute_agent_turn(
             return Err("bot_paused".into());
         }
     }
+    if !opts.json_mode && io::stdout().is_terminal() { crate::notices::show_in_terminal(store, Some(&effective_session_id)); }
     let _turn_permit = crate::continuity::TurnPermit::reserve(store, &effective_session_id)
         .map_err(|(_, message)| message)?;
     let mut route = if let Some(agent) = &agent {

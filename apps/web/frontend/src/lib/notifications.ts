@@ -1,10 +1,9 @@
 import { writable } from 'svelte/store';
 import { api } from './api';
 
-export const coreNotificationsUpdatedEvent = 'nola:notifications-updated';
 export const unreadNotificationCount = writable(0);
 
-export type CoreNotificationTier = 'critical' | 'actionable' | 'digest' | 'silent';
+export type CoreNotificationTier = 'critical' | 'actionable' | 'digest';
 
 export interface CoreNotificationItem {
     id: string;
@@ -22,6 +21,7 @@ export interface CoreNotificationItem {
     locale: string;
     is_read: boolean;
     os_alerted: boolean;
+    sound?: boolean;
     created_at_ms: number;
     updated_at_ms: number;
 }
@@ -32,21 +32,15 @@ export const notificationActionKey = (item: CoreNotificationItem) => !item.conve
     : item.opens === 'review' ? 'chatInspector.review' : 'settings.notifications.openConversation';
 
 export interface CoreNotificationPreferences {
-    enabled: boolean;
     tiers: {
         critical: boolean;
         actionable: boolean;
         digest: boolean;
     };
-    sound_for_critical: boolean;
-    long_task_threshold_secs: number;
-    cooldown_secs: number;
-    max_alerts_per_minute: number;
     quiet_hours: {
         enabled: boolean;
         start_hour: number;
         end_hour: number;
-        allow_critical: boolean;
     };
 }
 
@@ -68,6 +62,20 @@ export async function fetchCoreNotifications(
     if (params.limit) qs.set('limit', String(params.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return api<CoreNotificationsPayload>(`/api/notifications${suffix}`, { signal });
+}
+
+/** What to show now and what to take back. Core decides both. */
+export interface CoreNotificationNews {
+    alerts: CoreNotificationItem[];
+    withdrawn: string[];
+    until_ms: number;
+    unread_count: number;
+}
+
+export async function takeCoreNotifications(asked: {
+    since_ms?: number; shown_conversation_id?: string; showing: string[]; locale: string;
+}): Promise<CoreNotificationNews> {
+    return api<CoreNotificationNews>('/api/notifications/take', { method: 'POST', body: JSON.stringify(asked) });
 }
 
 export async function fetchCoreNotificationPreferences(signal?: AbortSignal): Promise<CoreNotificationPreferences> {

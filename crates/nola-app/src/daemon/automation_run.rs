@@ -117,7 +117,6 @@ pub(super) fn observe(store: &Store, suite: &ModulesSuite, args: &Value) -> RunR
     Ok(json!({
         "phase": phase, "latest_worker_observation": latest_worker, "identity": identity,
         "binding": binding, "run_status": run_status, "terminal": terminal, "receipt": receipt,
-        "notification_delivered": obs_state.bool_any(&["notification_delivered"]).unwrap_or(false),
     }))
 }
 
@@ -151,12 +150,15 @@ pub(super) fn reconcile(store: &Store, args: &Value) -> RunResult {
         run["lease_token"] = Value::Null;
         run["lease_until_ms"] = Value::Null;
         tx.put_module_record("automation_run", occ_id, &run)?;
-        let receipt = json!({
-            "binding": state["binding"], "terminal": state["terminal"], "reconciled_at_ms": reconciled_at,
-            "notification_id": format!("notif:{occ_id}")
-        });
+        let receipt = json!({"binding": state["binding"], "terminal": state["terminal"], "reconciled_at_ms": reconciled_at});
         state["receipt"] = receipt.clone();
         tx.set_kv(&key, &state)?;
+        let (chat, result) = (receipt["binding"]["conversation_id"].as_str(), &receipt["terminal"]["result"]["value"]);
+        match result["kind"].as_str() {
+            Some("answered" | "action_completed") => crate::notices::task_ended(tx, &run, chat, None)?,
+            Some("failed" | "blocked" | "incomplete") => crate::notices::task_ended(tx, &run, chat, Some(""))?,
+            _ => {}
+        }
         Ok(receipt)
     }).storage_err()
 }
@@ -197,31 +199,11 @@ pub(super) fn observe_worker(store: &Store, suite: &ModulesSuite, args: &Value) 
             run["finished_at_ms"] = json!(observed_at_ms);
             run["lease_token"] = Value::Null;
             run["lease_until_ms"] = Value::Null;
+            crate::notices::task_ended(tx, &run, None, Some(observation.str_or(&["detail", "error"], "")))?;
         }
         run["updated_at_ms"] = json!(observed_at_ms);
         tx.set_kv(&key, &state)?;
         tx.put_module_record("automation_run", occ_id, &run)?;
         Ok(json!(true))
     }).storage_err()
-}
-
-pub(super) fn acknowledge_notice(store: &Store, args: &Value) -> RunResult {
-    let input = args.get("input").unwrap_or(args);
-    let occ_id = pick_str(&[input, args], &["occurrence_id"]);
-    let id = pick_str(&[input, args], &["notification_id", "id"]).unwrap_or("default");
-    let ts = pick_i64(&[input, args], &["delivered_at_ms"]).unwrap_or_else(now_ms);
-    if let Some(oid) = occ_id {
-        let key = format!("automation_exec_state:{oid}");
-        return store.with_write_tx(|tx| {
-            let Some(mut state) = tx.get_kv(&key)? else { return Ok(json!(false)) };
-            if state["receipt"]["notification_id"].as_str() != Some(id) { return Ok(json!(false)); }
-            state["notification_delivered"] = json!(true);
-            state["notification_id"] = json!(id);
-            state["notification_delivered_at_ms"] = json!(ts);
-            tx.set_kv(&key, &state)?;
-            Ok(json!(true))
-        }).storage_err();
-    }
-    store.set_kv(&format!("automation_notif_ack:{id}"), &json!({"id": id, "acknowledged_at_ms": ts})).storage_err()?;
-    Ok(json!({"ok": true, "acknowledged": true, "id": id, "acknowledged_at_ms": ts}))
 }

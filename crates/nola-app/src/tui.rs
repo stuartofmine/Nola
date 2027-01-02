@@ -6584,6 +6584,7 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
     const STREAM_FRAME_INTERVAL: Duration = Duration::from_millis(33);
     let (mut last_tick, mut last_draw) = (Instant::now(), Instant::now() - STREAM_FRAME_INTERVAL);
     let (mut dirty, mut immediate_redraw) = (true, true);
+    let mut in_front: Option<String> = None;
     let (mut draft_text, mut draft_owner, mut draft_changed_at) = (app.composer.buffer.clone(), app.session_id.clone(), None);
     let mut handoff_check = Instant::now() - HANDOFF_REFRESH;
 
@@ -6653,6 +6654,11 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
         }
         dirty |= app.tell_dispatch_news();
         dirty |= app.stream_pending();
+        let now_in_front = app.focused.then(|| app.session_id.clone());
+        if in_front != now_in_front {
+            crate::notices::show_in_terminal(&app.store, now_in_front.as_deref());
+            in_front = now_in_front;
+        }
         if dirty && (immediate_redraw || !any_active || last_draw.elapsed() >= STREAM_FRAME_INTERVAL) {
             app.draw_screen().map_err(|e| e.to_string())?;
             (dirty, immediate_redraw, last_draw) = (false, false, Instant::now());

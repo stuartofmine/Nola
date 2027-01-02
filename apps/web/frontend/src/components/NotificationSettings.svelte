@@ -5,180 +5,130 @@
 </script>
 
 <script lang="ts">
-    import RefreshButton from './RefreshButton.svelte';
     import { onMount } from 'svelte';
     import { locale, t } from '../lib/i18n';
     import { onCoreChange } from '../lib/changes';
     import { browserNotifications, notificationPreferenceKey } from '../lib/browserNotifications';
-    import {
-        fetchCoreNotificationPreferences,
-        patchCoreNotificationPreferences,
-    } from '../lib/notifications';
-    let status = $state(browserNotifications.snapshot());
+    import { fetchCoreNotificationPreferences, patchCoreNotificationPreferences } from '../lib/notifications';
+
+    const kinds = [['critical', 'needs'], ['actionable', 'results'], ['digest', 'finished']] as const;
+    const hours = Array.from({ length: 24 }, (_, hour) => hour);
+    let device = $state(browserNotifications.snapshot());
     let prefs = $state<CoreNotificationPreferences | null>(cachedPrefs);
-    let busy = $state(false), prefsLoading = $state(false), prefsSaving = $state(false), error = $state('');
-    let tested = $state(false);
+    let asking = $state(false), saving = $state(false), tested = $state(false), deviceError = $state(''), saveError = $state(false);
     let disposed = false;
-    let invalidRate = $state(false);
-    async function loadPrefs() {
-        if (prefsLoading || prefsSaving) return;
-        prefsLoading = true;
+
+    async function load() {
         try {
             const loaded = await fetchCoreNotificationPreferences();
-            if (!disposed && !prefsSaving) {
-                prefs = loaded;
-                cachedPrefs = loaded;
-            }
+            if (!disposed && !saving) prefs = cachedPrefs = loaded;
         } catch { /* Optional when offline or unauthenticated. */ }
-        finally { if (!disposed) prefsLoading = false; }
     }
-    onCoreChange(['notifications'], loadPrefs, () => prefsLoading || prefsSaving);
-    async function updatePrefs(patch: Record<string, unknown>) {
-        if (prefsSaving) return;
-        prefsSaving = true;
-        error = '';
+    onCoreChange(['notifications'], load, () => saving);
+    async function save(control: HTMLInputElement | HTMLSelectElement, patch: Record<string, unknown>) {
+        saving = true; saveError = false;
         try {
-            const updated = await patchCoreNotificationPreferences(patch);
-            if (!disposed) {
-                prefs = updated;
-                cachedPrefs = updated;
-            }
+            const saved = await patchCoreNotificationPreferences(patch);
+            if (!disposed) prefs = cachedPrefs = saved;
         } catch {
-            if (!disposed) error = 'settings.notifications.failed';
-        } finally {
-            if (!disposed) prefsSaving = false;
-        }
+            saveError = true;
+            if (control instanceof HTMLInputElement) control.checked = !control.checked;
+            else void load();
+        } finally { saving = false; }
     }
-    async function saveRate(input: HTMLInputElement, key: 'cooldown_secs' | 'max_alerts_per_minute') {
-        if (!prefs || prefsSaving) return;
-        const value = input.valueAsNumber;
-        if (!input.reportValidity() || !Number.isInteger(value)) {
-            input.value = String(prefs[key]);
-            invalidRate = true;
-            return;
-        }
-        invalidRate = false;
-        if (value !== prefs[key]) await updatePrefs({ [key]: value });
-        if (!disposed) input.value = String(prefs[key]);
-    }
-    function refresh() {
+    function refreshDevice() {
         if (disposed) return;
         const next = browserNotifications.snapshot();
-        if (next.permission !== status.permission || next.enabled !== status.enabled) {
-            error = ''; tested = false;
-        }
-        status = next;
+        if (next.permission !== device.permission || next.enabled !== device.enabled) { deviceError = ''; tested = false; }
+        device = next;
     }
-    async function change(event: Event) {
-        if (busy) return;
-        const toggle = event.currentTarget as HTMLInputElement;
+    async function changeDevice(toggle: HTMLInputElement) {
         const requested = toggle.checked;
-        busy = true; error = ''; tested = false;
+        asking = true; deviceError = ''; tested = false;
         try {
             const allowed = await browserNotifications.setEnabled(requested);
-            if (disposed) return;
-            refresh();
-            if (requested && !allowed && status.permission === 'default') error = 'settings.notifications.dismissed';
-        } catch { if (!disposed) { refresh(); error = 'settings.notifications.failed'; } }
-        finally {
-            if (!disposed) {
-                toggle.checked = status.enabled;
-                busy = false;
-            }
-        }
+            refreshDevice();
+            if (requested && !allowed && device.permission === 'default') deviceError = 'settings.notifications.dismissed';
+        } catch { refreshDevice(); deviceError = 'settings.notifications.failed'; }
+        toggle.checked = device.enabled;
+        asking = false;
     }
     function test() {
-        error = ''; tested = false;
+        deviceError = ''; tested = false;
         try {
             browserNotifications.test(t($locale, 'settings.notifications.testTitle'), t($locale, 'settings.notifications.testBody'));
             tested = true;
-        } catch { refresh(); error = 'settings.notifications.failed'; }
+        } catch { refreshDevice(); deviceError = 'settings.notifications.failed'; }
     }
     onMount(() => {
-        refresh();
-        void loadPrefs();
+        refreshDevice();
+        void load();
         let permission: PermissionStatus | undefined;
-        navigator.permissions?.query({name: 'notifications'}).then(result => {
+        navigator.permissions?.query({ name: 'notifications' }).then(result => {
             if (disposed) return;
             permission = result;
-            result.addEventListener('change', refresh);
-            refresh();
+            result.addEventListener('change', refreshDevice);
         }).catch(() => {});
-        return () => { disposed = true; permission?.removeEventListener('change', refresh); };
+        return () => { disposed = true; permission?.removeEventListener('change', refreshDevice); };
     });
 </script>
-<svelte:window onfocus={refresh} onstorage={event => { if (event.key === notificationPreferenceKey || event.key === null) refresh(); }} />
-<svelte:document onvisibilitychange={refresh} />
-<section class="card preferences-card" aria-busy={busy}>
-    <div class="card-head">
-        <h2>{t($locale, 'settings.category.notifications')}</h2>
-        <RefreshButton loading={prefsLoading} disabled={busy || prefsSaving} refresh={() => { refresh(); void loadPrefs(); }} />
-    </div>
-    <p>{t($locale, 'settings.notifications.summary')}</p>
+
+<svelte:window onfocus={refreshDevice} onstorage={event => { if (event.key === notificationPreferenceKey || event.key === null) refreshDevice(); }} />
+<svelte:document onvisibilitychange={refreshDevice} />
+<section class="card preferences-card" aria-busy={asking}>
     <label>
-        <span>{t($locale, 'settings.notifications.enable')}</span>
-        <input type="checkbox" role="switch" checked={status.enabled} onchange={change} disabled={busy || (!status.enabled && (!status.supported || status.permission === 'denied'))} />
+        <span>{t($locale, 'notice.device')}</span>
+        <input type="checkbox" role="switch" checked={device.enabled} onchange={e => void changeDevice(e.currentTarget)}
+            disabled={asking || (!device.enabled && (!device.supported || device.permission === 'denied'))} />
     </label>
-    <p role="status" data-permission={status.permission}>{t($locale, `settings.notifications.${status.permission}`)}{#if status.permission === 'denied'}<br />{t($locale, 'settings.notifications.deniedHint')}{/if}</p>
-    {#if error}<p role="alert" class="error">{t($locale, error)}</p>{/if}
-    {#if status.permission === 'granted'}<div class="actions"><button type="button" disabled={busy} onclick={test}>{t($locale, 'settings.notifications.test')}</button>{#if tested}<span role="status">{t($locale, 'settings.notifications.testSent')}</span>{/if}</div>{/if}
-    <details><summary class="disclosure-toggle">{t($locale, 'settings.notifications.details')}</summary><p class="muted">{t($locale, 'settings.notifications.scope')}</p></details>
+    {#if device.permission === 'denied'}
+        <p role="status">{t($locale, 'settings.notifications.denied')}<br />{t($locale, 'settings.notifications.deniedHint')}</p>
+    {:else}
+        <p>{t($locale, device.supported ? 'notice.deviceHint' : 'settings.notifications.unsupported')}</p>
+    {/if}
+    {#if deviceError}<p role="alert" class="error">{t($locale, deviceError)}</p>{/if}
+    {#if device.enabled && device.permission === 'granted'}
+        <div class="actions">
+            <button type="button" disabled={asking} onclick={test}>{t($locale, 'settings.notifications.test')}</button>
+            {#if tested}<span role="status">{t($locale, 'settings.notifications.testSent')}</span>{/if}
+        </div>
+    {/if}
 </section>
 {#if prefs}
-    <section class="card preferences-card" aria-busy={prefsSaving}>
-        <h2>{t($locale, 'settings.notifications.corePolicyTitle')}</h2>
-        <p>{t($locale, 'settings.notifications.corePolicyHint')}</p>
+    <section class="card preferences-card" aria-busy={saving}>
+        <h2>{t($locale, 'notice.when')}</h2>
+        {#each kinds as [tier, name] (tier)}
+            <label>
+                <span>{t($locale, `notice.${name}`)}</span>
+                <input type="checkbox" role="switch" checked={prefs.tiers[tier]} disabled={saving} aria-describedby="notice-{name}"
+                    onchange={e => void save(e.currentTarget, { tiers: { [tier]: e.currentTarget.checked } })} />
+            </label>
+            <p id="notice-{name}">{t($locale, `notice.${name}Hint`)}</p>
+        {/each}
+    </section>
+    <p class="muted group-hint">{t($locale, 'notice.listHint')}</p>
+    <section class="card preferences-card" aria-busy={saving}>
         <label>
-            <span>{t($locale, 'settings.notifications.masterEnabled')}</span>
-            <input type="checkbox" role="switch" checked={prefs.enabled} disabled={prefsSaving} onchange={e => void updatePrefs({ enabled: e.currentTarget.checked })} />
+            <span>{t($locale, 'notice.quiet')}</span>
+            <input type="checkbox" role="switch" checked={prefs.quiet_hours.enabled} disabled={saving} aria-describedby="notice-quiet"
+                onchange={e => void save(e.currentTarget, { quiet_hours: { enabled: e.currentTarget.checked } })} />
         </label>
-        <label>
-            <span>{t($locale, 'settings.notifications.prefCritical')}</span>
-            <input type="checkbox" role="switch" checked={prefs.tiers.critical} disabled={prefsSaving || !prefs.enabled}
-                onchange={e => void updatePrefs({ tiers: { critical: e.currentTarget.checked } })} />
-        </label>
-        <label>
-            <span>{t($locale, 'settings.notifications.prefActionable')}</span>
-            <input type="checkbox" role="switch" checked={prefs.tiers.actionable} disabled={prefsSaving || !prefs.enabled}
-                onchange={e => void updatePrefs({ tiers: { actionable: e.currentTarget.checked } })} />
-        </label>
-        <label>
-            <span>{t($locale, 'settings.notifications.prefDigest')}</span>
-            <input type="checkbox" role="switch" checked={prefs.tiers.digest} disabled={prefsSaving || !prefs.enabled}
-                onchange={e => void updatePrefs({ tiers: { digest: e.currentTarget.checked } })} />
-        </label>
-        <label>
-            <span>{t($locale, 'settings.notifications.quietHours')}</span>
-            <input type="checkbox" role="switch" checked={prefs.quiet_hours.enabled} disabled={prefsSaving || !prefs.enabled}
-                onchange={e => void updatePrefs({ quiet_hours: { enabled: e.currentTarget.checked } })} />
-        </label>
-        <p>{t($locale, 'settings.notifications.quietHint')}</p>
+        <p id="notice-quiet">{t($locale, 'notice.quietHint')}</p>
         {#if prefs.quiet_hours.enabled}
-            <label>
-                <span>{t($locale, 'settings.notifications.quietStart')}</span>
-                <select value={String(prefs.quiet_hours.start_hour)} disabled={prefsSaving || !prefs.enabled}
-                    onchange={e => void updatePrefs({ quiet_hours: { start_hour: Number(e.currentTarget.value) } })}>
-                    {#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}<option value={String(hour)}>{String(hour).padStart(2, '0')}:00</option>{/each}
-                </select>
-            </label>
-            <label>
-                <span>{t($locale, 'settings.notifications.quietEnd')}</span>
-                <select value={String(prefs.quiet_hours.end_hour)} disabled={prefsSaving || !prefs.enabled}
-                    onchange={e => void updatePrefs({ quiet_hours: { end_hour: Number(e.currentTarget.value) } })}>
-                    {#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}<option value={String(hour)}>{String(hour).padStart(2, '0')}:00</option>{/each}
-                </select>
-            </label>
+            {#each [['start_hour', 'quietFrom'], ['end_hour', 'quietTo']] as const as [field, name] (field)}
+                <label>
+                    <span>{t($locale, `notice.${name}`)}</span>
+                    <select value={String(prefs.quiet_hours[field])} disabled={saving}
+                        onchange={e => void save(e.currentTarget, { quiet_hours: { [field]: Number(e.currentTarget.value) } })}>
+                        {#each hours as hour (hour)}<option value={String(hour)}>{String(hour).padStart(2, '0')}:00</option>{/each}
+                    </select>
+                </label>
+            {/each}
         {/if}
-        <label>
-            <span>{t($locale, 'settings.notifications.cooldownSecs')}</span>
-            <input type="number" min="10" max="3600" step="1" required value={prefs.cooldown_secs} disabled={prefsSaving || !prefs.enabled}
-                onchange={e => void saveRate(e.currentTarget, 'cooldown_secs')} />
-        </label>
-        <label>
-            <span>{t($locale, 'settings.notifications.maxPerMinute')}</span>
-            <input type="number" min="1" max="20" step="1" required value={prefs.max_alerts_per_minute} disabled={prefsSaving || !prefs.enabled}
-                onchange={e => void saveRate(e.currentTarget, 'max_alerts_per_minute')} />
-        </label>
-        {#if invalidRate}<p role="alert" class="error">{t($locale, 'settings.notifications.invalidRate')}</p>{/if}
     </section>
 {/if}
+{#if saveError}<p role="alert" class="error">{t($locale, 'notice.failed')}</p>{/if}
+
+<style>
+    .group-hint { margin: -6px 16px 0; font-size: var(--text-panel); }
+</style>

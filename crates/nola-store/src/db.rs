@@ -928,6 +928,13 @@ fn decode_module_records<T: DeserializeOwned>(kind: &str, rows: Vec<(String, Str
     }).collect()
 }
 
+fn last_event_conn(conn: &Connection, scope: &str, kinds: &[&str]) -> Result<Option<SessionEvent>, StoreError> {
+    Ok(query_events(
+        conn, &format!("SELECT {EVENT_COLS} FROM events WHERE scope = ?1 AND kind IN (SELECT value FROM json_each(?2)) ORDER BY seq DESC LIMIT 1"),
+        params![scope, serde_json::to_string(kinds)?],
+    )?.pop())
+}
+
 fn latest_event_sequence_conn(conn: &Connection, scope: &str) -> Result<i64, StoreError> {
     Ok(query_one_opt(conn, "SELECT max_seq FROM event_watermarks WHERE scope=?1", [scope], |r| r.get(0))?.unwrap_or(0))
 }
@@ -1084,6 +1091,11 @@ impl StoreTx<'_> {
 
     pub fn latest_event_sequence(&self, scope: &str) -> Result<i64, StoreError> {
         latest_event_sequence_conn(self.tx, scope)
+    }
+
+    /// The latest event of one of these kinds.
+    pub fn last_event(&self, scope: &str, kinds: &[&str]) -> Result<Option<SessionEvent>, StoreError> {
+        last_event_conn(self.tx, scope, kinds)
     }
 
     /// Stop at the first usable user payload. Keep the read in the caller's write
@@ -2045,11 +2057,7 @@ impl Store {
 
     /// The latest event of one of these kinds.
     pub fn last_event(&self, scope: &str, kinds: &[&str]) -> Result<Option<SessionEvent>, StoreError> {
-        let kinds = serde_json::to_string(kinds)?;
-        self.with_read_conn(|conn| Ok(query_events(
-            conn, &format!("SELECT {EVENT_COLS} FROM events WHERE scope = ?1 AND kind IN (SELECT value FROM json_each(?2)) ORDER BY seq DESC LIMIT 1"),
-            params![scope, kinds],
-        )?.pop()))
+        self.with_read_conn(|conn| last_event_conn(conn, scope, kinds))
     }
 
     pub fn count_events(&self, scope: &str) -> Result<usize, StoreError> {
@@ -2526,8 +2534,7 @@ impl Store {
     /// Read each occurrence and its authoritative receipt in the same SQLite snapshot.
     pub fn automation_runs(&self, owner: Option<&str>, limit: u64) -> Result<Vec<Value>, StoreError> {
         let rows = self.read_vec(
-            "SELECT json_set(r.json, '$.receipt', json_extract(k.value_json, '$.receipt'),
-                    '$.notification_delivered', json(k.value_json -> '$.notification_delivered'))
+            "SELECT json_set(r.json, '$.receipt', json_extract(k.value_json, '$.receipt'))
              FROM module_records r LEFT JOIN kv k ON k.key = 'automation_exec_state:' || r.id
              WHERE r.kind = 'automation_run' AND (?1 IS NULL OR json_extract(r.json, '$.automation_id') = ?1)
              ORDER BY r.updated_at_ms DESC, r.id DESC LIMIT ?2",
@@ -2536,14 +2543,12 @@ impl Store {
         rows.into_iter().map(|raw| Ok(serde_json::from_str(&raw)?)).collect()
     }
 
+    /// The runs that have no end yet.
     pub fn pending_automation_ids(&self, after: Option<&str>, limit: u64) -> Result<Vec<String>, StoreError> {
         self.read_vec(
-            "SELECT r.id FROM module_records r LEFT JOIN kv k ON k.key = 'automation_exec_state:' || r.id
-             WHERE r.kind = 'automation_run' AND r.id > ?1
-               AND (coalesce(json_extract(r.json, '$.status'), 'queued') IN ('queued','pending','running')
-                    OR json_type(k.value_json, '$.receipt') = 'object')
-               AND coalesce(json_extract(k.value_json, '$.notification_delivered'), 0) = 0
-             ORDER BY r.id LIMIT ?2",
+            "SELECT id FROM module_records WHERE kind = 'automation_run' AND id > ?1
+               AND coalesce(json_extract(json, '$.status'), 'queued') IN ('queued','pending','running')
+             ORDER BY id LIMIT ?2",
             params![after.unwrap_or_default(), limit.min(i64::MAX as u64)], |row| row.get(0),
         )
     }

@@ -283,6 +283,12 @@ impl<'a> Reception<'a> {
         }
         tx.set_kv(&seal_key, self.seal)?;
         tx.set_kv(&format!("run_terminal_manifest:{conv}:{run}"), &json!(entries))?;
+        // Only a turn that this device followed is news. An old one that arrives with a chat is not.
+        if let Some(followed) = tx.get_kv(&format!("current_run:{conv}"))?.filter(|owner| owner["run_id"] == run) {
+            let since = followed["updated_at_ms"].as_i64().unwrap_or(i64::MAX);
+            let took = self.seal["completed_at_ms"].as_i64().unwrap_or(0).saturating_sub(since).max(0) as u64;
+            crate::notices::turn_received(tx, conv, run, status, std::time::Duration::from_millis(took))?;
+        }
         run_journal::clear_matching_run_tx(tx, conv, run)?;
         let state = self.state(self.total, true);
         tx.set_kv(&self.key, &state)?;

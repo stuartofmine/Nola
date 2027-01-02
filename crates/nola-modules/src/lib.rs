@@ -78,14 +78,11 @@ pub use memory::{
     MemorySearchFilter, MemorySensitivity, MemoryWorker,
 };
 pub use notifications::{
-    clear_notifications, delete_notification, dispatch_notification,
-    is_blocked_passive_source, list_notifications,
+    clear_notifications, delete_notification, dispatch_notification, list_notifications,
     load_notification_preferences, mark_notifications_read, normalize_locale,
-    patch_notification_preferences, render_notification, report_client_focus,
-    settle_notification, unread_notification_scopes,
-    ClientFocusState, NotificationCandidate, NotificationPage,
-    NotificationDispatchDecision, NotificationKind, NotificationPreferences, NotificationRecord,
-    NotificationTier, QuietHoursConfig, RenderedNotification, TierPreferences,
+    patch_notification_preferences, settle_notification, unread_notification_scopes,
+    NotificationAlerts, NotificationCandidate, NotificationKind, NotificationPage,
+    NotificationPreferences, NotificationRecord, NotificationTier, QuietHoursConfig, RenderedNotification, TierPreferences,
 };
 pub use expert_roles::built_in_role_templates;
 pub use rooms_peers::{

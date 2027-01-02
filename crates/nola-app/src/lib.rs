@@ -26,6 +26,7 @@ pub mod ffi;
 pub(crate) mod json_args;
 pub mod lan_discovery;
 mod live_chats;
+mod notices;
 mod macos_productivity;
 pub mod media_generation;
 pub mod model_catalog;

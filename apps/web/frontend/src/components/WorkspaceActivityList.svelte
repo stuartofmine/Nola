@@ -193,7 +193,7 @@
         lastRequestedOwner = owner;
         untrack(() => { void showDetail(owner); });
     });
-    onCoreChange(['activity', 'automations', 'goals'], () => { if (entries.length <= 40) return load(); }, () => loading || !!selected);
+    onCoreChange(['activity', 'automations', 'goals', 'notifications'], () => { if (entries.length <= 40) return load(); }, () => loading || !!selected);
     onMount(() => () => { disposed = true; clearTimeout(pendingRefresh); controller?.abort(); detailController?.abort(); });
 </script>
 

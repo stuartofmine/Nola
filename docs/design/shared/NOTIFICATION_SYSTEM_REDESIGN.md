@@ -1,8 +1,8 @@
 > 本文适用于 Nola 2.0.0 及后续兼容版本。[接口与数据兼容策略](../../architecture/总体设计/VERSION_COMPATIBILITY.md)
 
-# 通知系统重设计（Core 统一收口、9 语言本地化与防骚扰策略）
+# 通知系统（Core 统一决定，各端只负责显示）
 
-更新：2026-12-08。本文定义 Nola 全平台（macOS、iOS、Android、Web/Windows、CLI/Daemon）统一通知系统的架构、防骚扰决策管线、9 语言本地化契约与跨端薄适配器接口。
+更新：2027-01-02。本文说明 Nola 各端（macOS、iOS、Android、Web/Windows、CLI/Daemon）共用的通知系统：哪些事会提醒、由谁决定、各端怎样接入。
 
 ![通知中心与防骚扰策略桌面端原型](figures/notification-redesign-desktop-prototype.png)
 
@@ -10,44 +10,37 @@
 
 ---
 
-## 1. 现状问题诊断
+## 1. 为什么由 Core 决定
 
-核查当前 5 端源码后，现有通知模块存在三个结构性问题：
+过去每个客户端各有一套：自己的收件箱文件、标题表、去重记录、时段判断和开关。结果是同一件事在不同设备上说法不同、重复提醒，已读状态互不相通，等待批准的后台会话反而没有任何提醒。
 
-1. **未本地化（硬编码英文）**
-   - macOS [`MacRunNotificationService.swift`](../../../apps/macos/Services/MacRunNotificationService.swift) 直接硬编码 `String(localized: "Nola answered")`、`"Nola completed the action"`、`"Nola delegated the task"` 等未接入 9 语言目录的字符串；
-   - Android、iOS、Web 各自拼接标题与正文，缺乏统一 9 语言（`zh-Hans`、`zh-Hant`、`en`、`ja`、`ko`、`de`、`es`、`fr`、`ru`）覆盖。
-2. **推送过于频繁（缺少抑制、分级与合并）**
-   - 无前台聚焦抑制：用户正停留在当前窗口查看该会话时依然弹出系统通知并播放提示音；
-   - 无覆盖合并（Collapse）：每次使用随机 UUID（`agent-completion-<UUID>`），同一会话连续完成多个子任务或自动化触发时疯狂堆叠弹窗；
-   - 无重要性分级：普通回复、子代理分派（`delegationAccepted`）、定时任务、失败报错和权限审批全部使用同一优先级带声推送；
-   - 无冷却节流（Cooldown）与静默时段（Quiet Hours）。
-3. **逻辑分散、未收敛到 Rust Core**
-   - macOS 自建 `MacNotificationHistoryRepository`（本地 JSON 文件）与 `MacRunNotificationService`；
-   - iOS 自建 `NotificationManager` / `NotificationStore`；
-   - Android 自建 `LocalNotificationService`；
-   - Web 仅维护 `localStorage` 开关与测试通知。各端已读状态、偏好配置、去重和文案完全割裂。
+现在只有一个收件箱，在 Core 的数据库里。客户端不再保存通知，也不判断该不该提醒。
 
 ---
 
-## 2. 核心原则：Rust Core 单一事实源 + 客户端极薄投递器
+## 2. 分工
 
 ```mermaid
 flowchart LR
-    Sources["事件源<br/>对话终态 / 权限审批 / 提问<br/>多代理编排 / 自动化 / 定时任务"] --> Engine["Rust Core 通知引擎<br/>(nola-modules::notifications)"]
-    Prefs["偏好配置 & 静默时段<br/>(SQLite KV)"] --> Engine
-    Focus["客户端活跃焦点上报<br/>(active_conversation_id, app_focused)"] --> Engine
-    Engine --> Gate["5 重防骚扰闸门<br/>1. 语义分级<br/>2. 前台聚焦抑制<br/>3. Collapse/Dedupe 合并<br/>4. 滑动窗口冷却<br/>5. 静默时段"]
-    Gate --> I18n["Core 9 语言本地化渲染<br/>(zh-Hans/zh-Hant/en/ja/ko/de/es/fr/ru)"]
-    I18n --> Store["SQLite 统一收件箱<br/>(notification_item)"]
-    I18n --> Dispatch["分发决策指令<br/>(should_alert_os, collapse_key, sound)"]
-    Dispatch --> ThinClients["各端极薄 OS 投递器<br/>macOS/iOS UNUserNotificationCenter<br/>Android NotificationCompat<br/>Web Notification API"]
+    Sources["产生通知的地方<br/>会话结束 / 等待批准或回答 / 无法继续<br/>协作任务 / 自动化 / 连接电脑上的回复"] --> Engine["Core 收件箱<br/>(nola-modules::notifications)"]
+    Prefs["三个开关与免打扰时段"] --> Engine
+    Engine -->|"变更序列里的 notifications"| Client["客户端"]
+    Client -->|"notifications_take：正在看的会话、<br/>已显示的通知、上次取到的时间"| Engine
+    Engine -->|"要显示的、要撤回的、角标数字"| Client
+    Client --> System["系统通知"]
 ```
 
-- **Rust Core 负责全部决策**：是否写入收件箱、是否触发 OS 系统推送、是否响铃、按什么 `collapse_key` 替换旧通知、如何合并计数、以及 9 语言标题/正文渲染。
-- **客户端只做两件事**：
-  1. 从 Core 读取统一收件箱列表与未读数（`notifications_list` / `/api/notifications`），并调用 `notifications_mark_read` 同步已读状态；
-  2. 收到 Core 下发的 `NotificationDispatchDirective` 且 `should_alert_os == true` 时，直接用 `collapse_key` 作为系统通知标识符调用平台 API 展示，不再自行拼文案、不再维护本地 JSON 历史库。
+- **Core**：记录事件、合并、排除正在看的会话、处理免打扰、写好 14 种语言的标题和正文，并决定是否出声。
+- **客户端**：听到 `notifications` 变化后调用 `notifications_take`，把返回的通知交给系统，撤回已处理的，更新角标。点开通知时标为已读并打开会话。
+- **只属于这台设备的开关**只有一个：“在这台设备上显示通知”。它跟随系统权限，不影响收件箱和其他设备。
+
+| 客户端 | 接入位置 |
+| --- | --- |
+| macOS、iOS | `shared/apple/Protocol/AppleNotices.swift` |
+| Android | `apps/android/.../notifications/CoreNotices.kt` |
+| Web、Windows | `apps/web/frontend/src/lib/notifications.ts`、`App.svelte` |
+
+未读通知列在各端的“活动”页里，没有另外的通知中心。
 
 ---
 
@@ -64,7 +57,7 @@ Nola 的通知系统采用 **严格白名单（Allowlist-Only）** 策略：只�
 | **被动数据源扫描与维护** | 联系人/生日扫描、常规提醒事项镜像、文档索引、记忆后台整理 | 后台基础设施维护，无需打扰用户 |
 | **对话过程与低噪声事件** | 普通短回复（< 15s）、子代理分派（`delegation_accepted`）、工具步骤进度、用户主动取消（`cancelled`） | 仅在聊天时间线与活动页可见，绝不弹系统通知 |
 
-> **历史清理要求**：随 Core 通知引擎落地，彻底移除旧版 iOS/macOS 中由 `Scheduler.swift` / `RulesEngine.swift` 主动扫描 HealthKit 步数与系统日历节日发通知的逻辑，并将 `enableStepReminders` / `aggregateCalendarNotifications` 等遗留开关从设置页下线。
+> iPhone 早期版本每天早上扫描日历、生日和步数并发提醒，连同 `enableStepReminders`、`aggregateCalendarNotifications`、通知频率等开关已经删除。需要这类提醒时，可以建一个定时任务。
 
 ### 3.2 四级重要性分级（仅白名单事件可进入）
 
@@ -72,101 +65,50 @@ Nola 的通知系统采用 **严格白名单（Allowlist-Only）** 策略：只�
 
 | 等级 (`tier`) | 白名单事件 (`NotificationKind`) | 默认 OS 弹窗 | 默认提示音 | 写入收件箱 | 冷却与合并策略 |
 | --- | --- | --- | --- | --- | --- |
-| **`critical`** | 权限审批待确认（`approval_required`）、工具提问待回答（`question_pending`）、阻塞需要人工介入（`run_blocked`） | **开启**（仅当非当前聚焦会话） | **开启**（静默时段可配置静音） | 是 | 同会话同请求幂等去重；不因全局速率上限丢弃 |
-| **`actionable`** | 多代理编排分支就绪待合并（`orchestration_ready_to_merge`）、后台长任务失败（`run_failed`）、用户显式创建的自动化执行失败（`automation_failed`） | **开启**（仅当非当前聚焦会话） | **关闭（静默横幅）** | 是 | 按 `collapse_key` 覆盖合并；同会话 60s 冷却 |
+| **`critical`** | 权限审批待确认（`approval_required`）、工具提问待回答（`question_pending`）、阻塞需要人工介入（`run_blocked`） | **开启**（不在看该会话时） | **开启**（静默时段可配置静音） | 是 | 同会话同请求幂等去重；不因全局速率上限丢弃 |
+| **`actionable`** | 多代理编排分支就绪待合并（`orchestration_ready_to_merge`）、后台长任务失败（`run_failed`）、用户显式创建的自动化执行失败（`automation_failed`） | **开启**（不在看该会话时） | **关闭（静默横幅）** | 是 | 按 `collapse_key` 覆盖合并；同会话 60s 冷却 |
 | **`digest`** | 后台长任务完成（耗时 ≥ 15s，`long_turn_completed`）、多代理编排全部完成（`orchestration_completed`）、用户显式创建且勾选提醒的自动化完成（`automation_completed`） | **默认关闭**（仅入收件箱；用户可开启聚合推送） | 关闭 | 是 | 60s 聚合窗口合并为单条摘要（如「3 项后台任务已完成」） |
 | **`silent`** | 普通短回复（< 15s）、子代理分派（`delegation_accepted`）、中间工具/步骤进度、用户主动取消（`cancelled`） | **永不弹窗** | 关闭 | 否（仅聊天/活动时间线可见） | 不产生通知记录 |
 
 ---
 
-## 4. 五重防骚扰决策管线（Anti-Spam Pipeline）
+## 4. 怎样避免打扰
 
-每条候选通知进入 Rust Core 后，按严格顺序通过以下 5 道闸门：
+1. **分级**：`silent` 不记录。某一级被关掉后不再提醒，但仍列在“活动”里。
+2. **正在看的会话**：客户端每次调用都带上屏幕上的会话（`shown_conversation_id`），该会话的通知直接算已读，不提醒。开始下一条消息或打开会话，也会把它的通知标为已读。
+3. **合并**：同一件事（`dedupe_key`）只记一次；同一会话或同一自动化的后续结果更新原来那条并累加数量，系统里的旧通知被同一标识替换。
+4. **间隔**：合并后的通知在 60 秒内不重复提醒；非紧急的提醒每分钟最多两条。
+5. **免打扰**：时段内只显示需要处理的事，并且不出声。自动化照常运行。
 
-1. **语义等级过滤（Tier Gate）**
-   - `silent` 直接丢弃；
-   - 若用户关闭总开关或关闭对应 `tier` 开关，则 `should_alert_os = false`（`critical`/`actionable`/`digest` 仍保留在收件箱，不丢重要结果）。
-2. **前台聚焦抑制（Foreground Focus Guard）**
-   - 客户端在切换会话或前后台切换时上报轻量焦点状态（`app_focused: bool`、`active_conversation_id: Option<String>`，带 90s TTL）；
-   - 若 `app_focused == true` 且事件归属 `active_conversation_id`，直接抑制 OS 弹窗与提示音（`should_alert_os = false`），用户已在页面内看到实时状态。
-3. **幂等去重与 Collapse 合并（Dedupe & Collapse）**
-   - 相同 `dedupe_key`（如 `approval:<request_id>`）完全幂等，不重复入箱也不重复推送；
-   - 相同 `collapse_key`（如 `conv:<conversation_id>:completion`、`orch:<run_id>`、`auto:<automation_id>`）在活跃未读记录存在时，**原地更新**该记录的 `count += 1`、`updated_at_ms` 与聚合文案，并用同一 `collapse_key` 替换 OS 通知中心里的旧条目（macOS/iOS 传相同 `UNNotificationRequest.identifier`，Android 传相同 `tag`/`id`，Web 传相同 `Notification` `tag`）。
-4. **滑动窗口冷却（Per-Scope & Global Cooldown）**
-   - 同一 `collapse_key` 在冷却期内（默认 60 秒）只静默更新收件箱计数，不再次触发 OS 弹窗与响铃；
-   - 全局非 `critical` 推送每分钟上限默认 2 条，超出部分自动降级为 `should_alert_os = false`（仅入箱）。
-5. **静默时段（Quiet Hours）**
-   - 支持按用户本地时区配置静默时段（如 `22:00`–`08:00`，默认关闭，用户可一键开启）；
-   - 静默时段内所有非 `critical` 通知自动降级为静默入箱；`critical` 通知可选择静音展示或穿透。
+连接电脑上的回复结束时，由提出请求的那台设备的 Core 记录通知，所以手机和 Mac 都会听到。
 
 ---
 
-## 5. 9 语言本地化契约（Core i18n）
+## 5. 语言
 
-- 收件箱持久化结构保存**语言无关的语义负载** + **按需渲染的本地化文本**：
-  ```rust
-  pub struct NotificationRecord {
-      pub id: String,
-      pub kind: NotificationKind,
-      pub tier: NotificationTier,
-      pub dedupe_key: String,
-      pub collapse_key: String,
-      pub conversation_id: Option<String>,
-      pub run_id: Option<String>,
-      pub count: u32,
-      pub params: BTreeMap<String, String>, // e.g. { "title": "重构支付模块", "count": "3" }
-      pub is_read: bool,
-      pub created_at_ms: i64,
-      pub updated_at_ms: i64,
-  }
-  ```
-- Rust Core 内置完整的 **9 语言**（`zh-Hans`、`zh-Hant`、`en`、`ja`、`ko`、`de`、`es`、`fr`、`ru`）通知模板渲染器 `render_notification(kind, count, params, locale) -> (title, body)`：
-  - 切换应用语言后，历史收件箱列表会**即时按新语言重新渲染**，不再永久残留创建时的旧语言英文文案；
-  - 单元测试强制校验 9 种语言对全部 `NotificationKind`（单条 & 聚合多条）100% 覆盖且占位符一致。
+收件箱保存事件类型、数量和参数，不保存写好的句子。Core 在读取时按请求的语言生成 14 种语言的标题与正文，切换语言后旧通知也随之变化。设置页的文案在 `shared/localization/notices.json`，各端共用。
 
 ---
 
-## 6. 统一跨端接口与数据模型
+## 6. 接口
 
-### 6.1 Core 偏好配置 (`NotificationPreferences`)
+| 操作 | Web/HTTP | Daemon / C ABI / JNI |
+| --- | --- | --- |
+| 取要显示与要撤回的通知 | `POST /api/notifications/take` | `notifications_take` |
+| 查询收件箱 | `GET /api/notifications` | `notifications_list` |
+| 标为已读（一条、一个会话或全部） | `POST /api/notifications/read` | `notifications_mark_read` |
+| 删除、清空 | `DELETE /api/notifications/{id}`、`POST /api/notifications/clear` | `notifications_delete`、`notifications_clear` |
+| 读取、修改偏好 | `GET`、`PATCH /api/notifications/preferences` | `notifications_preferences_get`、`notifications_preferences_patch` |
+
+`notifications_take` 的请求带 `since_ms`（上次返回的 `until_ms`）、`shown_conversation_id`、`showing`（系统里还在显示的标识）和 `locale`；返回 `alerts`、`withdrawn`、`until_ms`、`unread_count` 和 `badge`。`badge` 只计算没有被关掉的级别。
+
+偏好只有三个级别开关和免打扰时段：
 
 ```json
 {
-  "enabled": true,
-  "tiers": {
-    "critical": true,
-    "actionable": true,
-    "digest": false
-  },
-  "sound_for_critical": true,
-  "long_task_threshold_secs": 15,
-  "cooldown_secs": 60,
-  "max_alerts_per_minute": 2,
-  "quiet_hours": {
-    "enabled": false,
-    "start_hour": 22,
-    "end_hour": 8,
-    "allow_critical": true
-  }
+  "tiers": { "critical": true, "actionable": true, "digest": false },
+  "quiet_hours": { "enabled": false, "start_hour": 22, "end_hour": 8 }
 }
 ```
 
-### 6.2 统一 API（WebHost HTTP + Daemon/FFI 同构）
-
-| 操作 | Web/HTTP | Daemon / C ABI / JNI FFI |
-| --- | --- | --- |
-| 查询收件箱与未读数 | `GET /api/notifications?locale=...&unread_only=...&limit=...` | `notifications_list` |
-| 标记已读 / 全部已读 | `POST /api/notifications/read` | `notifications_mark_read` |
-| 删除 / 清空收件箱 | `DELETE /api/notifications/{id}` / `POST /api/notifications/clear` | `notifications_delete` / `notifications_clear` |
-| 读取/更新通知偏好 | `GET /api/notifications/preferences` / `PATCH /api/notifications/preferences` | `notifications_preferences_get` / `notifications_preferences_patch` |
-| 上报客户端焦点（防前台打扰） | `POST /api/notifications/focus` | `notifications_report_focus` |
-
----
-
-## 7. 实施分阶段路线
-
-1. **阶段 1（Rust Core 收口）**：实现 `nola_modules::notifications`（SQLite 收件箱、5 重防骚扰决策引擎、9 语言模板渲染与单测），暴露 WebHost + Daemon/FFI 统一接口，并在 `run_turn` / `core_agent_turn` / `orchestrator` / `automations` / `InteractionHub` 接入统一事件发射。
-2. **阶段 2（各端薄适配与旧代码清理）**：
-   - macOS：用 Core 接口替换 `MacNotificationHistoryRepository` 与 `MacRunNotificationService` 硬编码英文逻辑；
-   - Web/Windows：接入 `GET/PATCH /api/notifications/*` 与 SSE `notification_dispatch`（带 `tag: collapse_key`），在设置页提供分级/冷却/静默时段控制；
-   - iOS / Android：对接统一 FFI/Daemon 通知接口与 `collapse_key` 覆盖投递。
+旧版本的总开关 `enabled` 仍可读取，但不再起作用。

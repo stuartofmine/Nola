@@ -174,14 +174,13 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 
 ## Application 顶层命令 tag
 
-由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 219 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
+由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 218 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
 
 | wire tag | 类别 |
 | --- | --- |
 | `abandon_prepared_remote_submission` | 修改 |
 | `accept_remote_run_context_usage` | 修改 |
 | `accept_remote_submission_receipt` | 修改 |
-| `ack_automation_notification` | 修改 |
 | `active_run` | 读取 |
 | `adopt_observed_remote_run` | 修改 |
 | `answering_for_paired_computer` | 读取 |
@@ -297,7 +296,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `notifications_mark_read` | 修改 |
 | `notifications_preferences_get` | 读取 |
 | `notifications_preferences_patch` | 修改 |
-| `notifications_report_focus` | 修改 |
+| `notifications_take` | 修改 |
 | `observe_automation_execution` | 读取 |
 | `observe_automation_worker` | 读取 |
 | `open_assistant_journal_snapshot` | 修改 |

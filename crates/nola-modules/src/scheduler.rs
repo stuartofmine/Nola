@@ -1321,9 +1321,7 @@ fn execute_automation_turn(
                 run_id: Some(occurrence_id.clone()),
                 params: notif_params,
                 duration_secs: None,
-                source_tag: None,
             },
-            None,
         );
     }
 
