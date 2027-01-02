@@ -976,12 +976,11 @@ def audit_shipped_tool_names() -> list[str]:
             source = path.read_text(encoding="utf-8")
             for match in re.finditer(r'ToolSchema\s*\{[^}]*?name:\s*"([\w.-]+)"', source, re.DOTALL):
                 host_ids.add(match.group(1).lower().replace("-", "_"))
-    rooms_peers_path = ROOT / "crates/nola-modules/src/rooms_peers.rs"
-    if not rooms_peers_path.is_file():
-        return ["tool names: missing crates/nola-modules/src/rooms_peers.rs"]
-    rooms_peers = rooms_peers_path.read_text(encoding="utf-8")
+    roles_path = ROOT / "crates/nola-modules/src/expert_roles.rs"
+    if not roles_path.is_file():
+        return ["tool names: missing crates/nola-modules/src/expert_roles.rs"]
     expert_tools: set[str] = set()
-    for tools_block in re.findall(r'"suggested_tools"\s*:\s*\[([^\]]*)\]', rooms_peers, re.DOTALL):
+    for tools_block in re.findall(r'&\[("[^\]]*")\]', roles_path.read_text(encoding="utf-8")):
         expert_tools.update(re.findall(r'"([\w.-]+)"', tools_block))
     device = (ROOT / "apps/ios/Services/AgentCoreToolCatalog.swift").read_text(encoding="utf-8")
     android = (ROOT / "apps/android/app/src/main/java/com/nola/core/AgentCoreToolPolicy.kt").read_text(encoding="utf-8")
