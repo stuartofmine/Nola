@@ -14,13 +14,13 @@
         return () => clearTimeout(timer);
     });
     function press() {
-        if (asked || disabled) return;
+        if (disabled) return;
         asked = true; pressed = performance.now();
         if (!loading) refresh();
     }
 </script>
 
-<button type="button" class="refresh-button" bind:this={element} {disabled} aria-disabled={disabled || asked} aria-busy={asked}
+<button type="button" class="refresh-button" bind:this={element} {disabled} aria-disabled={disabled || loading} aria-busy={asked}
     aria-label={name} title={name} onclick={press}>
     <span class:pending={asked}><PrototypeIcon name="refresh" size={16} /></span>
     {#if asked}<span class="spinner" aria-hidden="true"></span>{/if}

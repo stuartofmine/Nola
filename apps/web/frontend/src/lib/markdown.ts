@@ -1,4 +1,3 @@
-import { excerptLinkPattern } from './corePresentationPolicy.ts';
 import { safeExternalHttpUrl } from './safeUrl.ts';
 import { Lexer, Marked, Tokenizer } from 'marked';
 import type { Links, Token, Tokens, TokenizerExtension } from 'marked';
@@ -115,25 +114,6 @@ function matchInlineMath(src: string, offset: number): { raw: string; text: stri
         }
     }
     return null;
-}
-
-// Keep conversation previews plain text without exposing TeX delimiters.
-export function mathPreviewText(raw: string): string {
-    const source = raw.replace(/\$\$([\s\S]*?)\$\$/g, '\\[$1\\]');
-    let result = '';
-    let cursor = 0;
-    for (const { index } of source.matchAll(MATH_OPENERS)) {
-        if (index < cursor) continue;
-        const math = matchInlineMath(source, index);
-        if (!math) continue;
-        result += source.slice(cursor, index) + math.text.replace(/\\([A-Za-z]+)/g, (raw, name) => {
-            if (Object.hasOwn(MATH_GREEK, name)) return MATH_GREEK[name];
-            if (Object.hasOwn(MATH_SYMBOLS, name)) return MATH_SYMBOLS[name];
-            return raw;
-        });
-        cursor = index + math.raw.length;
-    }
-    return result + source.slice(cursor);
 }
 
 const mathBlockExtension: TokenizerExtension = {
@@ -1809,20 +1789,4 @@ export function isInlineReferenceLink(href: string | undefined, children: Inline
     if (!href || !/^https?:/i.test(href)) return false;
     const label = inlineText(children, '').trim();
     return Boolean(label) && /^(?:\[\s*(?:\d{1,3}|source|ref(?:\s*\d{1,3})?)\s*\]|\d{1,3}|source|ref(?:\s*\d{1,3})?)$/i.test(label);
-}
-
-const excerptLink = new RegExp(excerptLinkPattern, 'g');
-
-export function stripMarkdownPreview(raw: string): string {
-    return mathPreviewText(raw.slice(0, 640))
-        .replace(/```[\w-]*\n?/g, ' ')
-        .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/gm, ' ')
-        .replace(/\|/g, ' ')
-        .replace(excerptLink, '$1')
-        .replace(/`([^`]+)`/g, '$1')
-        .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, '')
-        .replace(/[*_~]+/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 240);
 }
