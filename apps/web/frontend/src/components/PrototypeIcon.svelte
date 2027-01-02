@@ -6,9 +6,11 @@
     import back from '../../../../../assets/icons/back.svg?raw';
     import bell from '../../../../../assets/icons/bell.svg?raw';
     import bolt from '../../../../../assets/icons/bolt.svg?raw';
+    import book from '../../../../../assets/icons/book.svg?raw';
     import bot from '../../../../../assets/icons/bot.svg?raw';
     import brain from '../../../../../assets/icons/brain.svg?raw';
     import calendar from '../../../../../assets/icons/calendar.svg?raw';
+    import chart from '../../../../../assets/icons/chart.svg?raw';
     import chat from '../../../../../assets/icons/chat.svg?raw';
     import check from '../../../../../assets/icons/check.svg?raw';
     import checkCircle from '../../../../../assets/icons/check-circle.svg?raw';
@@ -18,6 +20,7 @@
     import clock from '../../../../../assets/icons/clock.svg?raw';
     import close from '../../../../../assets/icons/close.svg?raw';
     import cloud from '../../../../../assets/icons/cloud.svg?raw';
+    import code from '../../../../../assets/icons/code.svg?raw';
     import copy from '../../../../../assets/icons/copy.svg?raw';
     import data from '../../../../../assets/icons/data.svg?raw';
     import edit from '../../../../../assets/icons/edit.svg?raw';
@@ -34,9 +37,11 @@
     import goal from '../../../../../assets/icons/goal.svg?raw';
     import heart from '../../../../../assets/icons/heart.svg?raw';
     import host from '../../../../../assets/icons/host.svg?raw';
+    import image from '../../../../../assets/icons/image.svg?raw';
     import info from '../../../../../assets/icons/info.svg?raw';
     import link from '../../../../../assets/icons/link.svg?raw';
     import lock from '../../../../../assets/icons/lock.svg?raw';
+    import mail from '../../../../../assets/icons/mail.svg?raw';
     import models from '../../../../../assets/icons/models.svg?raw';
     import offline from '../../../../../assets/icons/offline.svg?raw';
     import moon from '../../../../../assets/icons/moon.svg?raw';
@@ -73,9 +78,11 @@
         back,
         bell,
         bolt,
+        book,
         bot,
         brain,
         calendar,
+        chart,
         chat,
         check,
         'check-circle': checkCircle,
@@ -85,6 +92,7 @@
         clock,
         close,
         cloud,
+        code,
         copy,
         data,
         edit,
@@ -101,9 +109,11 @@
         goal,
         heart,
         host,
+        image,
         info,
         link,
         lock,
+        mail,
         models, offline,
         moon,
         more,
@@ -132,10 +142,11 @@
         warning,
         wrap,
     };
-    let {name, size = 20}: {name: keyof typeof icons; size?: number} = $props();
+    /** Core names an icon too. One that this page does not know stays empty. */
+    let {name, size = 20}: {name: keyof typeof icons | (string & {}); size?: number} = $props();
 </script>
 <!-- Only repository-owned SVG source assets; labels belong to the containing control. -->
-<span class="prototype-icon" style:width={`${size}px`} style:height={`${size}px`} aria-hidden="true">{@html icons[name]}</span>
+<span class="prototype-icon" style:width={`${size}px`} style:height={`${size}px`} aria-hidden="true">{@html icons[name as keyof typeof icons] ?? ''}</span>
 <style>
     .prototype-icon { display: inline-flex; flex-shrink: 0; vertical-align: middle; }
     .prototype-icon :global(svg) { width: 100%; height: 100%; }

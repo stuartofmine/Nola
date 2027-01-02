@@ -181,8 +181,4 @@ impl BotCapabilities {
     pub fn allows_mcp(&self, server: &str) -> bool {
         self.mcp.as_ref().is_none_or(|ids| ids.contains(server))
     }
-
-    pub fn allows_skill(&self, id: &str) -> bool {
-        self.skills.as_ref().is_none_or(|ids| ids.contains(id))
-    }
 }

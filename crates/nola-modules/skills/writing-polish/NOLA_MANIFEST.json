@@ -1,0 +1,7 @@
+{
+  "id": "writing-polish",
+  "summary": "Clear, concise editing and tone refinement for documents and messages",
+  "category": "communication",
+  "source": {"project": "Nola", "license": "AGPL-3.0-only"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"]
+}

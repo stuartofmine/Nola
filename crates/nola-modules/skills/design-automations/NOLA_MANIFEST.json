@@ -1,0 +1,12 @@
+{
+  "id": "design-automations",
+  "summary": "Design, test, enable, or explain scheduled and event-driven automations",
+  "category": "planning-automation",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "required_tools": ["automation_manage"],
+  "optional_tools": ["memory_search"],
+  "permissions": ["automation.persist.confirm", "automation.side_effect.confirm"],
+  "validation": ["representative dry-run", "persisted automation and run-history reconciliation"],
+  "recommended_handoffs": ["plan-schedule-tasks"]
+}

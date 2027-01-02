@@ -1689,8 +1689,7 @@ struct MacApplicationStartupGate<Content: View>: View {
             ready = startupFailure == nil
             if startupFailure == nil {
                 Task.detached(priority: .utility) {
-                    MacBuiltInSkillRegistry.removeFormerRouter()
-                    try? MacBuiltInSkillRegistry.synchronizeCatalog(store: port)
+                    MacFormerSkillRouter.remove()
                 }
             }
         }

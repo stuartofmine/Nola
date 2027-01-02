@@ -2,7 +2,10 @@ export type CapabilityMode = 'skills' | 'mcp';
 export type Capability = Record<string, unknown> & { name?: string; display_name?: string; server_id?: string; revision?: number; enabled?: boolean;
     /** Core's translations of built-in text the user has not changed. */
     localized?: { display_name?: Record<string, string>; summary?: Record<string, string> } };
-export type CapabilitySettings = { skills: Capability[]; mcp_servers: Capability[]; skill_settings_backup_key?: string | null };
+/** Core names the kinds of Skills and puts them in order. */
+export type SkillKind = { id: string; icon: string; title: Record<string, string> };
+export type CapabilitySettings = { skills: Capability[]; mcp_servers: Capability[]; skill_settings_backup_key?: string | null;
+    skill_categories?: SkillKind[]; removed_built_in_skills?: number };
 export type ExecutionBackendSummary = { id: string; display_name: string; capabilities: { supports_permission_bridge: boolean } };
 export type CapabilitySnapshot = CapabilitySettings & { execution_backends: ExecutionBackendSummary[] };
 
@@ -20,9 +23,9 @@ export function capabilitySnapshot(value: unknown): CapabilitySnapshot {
         throw new CapabilityValidationError('capability.loadFailed');
     }
     // Hosts predating view=capabilities may return the full settings response.
-    const { skills, mcp_servers, skill_settings_backup_key, execution_backends } = value as CapabilitySnapshot;
+    const { skills, mcp_servers, skill_settings_backup_key, skill_categories = [], removed_built_in_skills = 0, execution_backends } = value as CapabilitySnapshot;
     return {
-        skills, mcp_servers, skill_settings_backup_key,
+        skills, mcp_servers, skill_settings_backup_key, skill_categories, removed_built_in_skills,
         execution_backends: execution_backends.map(({ id, display_name, capabilities }) => ({
             id, display_name, capabilities: { supports_permission_bridge: capabilities.supports_permission_bridge },
         })),
@@ -106,22 +109,8 @@ export function capabilityCatalog(item: Capability) {
     });
 }
 
-const categories = [
-    'documents', 'data-analysis', 'design-presentations', 'communication',
-    'planning-automation', 'knowledge-research', 'workspace', 'custom',
-];
-export function capabilitySections(entries: { item: Capability; index: number }[], mode: CapabilityMode) {
-    const groups = mode === 'mcp' ? ['mcp'] : categories;
-    return groups.map(id => ({ id, titleKey: `capability.category.${id}`, entries: entries.filter(({ item }) => {
-        if (mode === 'mcp') return true;
-        const category = builtin(item) && categories.some(key => key === item.category_id) ? item.category_id : 'custom';
-        return category === id;
-    }).sort((a, b) => Number(builtin(b.item)) - Number(builtin(a.item)) || capabilityName(a.item).localeCompare(capabilityName(b.item))) }))
-        .filter(group => group.entries.length > 0);
-}
-
-export function restoredSkill(item: Capability): Capability {
-    if (!builtin(item) || typeof item.default_content !== 'string') throw new CapabilityValidationError('capability.noDefaultContent');
-    // Restoring instructions is not permission to re-enable a disabled skill.
-    return { ...item, content: item.default_content };
+/** The entries by kind. An older host sends no kinds, and then everything is one group. */
+export function skillSections<T extends { item: Capability }>(entries: T[], kinds: SkillKind[]) {
+    const kindOf = ({ item }: T) => kinds.find(kind => kind.id === item.category_id);
+    return [...kinds, undefined].map(kind => ({ kind, entries: entries.filter(entry => kindOf(entry) === kind) })).filter(group => group.entries.length > 0);
 }

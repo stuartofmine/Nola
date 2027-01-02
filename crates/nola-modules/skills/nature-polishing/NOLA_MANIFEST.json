@@ -1,0 +1,11 @@
+{
+  "id": "nature-polishing",
+  "summary": "Polish or translate academic prose without overstating the evidence",
+  "category": "knowledge-research",
+  "source": {"project": "nature-skills", "commit": "8d674eb50454d4b49d3e0be625a121ad4863840b", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "required_tools": ["read_file"],
+  "optional_tools": ["write_file"],
+  "permissions": ["filesystem.read", "filesystem.write.confirm"],
+  "validation": ["meaning preservation audit", "style and overclaim audit", "tool:read_file reopen the final polished text after all edits"]
+}

@@ -38,6 +38,8 @@ struct MacAutomationCenterView: View {
     @State private var presentsEditor = false
     @State private var pendingAuthorizationAutomation: MacAutomation?
     @State private var authorizingAutomation: MacAutomation?
+    /// Tells the names of the Skills that tasks use.
+    @State private var skills: AppleSkillLibrary?
     private var searchText: String {
         get { navigation.searchText }
         nonmutating set { navigation.searchText = newValue }
@@ -156,6 +158,8 @@ struct MacAutomationCenterView: View {
             store.reloadFromStore()
         }
         .onCoreChange([.automations]) { store.reloadFromStore() }
+        .onCoreChange([.capabilities]) { Task { await loadSkills() } }
+        .task { await loadSkills() }
         .animation(.easeOut(duration: 0.18), value: store.errorMessage)
     }
 
@@ -294,6 +298,10 @@ struct MacAutomationCenterView: View {
         }
     }
 
+    private func loadSkills() async {
+        skills = await Task.detached(priority: .userInitiated) { try? MacApplicationPort.shared.skillLibrary(workspace: nil) }.value
+    }
+
     private func metadataLabel(_ title: String, symbol: String) -> some View {
         Label(title, systemImage: symbol).lineLimit(1).padding(.horizontal, 8).padding(.vertical, 5)
             .background(Color.primary.opacity(0.035), in: Capsule())
@@ -302,7 +310,7 @@ struct MacAutomationCenterView: View {
     @ViewBuilder
     private func metadataItems(_ automation: MacAutomation) -> some View {
         if let format = automation.format, format != .agent { metadataLabel(format.title, symbol: format.symbol) }
-        if let skillID = automation.skillID { metadataLabel(skillID.localizedTitle, symbol: "sparkles") }
+        ForEach(automation.skillIDs ?? [], id: \.self) { id in metadataLabel(skills?.skills.first { $0.id == id }?.title ?? id, symbol: "sparkles") }
         if let dependencies = automation.dataDependencyDescription { metadataLabel(dependencies, symbol: "square.stack.3d.up") }
         if automation.effectiveRunWhenDataChanges { metadataLabel(autoText("On data change"), symbol: "bolt.fill") }
         if let channel = automation.notifyChannelId?.trimmingCharacters(in: .whitespacesAndNewlines), !channel.isEmpty {
@@ -518,8 +526,8 @@ private struct MacAutomationEditor: View {
     @State private var timeoutMinutes: String
     @State private var retryCount: String
     @State private var runWhenDataChanges: Bool
-    @State private var selectedSkillID: MacBuiltInSkillID?
-    @State private var activeSkills: [MacBuiltInSkillDescriptor] = []
+    @State private var selectedSkillIDs: [String]
+    @State private var library: AppleSkillLibrary?
     @State private var skillLoadError: String?
     @State private var initialEditorValues: [String]?
     @State private var showsDiscardConfirmation = false
@@ -556,7 +564,7 @@ private struct MacAutomationEditor: View {
         _timeoutMinutes = State(initialValue: String(automation?.effectiveTimeoutMinutes ?? 30))
         _retryCount = State(initialValue: String(automation?.effectiveRetryCount ?? 0))
         _runWhenDataChanges = State(initialValue: automation?.effectiveRunWhenDataChanges ?? false)
-        _selectedSkillID = State(initialValue: automation?.skillID)
+        _selectedSkillIDs = State(initialValue: automation?.skillIDs ?? [])
     }
 
     var body: some View {
@@ -572,9 +580,15 @@ private struct MacAutomationEditor: View {
                 TextField(autoText("Name"), text: $name).focused($nameFocused)
                 Picker(autoText("Type"), selection: $format) { ForEach(formatOptions) { Text($0.title).tag($0) } }
                 TextField(autoText("Task instructions"), text: $prompt, axis: .vertical).lineLimit(4...10)
-                Picker(autoText("Skill"), selection: $selectedSkillID) {
-                    Text(autoText("Automatic")).tag(Optional<MacBuiltInSkillID>.none)
-                    ForEach(activeSkills) { Text($0.title).tag(Optional($0.id)) }
+                LabeledContent(autoText("Skill")) {
+                    Menu(selectedSkillIDs.isEmpty ? autoText("Automatic") : selectedSkillIDs.map(skillTitle).formatted(.list(type: .and))) {
+                        ForEach(library?.usable ?? [], id: \.kind.id) { group in
+                            Section(group.kind.name) { ForEach(group.skills) { Toggle($0.title, isOn: picks($0.id)) } }
+                        }
+                        // One that is switched off or gone can still be taken out of the task.
+                        let listed = Set((library?.usable ?? []).flatMap(\.skills).map(\.id))
+                        ForEach(selectedSkillIDs.filter { !listed.contains($0) }, id: \.self) { Toggle(skillTitle($0), isOn: picks($0)) }
+                    }.lineLimit(1).fixedSize(horizontal: false, vertical: true)
                 }
                 if let skillLoadError { Label(skillLoadError, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(MacDesignColor.warning) }
                 Picker(autoText("Frequency"), selection: $frequency) {
@@ -667,7 +681,8 @@ private struct MacAutomationEditor: View {
         .task {
             if initialEditorValues == nil { initialEditorValues = editorValues }
             do {
-                activeSkills = try await Task.detached(priority: .userInitiated) { try MacBuiltInSkillRegistry.activeDescriptors() }.value
+                let folder = workspacePath
+                library = try await Task.detached(priority: .userInitiated) { try MacApplicationPort.shared.skillLibrary(workspace: folder) }.value
                 skillLoadError = nil
             } catch { skillLoadError = error.localizedDescription }
             guard existing == nil else { return }
@@ -703,7 +718,7 @@ private struct MacAutomationEditor: View {
             createdAt: existing?.createdAt ?? .now, contextSources: contextSources,
             webSourceIDs: selectedWebSourceIDs.intersection(webSourceStore.sources.filter(\.isEnabled).map(\.id)),
             maximumDataAgeMinutes: Int(maximumDataAge) ?? 60, timeoutMinutes: Int(timeoutMinutes) ?? 30,
-            retryCount: Int(retryCount) ?? 0, runWhenDataChanges: runWhenDataChanges, skillID: selectedSkillID,
+            retryCount: Int(retryCount) ?? 0, runWhenDataChanges: runWhenDataChanges, skillIDs: selectedSkillIDs.isEmpty ? nil : selectedSkillIDs,
             format: format, cron: frequency == .customCron && !trimmedCron.isEmpty ? trimmedCron : nil,
             notifyChannelId: trimmedChannel.isEmpty ? nil : trimmedChannel, approvedCapabilities: orderedCapabilities,
             authorizationApproved: canPreserveAuthorization,
@@ -733,7 +748,15 @@ private struct MacAutomationEditor: View {
          approvedCapabilities.map(\.rawValue).sorted().joined(separator: ","),
          contextSources.map { String(describing: $0) }.sorted().joined(separator: ","),
          selectedWebSourceIDs.map(\.uuidString).sorted().joined(separator: ","),
-         maximumDataAge, timeoutMinutes, retryCount, String(runWhenDataChanges), selectedSkillID.map { String(describing: $0) } ?? ""]
+         maximumDataAge, timeoutMinutes, retryCount, String(runWhenDataChanges), selectedSkillIDs.joined(separator: ",")]
+    }
+
+    private func skillTitle(_ id: String) -> String { library?.skills.first { $0.id == id }?.title ?? id }
+    private func picks(_ id: String) -> Binding<Bool> {
+        Binding(get: { selectedSkillIDs.contains(id) }, set: { on in
+            selectedSkillIDs.removeAll { $0 == id }
+            if on { selectedSkillIDs.append(id) }
+        })
     }
 
     private var hasUnsavedChanges: Bool { initialEditorValues.map { $0 != editorValues } ?? false }

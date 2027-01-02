@@ -7,6 +7,7 @@ use std::path::Path;
 use nola_store::{Store, StoreError};
 use nola_types::commands::Text;
 use nola_types::conversation_access::BotCapabilities;
+use nola_types::locale::LOCALE_CODES;
 use nola_types::ToolSpec;
 use serde_json::Value;
 
@@ -145,11 +146,27 @@ impl Lists {
     }
 
     pub fn skills(self, store: &Store, workspace: &Path, home: Option<&Path>, limits: &BotCapabilities) -> Result<String, StoreError> {
-        let skills = crate::skills::try_discover_skills(store, workspace, home, false)?;
-        Ok(self.show(skills.iter().filter(|s| s["id"].as_str().is_some_and(|id| limits.allows_skill(id))).map(|s| {
-            let detail = if s["enabled"] == false { self.toggle(false) } else { field(s, &["description"]) };
-            self.row(field(s, &["id"]), field(s, &["name", "id"]), detail)
-        }), NO_SKILLS))
+        let mut skills = crate::skills::try_discover_skills(store, workspace, home, true)?;
+        skills.retain(|s| s["id"].as_str().is_some_and(|id| crate::skills::allowed(limits, id)));
+        let of = |kind: &Value| skills.iter().filter(|s| if s["source"] == "builtin" { s["category"] == *kind } else { kind == crate::shipped_skills::OWN }).collect::<Vec<_>>();
+        let kinds: Vec<_> = crate::shipped_skills::CATEGORIES.iter().map(|kind| (kind, of(&kind["id"]))).filter(|(_, skills)| !skills.is_empty()).collect();
+        let mut rows = Vec::new();
+        for (kind, skills) in &kinds {
+            for (at, s) in skills.iter().enumerate() {
+                let detail = if s["enabled"] == false { self.toggle(false) } else { self.skill_text(s, "summary", "description") };
+                let row = self.row(field(s, &["id"]), self.skill_text(s, "display_name", "name"), detail);
+                // The name of the kind stands above its first Skill. One kind alone needs no name.
+                if at > 0 || kinds.len() == 1 { rows.push(row); continue; }
+                let gap = if rows.is_empty() { "" } else { "\n" };
+                rows.push(format!("{gap}{}\n{row}", kind["title"][LOCALE_CODES[self.language]].as_str().unwrap_or_default()));
+            }
+        }
+        Ok(self.show(rows, NO_SKILLS))
+    }
+
+    /// A shipped Skill has its name and summary in every language.
+    pub fn skill_text<'a>(&self, skill: &'a Value, text: &str, plain: &str) -> &'a str {
+        skill["localized"][text][LOCALE_CODES[self.language]].as_str().unwrap_or_else(|| field(skill, &[plain, "id"]))
     }
 
     /// Without words, the latest memories. Sensitive ones stay out of the list.

@@ -14,6 +14,7 @@ nonisolated private struct AppleSharedText: Sendable {
     static let modelChoice = load("model-choice")
     static let answering = load("answering")
     static let notices = load("notices")
+    static let skills = load("skills")
 
     private static func load(_ name: String) -> Catalog {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json"),
@@ -144,6 +145,13 @@ nonisolated struct AppleNoticeText: Sendable {
     private let text: AppleSharedText
     init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.notices) }
     func callAsFunction(_ name: String) -> String { text.value("notice." + name, [:]) }
+}
+
+/// Giving a built-in Skill its text back, and bringing removed ones back.
+nonisolated struct AppleSkillWords: Sendable {
+    private let text: AppleSharedText
+    init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.skills) }
+    func callAsFunction(_ name: String) -> String { text.value("skills." + name, [:]) }
 }
 
 nonisolated struct AppleContinuityText: Sendable {

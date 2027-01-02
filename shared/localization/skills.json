@@ -1,0 +1,100 @@
+{
+  "zh-Hans": {
+    "skills.reset": "恢复内置内容",
+    "skills.resetTitle": "恢复内置内容？",
+    "skills.resetBody": "你对这个技能的改动会被替换，开关状态不变。",
+    "skills.restoreRemoved": "恢复已移除的内置技能",
+    "skills.removeBuiltIn": "之后可以在技能列表末尾恢复它。"
+  },
+  "zh-Hant": {
+    "skills.reset": "還原內建內容",
+    "skills.resetTitle": "還原內建內容？",
+    "skills.resetBody": "你對這個技能的改動會被取代，開關狀態不變。",
+    "skills.restoreRemoved": "還原已移除的內建技能",
+    "skills.removeBuiltIn": "之後可以在技能列表末尾還原它。"
+  },
+  "en": {
+    "skills.reset": "Restore built-in content",
+    "skills.resetTitle": "Restore built-in content?",
+    "skills.resetBody": "Your changes to this Skill are replaced. Whether it is on stays the same.",
+    "skills.restoreRemoved": "Restore removed built-in Skills",
+    "skills.removeBuiltIn": "You can restore it later at the end of the Skill list."
+  },
+  "ja": {
+    "skills.reset": "組み込みの内容に戻す",
+    "skills.resetTitle": "組み込みの内容に戻しますか？",
+    "skills.resetBody": "このスキルに加えた変更は元に戻ります。オン・オフの状態は変わりません。",
+    "skills.restoreRemoved": "削除した組み込みスキルを元に戻す",
+    "skills.removeBuiltIn": "あとでスキル一覧の最後から元に戻せます。"
+  },
+  "ko": {
+    "skills.reset": "기본 내용 복원",
+    "skills.resetTitle": "기본 내용을 복원하시겠습니까?",
+    "skills.resetBody": "이 스킬에서 변경한 내용이 대체됩니다. 켜짐 상태는 그대로입니다.",
+    "skills.restoreRemoved": "제거한 기본 제공 스킬 복원",
+    "skills.removeBuiltIn": "나중에 스킬 목록 끝에서 복원할 수 있습니다."
+  },
+  "de": {
+    "skills.reset": "Integrierten Inhalt wiederherstellen",
+    "skills.resetTitle": "Integrierten Inhalt wiederherstellen?",
+    "skills.resetBody": "Ihre Änderungen an diesem Skill werden ersetzt. Ob er eingeschaltet ist, bleibt gleich.",
+    "skills.restoreRemoved": "Entfernte integrierte Skills wiederherstellen",
+    "skills.removeBuiltIn": "Sie können ihn später am Ende der Skill-Liste wiederherstellen."
+  },
+  "es": {
+    "skills.reset": "Restaurar contenido integrado",
+    "skills.resetTitle": "¿Restaurar el contenido integrado?",
+    "skills.resetBody": "Se reemplazan tus cambios en esta habilidad. Seguirá activada o desactivada como está.",
+    "skills.restoreRemoved": "Restaurar habilidades integradas eliminadas",
+    "skills.removeBuiltIn": "Podrás restaurarla más tarde al final de la lista de habilidades."
+  },
+  "fr": {
+    "skills.reset": "Restaurer le contenu intégré",
+    "skills.resetTitle": "Restaurer le contenu intégré ?",
+    "skills.resetBody": "Vos modifications de cette compétence sont remplacées. Son état d’activation ne change pas.",
+    "skills.restoreRemoved": "Restaurer les compétences intégrées supprimées",
+    "skills.removeBuiltIn": "Vous pourrez la restaurer plus tard à la fin de la liste des compétences."
+  },
+  "ru": {
+    "skills.reset": "Восстановить встроенное содержимое",
+    "skills.resetTitle": "Восстановить встроенное содержимое?",
+    "skills.resetBody": "Ваши изменения этого навыка будут заменены. Включён он или нет, останется как есть.",
+    "skills.restoreRemoved": "Вернуть удалённые встроенные навыки",
+    "skills.removeBuiltIn": "Позже его можно вернуть в конце списка навыков."
+  },
+  "pt-BR": {
+    "skills.reset": "Restaurar conteúdo integrado",
+    "skills.resetTitle": "Restaurar o conteúdo integrado?",
+    "skills.resetBody": "Suas alterações nesta habilidade são substituídas. O estado de ativação continua o mesmo.",
+    "skills.restoreRemoved": "Restaurar habilidades integradas removidas",
+    "skills.removeBuiltIn": "Você poderá restaurá-la depois no fim da lista de habilidades."
+  },
+  "ar": {
+    "skills.reset": "استعادة المحتوى المدمج",
+    "skills.resetTitle": "هل تريد استعادة المحتوى المدمج؟",
+    "skills.resetBody": "ستُستبدل تغييراتك على هذه المهارة، وتبقى حالة التفعيل كما هي.",
+    "skills.restoreRemoved": "استعادة المهارات المدمجة التي أُزيلت",
+    "skills.removeBuiltIn": "يمكنك استعادتها لاحقًا من نهاية قائمة المهارات."
+  },
+  "it": {
+    "skills.reset": "Ripristina contenuti predefiniti",
+    "skills.resetTitle": "Ripristinare i contenuti predefiniti?",
+    "skills.resetBody": "Le tue modifiche a questa competenza vengono sostituite. Lo stato di attivazione non cambia.",
+    "skills.restoreRemoved": "Ripristina le competenze integrate rimosse",
+    "skills.removeBuiltIn": "Potrai ripristinarla in seguito alla fine dell’elenco delle competenze."
+  },
+  "hi": {
+    "skills.reset": "अंतर्निहित सामग्री पुनर्स्थापित करें",
+    "skills.resetTitle": "क्या अंतर्निहित सामग्री पुनर्स्थापित करें?",
+    "skills.resetBody": "इस कौशल में आपके बदलाव बदल दिए जाएंगे। यह चालू है या बंद, वह वैसा ही रहेगा।",
+    "skills.restoreRemoved": "हटाए गए बिल्ट-इन कौशल वापस लाएं",
+    "skills.removeBuiltIn": "आप इसे बाद में कौशल सूची के अंत से वापस ला सकते हैं।"
+  },
+  "id": {
+    "skills.reset": "Pulihkan konten bawaan",
+    "skills.resetTitle": "Pulihkan konten bawaan?",
+    "skills.resetBody": "Perubahan Anda pada keterampilan ini diganti. Status aktifnya tetap sama.",
+    "skills.restoreRemoved": "Pulihkan keterampilan bawaan yang dihapus",
+    "skills.removeBuiltIn": "Anda dapat memulihkannya nanti di akhir daftar keterampilan."
+  }
+}

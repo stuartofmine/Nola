@@ -3480,6 +3480,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let skills = host_skills(&store, &suite);
             reply(req, 200, &json!({"skills": skills}));
         }
+        (Method::Post, "/api/skills/restore") => core_err_msg(req, "skill", json!({"command": {"type": "restore_built_ins"}})),
+        (Method::Post, p) if p.starts_with("/api/skills/") && p.ends_with("/reset") => {
+            core_err_msg(req, "skill", json!({"command": {"type": "reset_built_in", "id": strip_id(p, "/api/skills/", "/reset")}}));
+        }
         (Method::Get, "/api/skills/github/search") => {
             let q = parse_query_str(query, "q").or_else(|| parse_query_str(query, "query")).unwrap_or_default();
             let trimmed_q = q.trim();

@@ -646,7 +646,6 @@ nonisolated struct MacPrepareRemoteSubmissionInput: Encodable, Sendable {
 nonisolated final class MacApplicationPort:
     AppleApplicationCommandExecutor,
     MacAutomationApplicationClient,
-    MacSkillCatalogApplicationClient,
     MacLocalModelApplicationClient,
     @unchecked Sendable
 {
@@ -1216,47 +1215,6 @@ nonisolated final class MacApplicationPort:
 
     func conversationPlan(_ conversationID: String) throws -> MacCanonicalConversationPlan? {
         try executeOptional(AppleDomainEnvelope.conversationPlan(rpc("get", ["conversation_id": conversationID, "view": "progress"])))
-    }
-
-    func synchronizeBuiltInSkills(_ inputs: [MacCanonicalSkillInput]) throws -> [AppleCanonicalSkillEditor] {
-        try execute(AppleDomainEnvelope.skill(rpc("synchronize_built_ins", ["inputs": inputs])))
-    }
-
-    func createUserSkill(_ input: MacCanonicalSkillInput) throws -> AppleCanonicalSkillEditor {
-        try execute(AppleDomainEnvelope.skill(AppleInputCommand(type: "create_user", input: input)))
-    }
-
-    func updateInstalledSkillInstructions(_ text: String, expected: AppleCanonicalSkillEditor) throws -> AppleCanonicalSkillEditor {
-        let record = expected.record
-        guard record.gitHubSourceURL != nil else { throw MacExtensionsServiceError.contentUnavailable }
-        let input = MacCanonicalSkillInput(
-            id: record.id, source: record.source, version: "user-" + UUID().uuidString,
-            displayName: record.displayName, summary: record.summary, category: record.category,
-            instructionsRef: record.instructionsRef, instructionsText: text, requiredTools: record.requiredTools,
-            defaultMode: record.defaultMode, enabled: record.enabled, createdAtMs: record.createdAtMs,
-            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
-        )
-        return try execute(AppleDomainEnvelope.skill(AppleSkillRevisionInputCommand(
-            type: "configure_user", input: input, expectedRevision: expected.revision
-        )))
-    }
-
-    func restoreBuiltInSkills(_ expected: [AppleCanonicalSkillEditor], visibilityRevision: Int64?, updatedAtMs: Int64) throws -> [AppleCanonicalSkillEditor] {
-        var revisions: [String: Int64] = [:]
-        for snapshot in expected {
-            guard revisions.updateValue(snapshot.revision, forKey: snapshot.record.id) == nil else {
-                throw NSError(domain: "Nola.SkillCommand", code: 1, userInfo: [NSLocalizedDescriptionKey: "Duplicate Skill identity in restore command: \(snapshot.record.id)"])
-            }
-        }
-        return try execute(AppleDomainEnvelope.skill(rpc("restore_built_ins", [
-            "expected_revisions": revisions, "expected_visibility_revision": visibilityRevision, "updated_at_ms": updatedAtMs
-        ])))
-    }
-
-    func removeBuiltInSkill(_ expected: AppleCanonicalSkillEditor, visibilityRevision: Int64?, updatedAtMs: Int64) throws -> AppleCanonicalSkillEditor {
-        try execute(AppleDomainEnvelope.skill(rpc("remove_built_in", [
-            "id": expected.record.id, "expected_revision": expected.revision, "expected_visibility_revision": visibilityRevision, "updated_at_ms": updatedAtMs
-        ])))
     }
 
     func searchGitHubSkills(query: String, limit: Int = 10, cancellation: MacApplicationQueryCancellation? = nil) throws -> [MacGitHubSkillSearchResult] {
@@ -1926,16 +1884,7 @@ extension MacApplicationPort {
     }
 
     func botCapabilityCatalog(botID: String?) throws -> AppleBotCapabilityCatalog {
-        let catalog: AppleBotCapabilityCatalog = try executeRPC("bot_capability_catalog", ["bot_id": botID])
-        guard !catalog.skills.isEmpty, let skillsForDisplay = try? listSkills() else { return catalog }
-        let records = Dictionary(grouping: skillsForDisplay, by: { $0.coreBuiltInKey ?? $0.id })
-        let skills = catalog.skills.map { item in
-            // Discovery owns workspace overrides, availability and the Bot's saved identifier.
-            guard let record = records[item.id]?.first(where: { $0.displayName == item.name }) else { return item }
-            return AppleBotCapabilityCatalog.Item(id: item.id, name: record.displayTitle,
-                                                  available: item.available, summary: record.displaySummary)
-        }
-        return AppleBotCapabilityCatalog(mcp: catalog.mcp, data_sources: catalog.data_sources, skills: skills)
+        try executeRPC("bot_capability_catalog", ["bot_id": botID])
     }
 
     func botUpsert(
@@ -2109,19 +2058,6 @@ extension MacApplicationPort {
     func branchConversation(_ conversationID: String) throws -> String {
         let res: BranchConversationResult = try executeRPC("branch_conversation", ["conversation_id": conversationID])
         return res.conversation.id
-    }
-
-    struct PluginSkills: Decodable, Sendable {
-        struct Item: Decodable, Sendable {
-            let id, name, plugin_id, description, path: String
-            let enabled: Bool
-        }
-        let skills: [Item]
-    }
-
-    func pluginSkills() throws -> [PluginSkills.Item] {
-        let list: PluginSkills = try executeRPC("plugin_skills_list")
-        return list.skills
     }
 
     func pluginConfiguration(_ id: String, revision: String? = nil, values: [String: AppleCoreJSONValue] = [:]) throws -> MacPluginConfiguration {

@@ -1,0 +1,11 @@
+{
+  "id": "nature-ref-verifier",
+  "summary": "Verify academic references, DOI metadata, and citation consistency",
+  "category": "knowledge-research",
+  "source": {"project": "nature-skills", "commit": "8d674eb50454d4b49d3e0be625a121ad4863840b", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "required_tools": ["read_file", "web_search", "web_fetch"],
+  "optional_tools": ["write_file", "append_file"],
+  "permissions": ["filesystem.read", "filesystem.write", "network.required"],
+  "validation": ["multi-source metadata comparison", "unresolved-conflict report", "tool:read_file reopen the final reference audit after all edits"]
+}

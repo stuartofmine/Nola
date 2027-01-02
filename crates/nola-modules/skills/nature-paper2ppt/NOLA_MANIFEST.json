@@ -1,0 +1,12 @@
+{
+  "id": "nature-paper2ppt",
+  "summary": "Turn a scientific paper into an editable, source-grounded presentation",
+  "category": "design-presentations",
+  "source": {"project": "nature-skills", "commit": "8d674eb50454d4b49d3e0be625a121ad4863840b", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux"],
+  "required_tools": ["read_file", "write_file", "bash"],
+  "optional_tools": ["web_search", "web_fetch"],
+  "runtime_dependencies": ["python3 (standard library)"],
+  "permissions": ["filesystem.read", "filesystem.write", "network.optional"],
+  "validation": ["scripts/create_paper_presentation.py", "scripts/audit_pptx_quality.py", "rendered slide visual review"]
+}

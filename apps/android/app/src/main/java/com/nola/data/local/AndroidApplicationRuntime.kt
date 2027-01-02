@@ -689,18 +689,23 @@ class AndroidApplicationRuntime(
         SkillEditorSnapshot(it.getValue("record").jsonObject, it.reqLong("revision").also { r -> require(r > 0) })
     }
 
-    fun configureUserSkill(
-        original: SkillEditorSnapshot, name: String, content: String, description: String = original.record.reqStr("summary"),
-    ): SkillEditorSnapshot {
+    /** Core keeps the texts that Nola ships apart from the ones the person wrote. */
+    fun rewriteSkill(original: SkillEditorSnapshot, name: String, content: String, description: String): SkillEditorSnapshot {
         require(name.isNotBlank() && content.isNotBlank())
-        val input = JsonObject(original.record.toMutableMap().apply {
-            remove("deleted_at_ms")
-            put("display_name", JsonPrimitive(name)); put("summary", JsonPrimitive(description)); put("instructions_text", JsonPrimitive(content))
-            if (original.record.reqStr("instructions_text") != content) put("version", JsonPrimitive(UUID.randomUUID().toString()))
-            put("updated_at_ms", JsonPrimitive(System.currentTimeMillis()))
+        return decodeSkillEditor(mutateDomain("skill", "configure_user") {
+            put("input", buildJsonObject {
+                put("id", original.record.getValue("id")); put("display_name", name); put("summary", description); put("instructions_text", content)
+            })
+            put("expected_revision", original.revision)
         })
-        return decodeSkillEditor(mutateDomain("skill", "configure_user") { put("input", input); put("expected_revision", original.revision) })
     }
+
+    /** A built-in Skill gets its own texts back. It stays on or off as it is. */
+    fun resetBuiltInSkill(original: SkillEditorSnapshot) {
+        mutateDomain("skill", "reset_built_in") { put("id", original.record.getValue("id")); put("expected_revision", original.revision) }
+    }
+
+    fun restoreBuiltInSkills() { mutateDomain("skill", "restore_built_ins") {} }
 
     fun setSkillEnabled(original: SkillEditorSnapshot, enabled: Boolean): SkillEditorSnapshot =
         decodeSkillEditor(mutateDomain("skill", "set_enabled_checked") {
@@ -729,8 +734,8 @@ class AndroidApplicationRuntime(
         }
     }
 
-    fun listSkills(): List<UploadedContent> =
-        decodeAndroidUserSkills(execDomain("skill", "list_editors").extractJsonArray("skills", "items", "records"))
+    internal fun skillCatalog(): SkillCatalog = decodeSkillCatalog(execDomain("skill", "list_editors").jsonObject)
+    fun listSkills(): List<UploadedContent> = skillCatalog().skills
 
     fun createMcpServer(server: McpServerConfig): McpEditorSnapshot = decodeMcpSnapshot(mutateDomain("mcp", "create") {
         put("id", server.serverId); put("display_name", server.name); put("enabled", server.enabled)

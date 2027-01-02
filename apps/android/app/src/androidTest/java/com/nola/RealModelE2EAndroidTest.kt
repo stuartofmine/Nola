@@ -730,13 +730,9 @@ class RealModelE2EAndroidTest {
         composeRule.onNodeWithText(context.getString(R.string.models_discard_changes_action)).performProductClick()
         tile.performProductScrollTo().performProductClick()
         url.assert(hasText(externalUrl))
-        cancel.performProductScrollTo().performProductClick()
-        val menu = hasContentDescription(context.getString(R.string.intelligence_more)) and
-            hasAnyAncestor(hasTestTag("intelligence.capabilities.row.MCP.${original.server.serverId}"))
-        composeRule.onNode(menu).performProductClick()
-        val delete = hasText(context.getString(R.string.common_delete)) and hasClickAction()
-        composeRule.onNode(delete).performProductClick()
-        composeRule.onNode(delete).performProductClick()
+        composeRule.onNodeWithTag("capability.editor.delete").performProductScrollTo().performProductClick()
+        composeRule.onNode(hasText(context.getString(R.string.common_delete)) and hasClickAction() and hasAnyAncestor(isDialog()) and
+            !hasTestTag("capability.editor.delete")).performProductClick()
         composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(server).fetchSemanticsNodes().isEmpty() }
         composeRule.onNodeWithTag("intelligence.capabilities.plugins").performProductClick().assertIsSelected()
         composeRule.onNodeWithTag("intelligence.harness.plugins").assertIsDisplayed()

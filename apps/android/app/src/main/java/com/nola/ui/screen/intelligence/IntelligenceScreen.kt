@@ -1,7 +1,11 @@
 package com.nola.ui.screen.intelligence
 
+import com.nola.data.local.isBuiltInSkill
+import com.nola.data.local.isRewrittenSkill
 import com.nola.data.local.shownDescription
 import com.nola.data.local.shownName
+import com.nola.data.local.skillKind
+import com.nola.data.local.title
 import android.content.Intent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -22,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -41,6 +46,7 @@ import com.nola.R
 import com.nola.core.AndroidManagedResourceAccessProjection
 import com.nola.data.local.AndroidApplicationRuntime.SkillEditorSnapshot
 import com.nola.domain.model.McpServerConfig
+import com.nola.domain.model.SkillKind
 import com.nola.domain.model.UploadedContent
 import com.nola.ui.components.*
 import com.nola.ui.screen.models.HostPairingSheet
@@ -58,7 +64,7 @@ internal data class SkillEditor(val index: Int?, val skill: UploadedContent, val
 internal data class McpEditor(val index: Int?, val server: McpServerConfig, val isEditable: Boolean = true)
 private sealed interface CapabilityDeletion {
     data class Skill(val skill: UploadedContent, val snapshot: SkillEditorSnapshot) : CapabilityDeletion
-    data class Mcp(val index: Int, val name: String, val server: McpServerConfig) : CapabilityDeletion
+    data class Mcp(val server: McpServerConfig) : CapabilityDeletion
 }
 
 enum class IntelligenceSection { MEMORY, EXTENSIONS }
@@ -275,8 +281,20 @@ fun IntelligenceScreen(
                             }
                         },
                         onToggle = viewModel::setSkillEnabled,
-                        onDelete = { _, skill -> viewModel.openSkill(skill) { loaded, snap -> pendingDeletion = CapabilityDeletion.Skill(loaded, snap) } },
+                        kinds = profile.skillKinds, kindOf = { it.skillKind }, language = language,
                     )
+                    if (profile.removedBuiltInSkills > 0 && skillQuery.isBlank()) item(key = "skills.removed") {
+                        NolaGroup(modifier = Modifier.padding(top = NolaSpacing.lg)) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable(!state.isSaving, role = Role.Button, onClick = viewModel::restoreBuiltInSkills)
+                                    .heightIn(min = 48.dp).padding(horizontal = NolaSpacing.lg).testTag("intelligence.skills.restore"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(rememberSkillWords()("restoreRemoved"), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Text(profile.removedBuiltInSkills.toString(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
                 CapabilitySection.TOOLS -> item(key = "toolsets") {
                     Spacer(Modifier.height(14.dp))
@@ -291,7 +309,6 @@ fun IntelligenceScreen(
                         onEdit = { _, s -> savedMcpServerId = s.serverId; savedMcpRevision = s.canonicalRevision; savedMcpEditorOpen = true },
                         status = { if (it.enabled) McpState(it) },
                         onToggle = viewModel::setMcpEnabled,
-                        onDelete = { idx, s -> pendingDeletion = CapabilityDeletion.Mcp(idx, s.name, s) },
                     )
                 }
             }
@@ -321,14 +338,16 @@ fun IntelligenceScreen(
             viewModel.saveEntry(active.kind, active.index, value, active.recordId, active.initialValue, active.updatedAt) { if (editor == active) editor = null }
         }
     }
+    val closeSkillEditor = { skillEditor = null; savedSkillEditorOpen = false; savedSkillEditorIndex = null; savedSkillEditorResourceId = null }
     skillEditor?.let { active ->
+        val saved = active.snapshot?.takeIf { active.index != null }
         SkillEditorDialog(
-            active, state.isSaving, state.errorMessage,
-            onDismiss = { skillEditor = null; savedSkillEditorOpen = false; savedSkillEditorIndex = null; savedSkillEditorResourceId = null; viewModel.clearError() },
+            active, state.isSaving, state.errorMessage, language,
+            onDismiss = { closeSkillEditor(); viewModel.clearError() },
+            onDelete = saved?.takeIf { state.skillAccess.getOrNull(active.index!!)?.canDelete == true }?.let { { pendingDeletion = CapabilityDeletion.Skill(active.skill, it) } },
+            onReset = saved?.let { { viewModel.resetSkill(active.skill, it) { if (skillEditor == active) closeSkillEditor() } } },
             onSave = { name, desc, content ->
-                viewModel.saveSkill(active.skill, active.snapshot, name, desc, content) {
-                    if (skillEditor == active) { skillEditor = null; savedSkillEditorOpen = false; savedSkillEditorIndex = null; savedSkillEditorResourceId = null }
-                }
+                viewModel.saveSkill(active.skill, active.snapshot, name, desc, content) { if (skillEditor == active) closeSkillEditor() }
             },
         )
     }
@@ -345,6 +364,7 @@ fun IntelligenceScreen(
             revisionChanged = active.index != null && (active.server.canonicalRevision != savedMcpRevision || state.rejectedMcpDraft == (active.server.serverId to savedMcpRevision)),
             isSaving = state.isSaving, errorMessage = state.errorMessage,
             onDismiss = { savedMcpEditorOpen = false; savedMcpServerId = null; viewModel.clearError() },
+            onDelete = active.index?.takeIf { state.mcpAccess.getOrNull(it)?.canDelete == true }?.let { { pendingDeletion = CapabilityDeletion.Mcp(active.server) } },
             onSave = { name, url ->
                 viewModel.saveMcpServer(active.server.takeIf { active.index != null }, name, url) {
                     if (savedMcpEditorOpen && savedMcpServerId == active.server.serverId.takeIf { active.index != null }) {
@@ -357,13 +377,16 @@ fun IntelligenceScreen(
     pendingDeletion?.let { target ->
         NolaConfirmDialog(
             title = stringResource(R.string.common_delete),
-            message = when (target) { is CapabilityDeletion.Skill -> target.skill.name; is CapabilityDeletion.Mcp -> target.name },
+            message = when (target) {
+                is CapabilityDeletion.Skill -> target.skill.shownName(language) + if (target.skill.isBuiltInSkill) "\n" + rememberSkillWords()("removeBuiltIn") else ""
+                is CapabilityDeletion.Mcp -> target.server.name
+            },
             confirmLabel = stringResource(R.string.common_delete),
             onDismiss = { pendingDeletion = null },
             onConfirm = {
                 when (target) {
-                    is CapabilityDeletion.Skill -> viewModel.deleteSkill(target.skill, target.snapshot)
-                    is CapabilityDeletion.Mcp -> viewModel.deleteMcpServer(target.server)
+                    is CapabilityDeletion.Skill -> { closeSkillEditor(); viewModel.deleteSkill(target.skill, target.snapshot) }
+                    is CapabilityDeletion.Mcp -> { savedMcpEditorOpen = false; savedMcpServerId = null; viewModel.deleteMcpServer(target.server) }
                 }
                 pendingDeletion = null
             },
@@ -504,7 +527,9 @@ private fun <T> LazyListScope.managedCapabilityLibrary(
     onInstallFromGitHub: (() -> Unit)? = null,
     onEdit: (Int, T) -> Unit,
     onToggle: (T, Boolean) -> Unit,
-    onDelete: (Int, T) -> Unit,
+    kinds: List<SkillKind> = emptyList(),
+    kindOf: (T) -> String? = { null },
+    language: String = "",
     status: @Composable (T) -> Unit = {},
 ) {
     val skills = kind == CapabilitySection.SKILLS
@@ -559,24 +584,33 @@ private fun <T> LazyListScope.managedCapabilityLibrary(
     }
     // Compose only rows in the viewport. Retain the original index for the
     // permission projection, even after searching or changing column count.
-    val rows = matches.chunked(columns)
-    itemsIndexed(rows, key = { _, row -> row.first().key }, contentType = { _, _ -> kind.name }) { position, row ->
-        if (columns == 1 && position > 0) Box(Modifier.background(MaterialTheme.colorScheme.surface)) { NolaGroupDivider(inset = 48.dp) }
-        Row(Modifier.fillMaxWidth().padding(bottom = if (columns > 1) NolaSpacing.md else 0.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Top) {
-            for ((id, index, entry, permission) in row) key(id) {
-                val description = if (permission.canReadContent) remember(entry) { detail(entry) }
-                    else stringResource(R.string.intelligence_resource_content_locked)
-                CapabilityTile(
-                    title = name(entry).ifBlank { stringResource(if (skills) R.string.chat_untitled_skill else R.string.chat_new_mcp_server) },
-                    detail = description, icon = if (skills) R.drawable.nola_puzzle else R.drawable.nola_link,
-                    enabled = enabled(entry), canReadContent = permission.canReadContent,
-                    canEdit = permission.canEditContent && !busy, canDelete = permission.canDelete, busy = busy,
-                    modifier = Modifier.weight(1f).nolaGroupItem(columns > 1 || position == 0, columns > 1 || position == rows.lastIndex)
-                        .testTag("intelligence.capabilities.row.$id"),
-                    onToggle = { onToggle(entry, it) }, onEdit = { onEdit(index, entry) }, onDelete = { onDelete(index, entry) }, status = { status(entry) },
-                )
+    for (kind in if (skills) kinds else listOf(null)) {
+        val rows = matches.filter { kind == null || kindOf(it.item) == kind.id }.chunked(columns)
+        if (rows.isEmpty()) continue
+        if (kind != null) item(key = "kind.${kind.id}") {
+            Text(
+                kind.title(language), Modifier.padding(start = NolaSpacing.xs, top = NolaSpacing.md, bottom = 6.dp).semantics { heading() },
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        itemsIndexed(rows, key = { _, row -> row.first().key }, contentType = { _, _ -> "capability" }) { position, row ->
+            if (columns == 1 && position > 0) Box(Modifier.background(MaterialTheme.colorScheme.surface)) { NolaGroupDivider(inset = 48.dp) }
+            Row(Modifier.fillMaxWidth().padding(bottom = if (columns > 1) NolaSpacing.md else 0.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Top) {
+                for ((id, index, entry, permission) in row) key(id) {
+                    val description = if (permission.canReadContent) remember(entry) { detail(entry) }
+                        else stringResource(R.string.intelligence_resource_content_locked)
+                    CapabilityTile(
+                        title = name(entry).ifBlank { stringResource(if (skills) R.string.chat_untitled_skill else R.string.chat_new_mcp_server) },
+                        detail = description, icon = kind?.let { NolaIcons.named(it.icon) } ?: if (skills) NolaConcepts.Capabilities else NolaConcepts.Mcp,
+                        enabled = enabled(entry), canReadContent = permission.canReadContent,
+                        canEdit = permission.canEditContent && !busy, busy = busy,
+                        modifier = Modifier.weight(1f).nolaGroupItem(columns > 1 || position == 0, columns > 1 || position == rows.lastIndex)
+                            .testTag("intelligence.capabilities.row.$id"),
+                        onToggle = { onToggle(entry, it) }, onEdit = { onEdit(index, entry) }, status = { status(entry) },
+                    )
+                }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
-            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
@@ -605,11 +639,10 @@ private fun AddSkillMenu(enabled: Boolean, onAdd: () -> Unit, onInstallFromGitHu
 
 @Composable
 private fun CapabilityTile(
-    title: String, detail: String, icon: Int, enabled: Boolean,
-    canReadContent: Boolean, canEdit: Boolean, canDelete: Boolean, busy: Boolean,
-    modifier: Modifier = Modifier, onToggle: (Boolean) -> Unit, onEdit: () -> Unit, onDelete: () -> Unit, status: @Composable () -> Unit = {},
+    title: String, detail: String, icon: ImageVector, enabled: Boolean,
+    canReadContent: Boolean, canEdit: Boolean, busy: Boolean,
+    modifier: Modifier = Modifier, onToggle: (Boolean) -> Unit, onEdit: () -> Unit, status: @Composable () -> Unit = {},
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
     Row(modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).clickable(
@@ -618,26 +651,14 @@ private fun CapabilityTile(
             ).padding(start = NolaSpacing.lg, end = NolaSpacing.md, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
         ) {
-            Icon(painterResource(icon), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+            Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 status()
             }
         }
-        NolaSwitch(enabled, onToggle, Modifier.semantics { contentDescription = title }, enabled = canEdit)
-        if (canDelete) Box {
-            IconButton(onClick = { menuExpanded = true }, enabled = !busy) {
-                Icon(painterResource(R.drawable.nola_more), stringResource(R.string.intelligence_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            NolaMenu(menuExpanded, { menuExpanded = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
-                    onClick = { menuExpanded = false; onDelete() }, enabled = !busy,
-                    leadingIcon = { Icon(NolaIcons.Trash, null, tint = MaterialTheme.colorScheme.error) },
-                )
-            }
-        } else Spacer(Modifier.width(NolaSpacing.lg))
+        NolaSwitch(enabled, onToggle, Modifier.padding(end = NolaSpacing.lg).semantics { contentDescription = title }, enabled = canEdit)
     }
 }
 
@@ -649,7 +670,7 @@ private fun skillGalleryPreview(content: String): String = content.take(4096).li
 @Composable
 private fun GuardedLibraryEditorSheet(
     editorKey: String, title: String, isEditable: Boolean, isSaving: Boolean, dirty: Boolean,
-    canSave: Boolean, fullHeight: Boolean, onDismiss: () -> Unit, onSave: () -> Unit,
+    canSave: Boolean, fullHeight: Boolean, onDismiss: () -> Unit, onSave: () -> Unit, onDelete: (() -> Unit)? = null,
     fields: @Composable ColumnScope.() -> Unit,
 ) {
     var discard by rememberSaveable(editorKey) { mutableStateOf(false) }
@@ -659,6 +680,10 @@ private fun GuardedLibraryEditorSheet(
     NolaModalBottomSheet(onDismissRequest = requestDismiss, sheetState = sheetState) {
         val actions: @Composable () -> Unit = {
             Row(Modifier.fillMaxWidth().padding(vertical = if (fullHeight) 12.dp else 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                if (onDelete != null) {
+                    TextButton(onDelete, Modifier.testTag("capability.editor.delete"), enabled = !isSaving) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
+                    Spacer(Modifier.weight(1f))
+                }
                 TextButton(requestDismiss, enabled = !isSaving) { Text(stringResource(if (isEditable) R.string.common_cancel else R.string.common_ok)) }
                 if (isEditable) NolaActionButton(onSave, Modifier.heightIn(min = 44.dp), enabled = !isSaving && canSave) { Text(stringResource(R.string.common_save)) }
             }
@@ -679,30 +704,46 @@ private fun GuardedLibraryEditorSheet(
 }
 
 @Composable
-internal fun SkillEditorDialog(editor: SkillEditor, isSaving: Boolean, errorMessage: String?, onDismiss: () -> Unit, onSave: (String, String, String) -> Unit) {
+internal fun SkillEditorDialog(
+    editor: SkillEditor, isSaving: Boolean, errorMessage: String?, language: String, onDismiss: () -> Unit,
+    onDelete: (() -> Unit)?, onReset: (() -> Unit)?, onSave: (String, String, String) -> Unit,
+) {
+    // Nola names and describes its own Skills. The person changes what they do.
+    val builtIn = editor.skill.isBuiltInSkill
+    val words = rememberSkillWords()
+    var asksToReset by rememberSaveable { mutableStateOf(false) }
+    if (asksToReset) NolaConfirmDialog(
+        title = words("resetTitle"), message = words("resetBody"), confirmLabel = words("reset"),
+        onDismiss = { asksToReset = false }, onConfirm = { asksToReset = false; onReset?.invoke() },
+    )
     val editorKey = editor.skill.resourceId ?: editor.index?.toString() ?: editor.skill.name
     var name by rememberSaveable(editorKey) { mutableStateOf(editor.skill.name) }
     var description by rememberSaveable(editorKey) { mutableStateOf(editor.skill.description) }
     var content by rememberSaveable(editorKey) { mutableStateOf(editor.skill.content) }
     GuardedLibraryEditorSheet(
-        editorKey, stringResource(when { !editor.isEditable -> R.string.intelligence_view; editor.index == null -> R.string.chat_new_skill; else -> R.string.intelligence_edit }),
+        editorKey, if (builtIn) editor.skill.shownName(language)
+            else stringResource(when { !editor.isEditable -> R.string.intelligence_view; editor.index == null -> R.string.chat_new_skill; else -> R.string.intelligence_edit }),
         editor.isEditable, isSaving, editor.isEditable && (name != editor.skill.name || description != editor.skill.description || content != editor.skill.content),
-        name.isNotBlank() && content.isNotBlank(), fullHeight = true, onDismiss = onDismiss, onSave = { onSave(name, description, content) },
+        name.isNotBlank() && content.isNotBlank(), fullHeight = true, onDismiss = onDismiss, onSave = { onSave(name, description, content) }, onDelete = onDelete,
     ) {
         if (isSaving) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (errorMessage != null) Text(errorMessage.ifBlank { stringResource(R.string.intelligence_editor_save_failed) }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         GithubSkillSourceLink(editor.skill)
-        NolaTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("skill.editor.name"), label = { Text(stringResource(R.string.chat_skill_name)) }, singleLine = true, enabled = editor.isEditable && !isSaving)
-        NolaTextField(description, { description = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.chat_skill_description)) }, maxLines = 3, enabled = editor.isEditable && !isSaving)
+        if (builtIn) Text(editor.skill.shownDescription(language), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else {
+            NolaTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("skill.editor.name"), label = { Text(stringResource(R.string.chat_skill_name)) }, singleLine = true, enabled = editor.isEditable && !isSaving)
+            NolaTextField(description, { description = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.chat_skill_description)) }, maxLines = 3, enabled = editor.isEditable && !isSaving)
+        }
         NolaTextField(content, { content = it }, Modifier.fillMaxWidth().testTag("skill.editor.content"), label = { Text(stringResource(R.string.chat_skill_content)) },
             supportingText = { Text(stringResource(R.string.intelligence_skill_characters, content.length)) }, minLines = 6, maxLines = 14, enabled = editor.isEditable && !isSaving)
+        if (editor.skill.isRewrittenSkill && onReset != null) TextButton({ asksToReset = true }, Modifier.testTag("skill.editor.reset"), enabled = !isSaving) { Text(words("reset")) }
     }
 }
 
 @Composable
 internal fun McpEditorDialog(
     editor: McpEditor, revisionChanged: Boolean, isSaving: Boolean, errorMessage: String?, onDismiss: () -> Unit, onSave: (String, String) -> Unit,
-    connection: (@Composable () -> Unit)? = null,
+    connection: (@Composable () -> Unit)? = null, onDelete: (() -> Unit)? = null,
 ) {
     val editorKey = editor.server.resourceId ?: editor.index?.toString() ?: editor.server.serverId
     var name by rememberSaveable(editorKey) { mutableStateOf(editor.server.name) }
@@ -714,7 +755,7 @@ internal fun McpEditorDialog(
     GuardedLibraryEditorSheet(
         editorKey, stringResource(when { !editor.isEditable -> R.string.intelligence_view; editor.index == null -> R.string.chat_new_mcp_server; else -> R.string.intelligence_edit }),
         editor.isEditable, isSaving, editor.isEditable && (name != editor.server.name || url != editor.server.url),
-        !revisionChanged && name.isNotBlank() && isValidUrl, fullHeight = false, onDismiss = onDismiss, onSave = { onSave(name, normalizedUrl) },
+        !revisionChanged && name.isNotBlank() && isValidUrl, fullHeight = false, onDismiss = onDismiss, onSave = { onSave(name, normalizedUrl) }, onDelete = onDelete,
     ) {
         connection?.invoke()
         NolaTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("mcp.editor.name"), label = { Text(stringResource(R.string.scheduled_name)) }, singleLine = true, enabled = editor.isEditable && !isSaving)

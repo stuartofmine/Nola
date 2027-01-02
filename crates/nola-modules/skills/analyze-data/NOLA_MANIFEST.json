@@ -1,0 +1,13 @@
+{
+  "id": "analyze-data",
+  "summary": "Clean, analyze, visualize, or explain structured datasets",
+  "category": "data-analysis",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux"],
+  "required_tools": ["read_file", "write_file", "bash"],
+  "optional_tools": ["web_search"],
+  "runtime_dependencies": ["python3 (standard library)"],
+  "permissions": ["filesystem.read", "filesystem.write.confirm", "network.optional"],
+  "validation": ["scripts/analyze_table.py --validate-only", "scripts/analyze_dataset.py --validate-only", "source-to-output reconciliation"],
+  "recommended_handoffs": ["excel-workbook-authoring", "powerpoint-presentation-authoring", "work-with-pdf"]
+}

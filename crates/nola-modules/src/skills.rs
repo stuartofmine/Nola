@@ -14,7 +14,7 @@ use nola_types::{new_id, now_ms, CapabilityDomain, FrozenSystemBlock, SkillDescr
 use serde_json::{json, Value};
 
 use crate::tool_helpers::{deferred_spec, err_tool, ok_json, unsupported_action, Args};
-use crate::ModulesSuite;
+use crate::{shipped_skills, ModulesSuite};
 
 const MAX_SKILL_DOWNLOAD_BYTES: u64 = 256 * 1024;
 const MAX_SUPPORTING_SKILL_FILES: usize = 16;
@@ -27,7 +27,9 @@ pub fn skill_disabled_kv_key(name: &str) -> String {
     format!("skill_disabled:{}", name.trim().to_ascii_lowercase())
 }
 
-pub fn write_skill(tx: &StoreTx<'_>, record: &Value) -> Result<(), StoreError> {
+pub fn write_skill(tx: &StoreTx<'_>, mut record: Value) -> Result<(), StoreError> {
+    shipped_skills::note_changes(&mut record);
+    let record = &record;
     let id = record["id"].as_str().ok_or_else(|| StoreError::Other("invalid_skill_identity".into()))?;
     tx.put_module_record("skill", id, record)?;
     let disabled = json!(record["enabled"] == false || !record["deleted_at_ms"].is_null());
@@ -42,84 +44,16 @@ pub fn advance_skill_revision(tx: &StoreTx<'_>) -> Result<(), StoreError> {
     tx.set_kv(SETTINGS_REVISION, &json!(rev.checked_add(1).ok_or_else(|| StoreError::Other("revision_conflict".into()))?))
 }
 
-fn builtin_key(record: &Value) -> Option<&str> {
-    record["instructions_ref"].as_str().filter(|_| record["source"] == "built_in")?.strip_prefix("builtin://")
-}
+fn builtin_key(record: &Value) -> Option<&str> { shipped_skills::shipped(record).map(|skill| skill.id.as_str()) }
 
-pub fn builtin_skills() -> Vec<SkillDescriptor> {
-    [
-        ("code-review", "Systematic security, correctness, and maintainability review workflow",
-            "1. Read the diff with surrounding context and question where invariants actually hold: trace backwards from final egress, storage, and execution boundaries across all entry points and fallbacks.\n2. Look for duplicated logic or split ownership that belongs in one authoritative source.\n3. Think beyond compilation into runtime, external-contract, and concurrency realities (e.g., platform manifests, partial-write recovery, trust boundaries, explicit error surfacing, cancellation races, graceful degradation)—using these as lenses to uncover whatever blind spots fit the code at hand.\n4. Report concrete file:line findings ordered by severity with root cause and minimal fix."),
-        ("debugging", "Root-cause debugging workflow with minimal reproduction before patching",
-            "1. Reproduce the failure deterministically in a realistic environment rather than assuming mocks match runtime behavior.\n2. Question assumptions across layers—inspect actual runtime evidence (logs, wire exchanges, persisted state, environment config) instead of trusting surface symptoms.\n3. Fix the underlying systemic root cause rather than patching downstream symptoms, verify both normal and failure/interrupted paths, and add a regression test."),
-        ("tdd", "Test-driven development loop (red -> green -> refactor)",
-            "1. Write failing tests for both intended behavior and realistic failure/edge scenarios (e.g., rejected responses, transient faults, concurrency races, or unsupported inputs relevant to the task).\n2. Prefer real-environment integration verification over brittle mocks whenever practical.\n3. Implement the cleanest solution, eliminate duplication during refactor, and verify affected target platforms."),
-        ("deep-research", "Structured multi-source research, synthesis, and citation verification",
-            "1. Break the question into verifiable sub-questions.\n2. Verify facts and external specs against current primary documentation rather than memory, avoiding volatile hardcoded assumptions.\n3. Cross-check conflicting sources, separate verified facts from unknowns, and present structured findings with clear citations."),
-        ("writing-polish", "Clear, concise editing and tone refinement for documents and messages",
-            "1. Preserve the author's core intent and factual claims.\n2. Tighten structure, eliminate redundancy, and improve clarity.\n3. Match the requested tone, audience, and language."),
-        ("meeting-summary", "Distill notes and discussions into decisions, owners, and action items",
-            "1. Summarize key context and outcomes in 3-5 bullet points.\n2. List explicit decisions made and open questions remaining.\n3. Extract concrete action items with owner and due date where stated."),
-        ("nola-plugin-builder", "Build, configure, update and verify Nola plugin bundles with model providers, MCP servers, data sources, skills, pages, settings and Bot access.",
-            include_str!("skills/nola-plugin-builder.md")),
-        ("invariant-audit", "Systemic backward-egress, SSOT, runtime-contract, and adversarial-lifecycle audit workflow",
-            include_str!("skills/invariant-audit.md")),
-    ].into_iter().map(|(name, desc, body)| SkillDescriptor {
-        name: name.into(), description: desc.into(), path: format!("builtin://{name}"), body: body.into(),
-    }).collect()
-}
-
-/// Translations of a built-in summary the user has not rewritten, for display only.
-/// The saved text stays in English because no client is known when it is created.
-pub fn localized_skill_text(record: &Value) -> Option<Value> {
-    static SUMMARIES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(||
-        serde_json::from_str(include_str!("skills/builtin_summaries.json")).expect("built-in skill summaries"));
-    static TITLES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(||
-        serde_json::from_str(include_str!("skills/builtin_titles.json")).expect("built-in skill titles"));
-    // An app that ships its own Skills supplies their translations with them.
-    let Some(key) = builtin_key(record) else { return record.get("localized").filter(|text| text.is_object()).cloned() };
-    let original = builtin_skills().into_iter().find(|skill| skill.name == key)?;
-    let summary = SUMMARIES.get(key).filter(|_| record["summary"] == original.description)?;
-    let mut text = json!({"summary": summary});
-    if record["display_name"] == key {
-        text["display_name"] = TITLES.get(key)?.clone();
-    }
-    Some(text)
+/// A Bot may hold the name that a Skill had before. For one in a folder, the Mac app wrote its path.
+pub fn allowed(limits: &nola_types::conversation_access::BotCapabilities, id: &str) -> bool {
+    let in_folder = |name: &str| name.split_once(":skill:").and_then(|(_, path)| Path::new(path).parent()?.file_name()?.to_str().map(|folder| folder == id)).unwrap_or(false);
+    limits.skills.as_ref().is_none_or(|names| names.iter().any(|name| name == id || shipped_skills::current_name(name) == Some(id) || in_folder(name)))
 }
 
 pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let all_persisted: Vec<Value> = store.list_module_records("skill")?;
-    let mut known_keys = HashSet::new();
-    for rec in &all_persisted {
-        if let Some(id) = rec["id"].as_str() { known_keys.insert(id.trim().to_ascii_lowercase()); }
-        if let Some(name) = rec["display_name"].as_str().or(rec["name"].as_str()) { known_keys.insert(name.trim().to_ascii_lowercase()); }
-    }
-    let mut combined = all_persisted;
-    for (idx, builtin) in builtin_skills().into_iter().enumerate() {
-        let stable_id = format!("22222222-2222-4222-8222-2222222222{:02}", idx + 1);
-        let name_key = builtin.name.trim().to_ascii_lowercase();
-        if known_keys.contains(&stable_id) || known_keys.contains(&name_key) { continue; }
-        let category = match name_key.as_str() {
-            "code-review" | "debugging" | "tdd" | "invariant-audit" => "workspace",
-            "deep-research" => "research",
-            "writing-polish" | "meeting-summary" => "communication",
-            _ => "general",
-        };
-        // Bundled entries have no persisted timestamps until their first edit.
-        // Reads must return the same snapshot, independent of the wall clock.
-        combined.push(json!({
-            "created_at_ms": 0, "updated_at_ms": 0,
-            "id": stable_id, "source": "built_in", "display_name": builtin.name, "summary": builtin.description,
-            "category": category, "instructions_ref": builtin.path, "instructions_text": builtin.body,
-            "required_tools": [], "default_mode": "inline", "version": "1.0.0",
-            "enabled": !store.get_kv(&skill_disabled_kv_key(&builtin.name))?.is_some_and(|v| v == true), "revision": 1
-        }));
-    }
-    // The first change to a built-in Skill saves a record for it. It still belongs
-    // after the user's own Skills, in the order of the catalog.
-    let catalog: Vec<String> = builtin_skills().into_iter().map(|skill| skill.name).collect();
-    combined.sort_by_key(|row| builtin_key(row).and_then(|key| catalog.iter().position(|name| name == key)).map_or(0, |at| at + 1));
-    Ok(combined)
+    shipped_skills::with_shipped(store, store.list_module_records("skill")?)
 }
 
 const GITHUB_REF: &str = "nola://github-skills/";
@@ -146,6 +80,11 @@ pub fn skill_catalog(store: &Store) -> Result<Vec<Value>, StoreError> {
     Ok(skill_records(store)?.into_iter().filter(|r| r["deleted_at_ms"].is_null()).collect())
 }
 
+/// How many built-in Skills the person removed. They can come back.
+pub fn removed_built_ins(store: &Store) -> Result<usize, StoreError> {
+    Ok(skill_records(store)?.iter().filter(|r| r["source"] == "built_in" && !r["deleted_at_ms"].is_null()).count())
+}
+
 /// Ignore links, devices and pipes before opening them. Re-check the handle to
 /// keep a racing replacement from turning discovery into an unbounded read.
 fn read_skill_text(root: &Path, path: &Path, max: u64) -> Option<String> {
@@ -170,21 +109,27 @@ fn read_skill_text(root: &Path, path: &Path, max: u64) -> Option<String> {
     (text.len() as u64 <= max).then_some(text)
 }
 
+/// Where other tools keep the Skills of a project. Nola offers them, and the person decides which ones it uses.
+const FOLDERS_OF_OTHER_TOOLS: [&str; 5] = [".agents/skills", ".claude/skills", ".codex/skills", ".opencode/skills", "skills"];
+
+struct SkillFile { skill: SkillDescriptor, manifest: Option<Value>, from_other_tool: bool }
+
 fn filesystem_skills(
     store: &Store, workspace_root: &Path, user_home: Option<&Path>, include_body: bool,
-) -> Result<Vec<(SkillDescriptor, Option<Value>)>, StoreError> {
+) -> Result<Vec<SkillFile>, StoreError> {
     let mut roots = Vec::new();
     for parent in std::iter::once(workspace_root).chain(user_home) {
         let dir = parent.join(".nola/skills");
         if dir.is_dir() && path_within_workspace(parent, &dir) {
-            roots.push(dir);
+            roots.push((dir, false));
         }
     }
-    roots.extend(crate::local_models_plugins::installed_skill_dirs(store, workspace_root)?);
+    roots.extend(crate::local_models_plugins::installed_skill_dirs(store, workspace_root)?.into_iter().map(|dir| (dir, false)));
+    roots.extend(FOLDERS_OF_OTHER_TOOLS.iter().map(|name| workspace_root.join(name)).filter(|dir| dir.is_dir() && path_within_workspace(workspace_root, dir)).map(|dir| (dir, true)));
     let mut seen_roots = HashSet::new();
     let mut seen_names = HashSet::new();
     let mut out = Vec::new();
-    for root in roots {
+    for (root, from_other_tool) in roots {
         let Ok(resolved) = root.canonicalize() else { continue };
         if !seen_roots.insert(resolved) { continue; }
         let Ok(entries) = fs::read_dir(&root) else { continue };
@@ -199,11 +144,11 @@ fn filesystem_skills(
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
             let desc = describe_skill(&skill_file, &raw, manifest.as_ref(), include_body);
             if seen_names.insert(desc.name.to_ascii_lowercase()) {
-                out.push((desc, manifest));
+                out.push(SkillFile { skill: desc, manifest, from_other_tool });
             }
         }
     }
-    out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    out.sort_by(|a, b| a.skill.name.cmp(&b.skill.name));
     Ok(out)
 }
 
@@ -220,36 +165,50 @@ pub fn discover_skills_detailed(store: &Store, workspace_root: &Path, user_home:
 pub fn try_discover_skills(
     store: &Store, workspace_root: &Path, user_home: Option<&Path>, detailed: bool,
 ) -> Result<Vec<Value>, StoreError> {
-    let mut catalog = BTreeMap::new();
+    let mut catalog: Vec<Value> = Vec::new();
     let library = skill_library(store);
+    let files = filesystem_skills(store, workspace_root, user_home, detailed)?;
+    let found: HashMap<_, _> = files.iter().filter_map(|file| Some((fs::canonicalize(&file.skill.path).ok()?, file.skill.name.as_str()))).collect();
+    // The Mac app once saved a copy of a Skill in a folder to note whether it is on.
+    let mut noted = HashMap::new();
     for mut record in skill_catalog(store)? {
+        if record["id"].as_str().is_some_and(|id| id.contains(":skill:")) {
+            let path = record["instructions_ref"].as_str().and_then(|link| fs::canonicalize(url::Url::parse(link).ok()?.to_file_path().ok()?).ok());
+            if let Some(name) = path.and_then(|path| found.get(&path)) { noted.insert(name.to_string(), record["enabled"] != false); continue; }
+        }
         let id = catalog_id(&record).to_owned();
         let mut item = json!({
             "id": id, "name": record["display_name"], "description": record["summary"], "enabled": record["enabled"]
         });
-        if let Some(text) = localized_skill_text(&record) { item["localized"] = text; }
+        if record["localized"].is_object() { item["localized"] = record["localized"].take(); }
         if detailed {
             let base_dir = record["instructions_ref"].as_str().and_then(|link| skill_folder(library.as_deref(), link));
             item["source"] = json!(if record["source"] == "built_in" { "builtin" } else { "custom" });
+            item["category"] = record["category"].take();
+            item["record_id"] = record["id"].take();
+            item["revision"] = record["revision"].take();
+            item["edited"] = record["edited"].take();
             item["path"] = json!(builtin_key(&record).map(|key| format!("builtin://{key}")));
             item["base_directory"] = json!(base_dir);
             item["manifest"] = Value::Null;
             item["body"] = record.get_mut("instructions_text").map(Value::take).unwrap_or_default();
         }
-        catalog.insert(id, item);
+        catalog.push(item);
     }
-    let files = filesystem_skills(store, workspace_root, user_home, detailed)?;
-    if files.is_empty() { return Ok(catalog.into_values().collect()); }
+    drop(found);
+    if files.is_empty() { return Ok(catalog); }
     store.with_kv_snapshot(|read| {
         let settings = read("agent_settings")?.unwrap_or_default();
         let overrides: HashMap<_, _> = settings["skills"].as_array().into_iter().flatten()
             .filter_map(|row| Some((row["id"].as_str()?, row))).collect();
-        let is_on = |key: &str| read(&skill_disabled_kv_key(key)).map(|value| matches!(value, None | Some(Value::Bool(false))));
-        for (skill, manifest) in files {
+        let is_on = |key: &str, unless_set: bool| read(&skill_disabled_kv_key(key)).map(|value| match value { Some(value) => value == false, None => unless_set });
+        for SkillFile { skill, manifest, from_other_tool } in files {
+            // One of Nola's own, or a saved one, goes before those of other tools.
+            if from_other_tool && catalog.iter().any(|other| other["id"] == *skill.name) { continue; }
             let edit = overrides.get(skill.name.as_str()).copied().unwrap_or(&Value::Null);
             if edit["source"] == "hidden" { continue; }
             let name = edit["name"].as_str().unwrap_or(&skill.name);
-            let enabled = is_on(&skill.name)? && (name == skill.name || is_on(name)?);
+            let enabled = is_on(&skill.name, noted.get(&skill.name).copied().unwrap_or(!from_other_tool))? && (name == skill.name || is_on(name, true)?);
             let mut item = json!({
                 "id": skill.name, "name": name,
                 "description": edit["description"].as_str().unwrap_or(&skill.description), "enabled": enabled
@@ -265,9 +224,10 @@ pub fn try_discover_skills(
                 item["source"] = json!("discovered");
                 item["body"] = Value::String(edit["content"].as_str().map(str::to_owned).unwrap_or(skill.body));
             }
-            catalog.insert(skill.name, item);
+            // A Skill in a folder stands in for a saved one of the same name.
+            match catalog.iter_mut().find(|other| other["id"] == item["id"]) { Some(other) => *other = item, None => catalog.push(item) }
         }
-        Ok(catalog.into_values().collect())
+        Ok(catalog)
     })
 }
 
@@ -289,7 +249,7 @@ impl SkillChanges {
         let mut records: HashMap<_, _> = skill_catalog(store).map_err(|_| "storage_error")?
             .into_iter().map(|row| (catalog_id(&row).to_owned(), row)).collect();
         let files: HashMap<_, _> = filesystem_skills(store, &suite.workspace_root, suite.user_home.as_deref(), true)
-            .map_err(|_| "storage_error")?.into_iter().map(|(s, _)| (s.name.clone(), s)).collect();
+            .map_err(|_| "storage_error")?.into_iter().map(|file| (file.skill.name.clone(), file.skill)).collect();
         let settings = store.get_kv("agent_settings").map_err(|_| "storage_error")?.unwrap_or_default();
         let mut overlays: BTreeMap<String, Value> = settings["skills"].as_array().into_iter().flatten()
             .filter_map(|e| Some((e["id"].as_str()?.to_owned(), e.clone()))).collect();
@@ -326,16 +286,13 @@ impl SkillChanges {
                             return Err("skill_settings_conflict");
                         }
                         json!({"id": id, "source": "user", "version": "1.0.0", "created_at_ms": now_ms(),
-                            "instructions_ref": format!("nola://skills/{id}"), "category": "user", "required_tools": []})
+                            "instructions_ref": format!("nola://skills/{id}"), "category": shipped_skills::OWN, "required_tools": []})
                     }
                 };
                 if record["display_name"] != name || record["enabled"] != enabled
                     || description.is_some_and(|v| record["summary"] != v)
                     || content.is_some_and(|v| record["instructions_text"] != v)
                 {
-                    if record["display_name"] != name || description.is_some_and(|v| record["summary"] != v) {
-                        if let Some(fields) = record.as_object_mut() { fields.remove("localized"); }
-                    }
                     record["display_name"] = json!(name);
                     record["enabled"] = json!(enabled);
                     if let Some(v) = description { record["summary"] = json!(v); }
@@ -378,7 +335,7 @@ impl SkillChanges {
             let rev = record["revision"].as_u64().unwrap_or(0);
             record["revision"] = json!(rev.checked_add(1).ok_or_else(|| StoreError::Other("revision_conflict".into()))?);
             record["updated_at_ms"] = json!(now_ms());
-            write_skill(tx, &record)?;
+            write_skill(tx, record)?;
         }
         for (name, enabled) in self.switches { tx.set_kv(&skill_disabled_kv_key(&name), &json!(!enabled))?; }
         settings["skills"] = Value::Array(self.overlays);
@@ -387,13 +344,20 @@ impl SkillChanges {
     }
 }
 
-/// Turns one Skill on or off, wherever it comes from.
+/// Whether a person who types `name` means this Skill: its id, its name in any language, or the one it had before.
+pub fn goes_by(skill: &Value, name: &str) -> bool {
+    let same = |text: &Value| text.as_str().is_some_and(|text| text.trim().to_lowercase() == name.trim().to_lowercase());
+    same(&skill["id"]) || same(&skill["name"]) || skill["localized"]["display_name"].as_object().is_some_and(|names| names.values().any(same))
+        || skill["id"].as_str() == shipped_skills::current_name(name)
+}
+
+/// Turns one Skill on or off, wherever it comes from. `name` is its id or its name.
 pub fn set_skill_enabled(suite: &ModulesSuite, name: &str, enabled: bool) -> Result<(), String> {
     let store = &suite.store;
     let all = try_discover_skills(store, &suite.workspace_root, suite.user_home.as_deref(), false).map_err(|e| e.to_string())?;
     let off: Vec<_> = all.iter().filter_map(|skill| {
         let shown = skill["name"].as_str()?;
-        let on = if shown.eq_ignore_ascii_case(name) { enabled } else { skill["enabled"] != false };
+        let on = if skill["id"] == name || shown.eq_ignore_ascii_case(name) { enabled } else { skill["enabled"] != false };
         (!on).then_some(shown)
     }).collect();
     let changes = SkillChanges::prepare(suite, &json!({"disabled_skills": off}))?;
@@ -572,8 +536,8 @@ pub fn install_github_skill(
             .into_iter().find(|name| !taken(name)).unwrap_or_else(|| origin.clone());
         let revision = earlier.as_ref().map_or(0, |row| row["revision"].as_u64().unwrap_or(1)) + 1;
         let now = now_ms();
-        write_skill(tx, &json!({
-            "id": id, "source": "user", "version": "1.0.0", "display_name": shown, "summary": skill.description, "category": "custom",
+        write_skill(tx, json!({
+            "id": id, "source": "user", "version": "1.0.0", "display_name": shown, "summary": skill.description, "category": shipped_skills::OWN,
             "instructions_ref": reference, "instructions_text": skill.body, "required_tools": [], "default_mode": "inline", "enabled": true,
             "created_at_ms": earlier.as_ref().and_then(|row| row["created_at_ms"].as_i64()).unwrap_or(now),
             "updated_at_ms": now, "deleted_at_ms": null, "revision": revision,
@@ -618,7 +582,7 @@ fn describe_skill(path: &Path, raw: &str, manifest: Option<&Value>, include_body
     skill
 }
 
-fn parse_skill_md(path: &Path, raw: &str, include_body: bool) -> SkillDescriptor {
+pub(crate) fn parse_skill_md(path: &Path, raw: &str, include_body: bool) -> SkillDescriptor {
     let mut name = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("skill").to_string();
     let normalized = if raw.contains('\r') { std::borrow::Cow::Owned(raw.replace("\r\n", "\n")) } else { std::borrow::Cow::Borrowed(raw) };
     let (mut description, mut body) = (String::new(), normalized.trim());
@@ -762,7 +726,7 @@ impl ToolHandler for SkillLoadTool {
     fn briefing(&self, ctx: &ToolContext) -> Option<FrozenSystemBlock> {
         let limits = nola_store::conversation_access::bot_capabilities(&self.suite.store, &ctx.session_id).ok()?;
         let skills: Vec<Value> = try_discover_skills(&self.suite.store, &ctx.workspace_root, self.suite.user_home.as_deref(), false).ok()?.into_iter()
-            .filter(|s| s["enabled"] != false && s["id"].as_str().is_some_and(|id| limits.allows_skill(id))).collect();
+            .filter(|s| s["enabled"] != false && s["id"].as_str().is_some_and(|id| allowed(&limits, id))).collect();
         if skills.is_empty() { return None; }
         let mut text = "Skills are instructions for a kind of work. When one of these fits the request, call skill_load with its name before you begin, \
             and follow what it says. Never claim to follow a Skill that you have not loaded.".to_owned();
@@ -789,7 +753,7 @@ impl ToolHandler for SkillLoadTool {
         let Ok(mut detailed) = try_discover_skills(&self.suite.store, &ctx.workspace_root, self.suite.user_home.as_deref(), true) else {
             return err_tool("storage_error", "Skill catalog unavailable");
         };
-        detailed.retain(|s| s["id"].as_str().is_some_and(|id| limits.allows_skill(id)));
+        detailed.retain(|s| s["id"].as_str().is_some_and(|id| allowed(&limits, id)));
         let Some(name) = Args(&args).str_trimmed("name") else {
             let list: Vec<Value> = detailed.into_iter().map(|s| json!({
                 "id": s["id"], "name": s["name"], "description": s["description"],
@@ -814,11 +778,22 @@ impl ToolHandler for SkillLoadTool {
             }
             candidates.pop()
         };
-        match skill {
-            Some(s) if s["enabled"].as_bool() == Some(false) => err_tool("skill_disabled", format!("skill '{name}' is disabled")),
-            Some(s) => ok_json(s.clone(), format!("Loaded skill '{}'", s["name"].as_str().unwrap_or(name))),
-            None => err_tool("skill_not_found", format!("skill '{name}' not found")),
+        let skill = skill.or_else(|| detailed.iter().find(|s| s["id"].as_str() == shipped_skills::current_name(name)));
+        let Some(skill) = skill else { return err_tool("skill_not_found", format!("skill '{name}' not found")) };
+        if skill["enabled"] == false { return err_tool("skill_disabled", format!("skill '{name}' is disabled")); }
+        let mut answer = skill.clone();
+        // These are for the people who look at the list.
+        if let Some(fields) = answer.as_object_mut() { for field in ["localized", "edited", "category", "record_id", "revision"] { fields.remove(field); } }
+        answer["workspace_root"] = json!(ctx.workspace_root);
+        if let Some(shipped) = shipped_skills::by_link(&skill["path"]) {
+            answer["manifest"] = shipped.manifest.clone();
+            match skill_library(&self.suite.store).map(|library| shipped_skills::unpack(&library, shipped)) {
+                Some(Ok(folder)) => answer["base_directory"] = json!(folder),
+                Some(Err(error)) => return err_tool("skill_files_unavailable", format!("the files of skill '{name}' could not be written: {error}")),
+                None => {}
+            }
         }
+        ok_json(answer, format!("Loaded skill '{}'", skill["name"].as_str().unwrap_or(name)))
     }
 }
 

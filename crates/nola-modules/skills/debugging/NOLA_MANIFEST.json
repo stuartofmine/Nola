@@ -1,0 +1,8 @@
+{
+  "id": "debugging",
+  "summary": "Root-cause debugging workflow with minimal reproduction before patching",
+  "category": "workspace",
+  "source": {"project": "Nola", "license": "AGPL-3.0-only"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["grep", "read_file", "bash"]
+}

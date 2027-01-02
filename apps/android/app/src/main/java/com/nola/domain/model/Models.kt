@@ -125,9 +125,13 @@ data class ModelParameters(
     val customSystemPrompt: String = "", val reasoningTier: String? = null, val reasoningPreference: String? = null,
 )
 
+/** A kind of Skill. Core names it, picks its icon and puts the kinds in order. */
+data class SkillKind(val id: String, val icon: String, val titles: Map<String, String>)
+
 @Serializable
 data class ChatMemoryProfile(
     @Transient val canonicalMemorySnapshot: JsonArray? = null,
+    @Transient val skillKinds: List<SkillKind> = emptyList(), @Transient val removedBuiltInSkills: Int = 0,
     val longTermMemory: List<String> = emptyList(), val memoryRecords: List<StructuredMemoryRecord> = emptyList(),
     val userPreferences: List<String> = emptyList(), val mcpServers: List<McpServerConfig> = emptyList(),
     val uploadedSkills: List<UploadedContent> = emptyList(), val uploadedDocuments: List<UploadedContent> = emptyList(),

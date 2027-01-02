@@ -1,0 +1,8 @@
+{
+  "id": "nola-plugin-builder",
+  "summary": "Build, configure, update and verify Nola plugin bundles with model providers, MCP servers, data sources, skills, pages, settings and Bot access.",
+  "category": "workspace",
+  "source": {"project": "Nola", "license": "AGPL-3.0-only"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["plugin_manage", "read_file", "write_file", "bash"]
+}

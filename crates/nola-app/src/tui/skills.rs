@@ -9,7 +9,7 @@ const TURNED_ON: Text = ["Turned on {0}.", "已开启 {0}。", "已開啟 {0}。
 const TURNED_OFF: Text = ["Turned off {0}.", "已关闭 {0}。", "已關閉 {0}。", "{0} をオフにしました。", "{0}을(를) 껐습니다.", "{0} ausgeschaltet.", "{0} desactivado.", "{0} désactivé.", "{0} выключен.", "{0} desativado.", "تم إيقاف {0}.", "{0} disattivato.", "{0} बंद किया गया।", "{0} dinonaktifkan."];
 const REMOVED: Text = ["Removed {0}.", "已移除 {0}。", "已移除 {0}。", "{0} を削除しました。", "{0}을(를) 제거했습니다.", "{0} entfernt.", "{0} eliminado.", "{0} supprimé.", "{0} удалён.", "{0} removido.", "تمت إزالة {0}.", "{0} rimosso.", "{0} हटाया गया।", "{0} dihapus."];
 const UNKNOWN: Text = ["There is no Skill named {0}. /skills lists them.", "没有名为 {0} 的技能，可用 /skills 查看。", "沒有名為 {0} 的技能，可用 /skills 檢視。", "{0} というスキルはありません。/skills で一覧を確認できます。", "{0}(이)라는 스킬이 없습니다. /skills 로 목록을 확인하세요.", "Es gibt keinen Skill namens {0}. /skills zeigt alle.", "No hay ningún Skill llamado {0}. Consulta /skills.", "Aucun Skill nommé {0}. Voir /skills.", "Нет навыка {0}. Список: /skills.", "Não há Skill chamada {0}. Veja /skills.", "لا توجد مهارة باسم {0}. اعرضها عبر /skills.", "Nessuna Skill chiamata {0}. Vedi /skills.", "{0} नाम की कोई स्किल नहीं है। /skills से सूची देखें।", "Tidak ada Skill bernama {0}. Lihat /skills."];
-const KEPT: Text = ["{0} was not installed by Nola, so it can only be turned off: /skills off {0}", "{0} 不是通过 Nola 安装的，只能关闭：/skills off {0}", "{0} 不是透過 Nola 安裝的，只能關閉：/skills off {0}", "{0} は Nola でインストールしたものではないため、オフにのみできます：/skills off {0}", "{0}은(는) Nola로 설치한 것이 아니어서 끄기만 할 수 있습니다: /skills off {0}", "{0} wurde nicht von Nola installiert und lässt sich nur ausschalten: /skills off {0}", "Nola no instaló {0}; solo se puede desactivar: /skills off {0}", "{0} n’a pas été installé par Nola ; on peut seulement le désactiver : /skills off {0}", "{0} установлен не через Nola, его можно только выключить: /skills off {0}", "{0} não foi instalado pelo Nola; só pode ser desativado: /skills off {0}", "لم يثبّت Nola المهارة {0}، لذا يمكن إيقافها فقط: ‎/skills off {0}", "{0} non è stato installato da Nola; si può solo disattivare: /skills off {0}", "{0} को Nola ने इंस्टॉल नहीं किया, इसलिए इसे केवल बंद किया जा सकता है: /skills off {0}", "{0} tidak dipasang oleh Nola, jadi hanya bisa dimatikan: /skills off {0}"];
+const KEPT: Text = ["{0} was not installed by Nola, so it can only be turned off: /skills off {1}", "{0} 不是通过 Nola 安装的，只能关闭：/skills off {1}", "{0} 不是透過 Nola 安裝的，只能關閉：/skills off {1}", "{0} は Nola でインストールしたものではないため、オフにのみできます：/skills off {1}", "{0}은(는) Nola로 설치한 것이 아니어서 끄기만 할 수 있습니다: /skills off {1}", "{0} wurde nicht von Nola installiert und lässt sich nur ausschalten: /skills off {1}", "Nola no instaló {0}; solo se puede desactivar: /skills off {1}", "{0} n’a pas été installé par Nola ; on peut seulement le désactiver : /skills off {1}", "{0} установлен не через Nola, его можно только выключить: /skills off {1}", "{0} não foi instalado pelo Nola; só pode ser desativado: /skills off {1}", "لم يثبّت Nola المهارة {0}، لذا يمكن إيقافها فقط: ‎/skills off {1}", "{0} non è stato installato da Nola; si può solo disattivare: /skills off {1}", "{0} को Nola ने इंस्टॉल नहीं किया, इसलिए इसे केवल बंद किया जा सकता है: /skills off {1}", "{0} tidak dipasang oleh Nola, jadi hanya bisa dimatikan: /skills off {1}"];
 const NOTHING_FOUND: Text = ["Nothing found.", "没有找到。", "找不到結果。", "見つかりませんでした。", "찾지 못했습니다.", "Nichts gefunden.", "No se encontró nada.", "Aucun résultat.", "Ничего не найдено.", "Nada encontrado.", "لا توجد نتائج.", "Nessun risultato.", "कुछ नहीं मिला।", "Tidak ditemukan."];
 
 fn change(suite: &ModulesSuite, step: &str, body: &str, locale: TuiLocale) -> Result<String, String> {
@@ -32,16 +32,14 @@ fn change(suite: &ModulesSuite, step: &str, body: &str, locale: TuiLocale) -> Re
             Ok(said(ADDED, done["installed"]["name"].as_str().unwrap_or(source)))
         }
         _ => {
-            let skill = crate::web_api::host_skills(store, suite).into_iter()
-                .find(|skill| ["name", "id"].iter().any(|key| skill[*key].as_str().is_some_and(|name| name.eq_ignore_ascii_case(body))))
-                .ok_or_else(|| said(UNKNOWN, body))?;
-            let name = skill["name"].as_str().unwrap_or(body);
+            let skill = crate::web_api::host_skills(store, suite).into_iter().find(|skill| nola_modules::skills::goes_by(skill, body)).ok_or_else(|| said(UNKNOWN, body))?;
+            let name = crate::slash_commands::list_style(TERMINAL, locale).skill_text(&skill, "display_name", "name");
             if step == "remove" {
-                if !skill["path"].is_null() || skill["built_in"] == true { return Err(said(KEPT, name)); }
+                if !skill["path"].is_null() || skill["built_in"] == true { return Err(locale.fmt(KEPT, &[("{0}", name), ("{1}", skill["id"].as_str().unwrap_or(name))])); }
                 core(json!({"type": "delete_user", "id": skill["id"]}))?;
                 return Ok(said(REMOVED, name));
             }
-            nola_modules::skills::set_skill_enabled(suite, name, step == "on")?;
+            nola_modules::skills::set_skill_enabled(suite, skill["name"].as_str().unwrap_or(body), step == "on")?;
             Ok(said(if step == "on" { TURNED_ON } else { TURNED_OFF }, name))
         }
     }

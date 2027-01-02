@@ -1012,6 +1012,29 @@ fn wrap_beside(bar: &str, style: &str, text: &str, width: usize) -> Vec<String> 
         .map(|line| format!("{bar}\x1b[0m{line}")).collect()
 }
 
+/// What a command says. In a list the names stand out, and a long row goes on beside its dot.
+fn system_lines(text: &str, width: usize) -> Vec<String> {
+    const BAR: &str = "\x1b[38;5;238m  │ \x1b[0m";
+    let inner = width.saturating_sub(str_display_width(BAR)).max(8);
+    let mut lines = text.lines().peekable();
+    let mut out = Vec::new();
+    while let Some(line) = lines.next() {
+        let item = line.strip_prefix("• ");
+        let (first, rest, styled) = match item {
+            Some(item) => {
+                let (name, about) = item.split_at(item.find("  (").or_else(|| item.find(" — ")).unwrap_or(item.len()));
+                ("• ", "  ", format!("\x1b[38;5;252m{name}\x1b[38;5;245m{about}\x1b[0m"))
+            }
+            None if !line.is_empty() && lines.peek().is_some_and(|next| next.starts_with("• ")) => ("", "", format!("\x1b[1;38;5;250m{line}\x1b[0m")),
+            None => ("", "", format!("\x1b[38;5;246m{line}\x1b[0m")),
+        };
+        for (at, row) in wrap(&styled, inner.saturating_sub(first.chars().count())).into_iter().enumerate() {
+            out.push(format!("{BAR}\x1b[38;5;245m{}\x1b[0m{row}", if at == 0 { first } else { rest }));
+        }
+    }
+    out
+}
+
 pub(crate) fn truncate_with_ellipsis(s: &str, max_width: usize) -> String {
     let clean = sanitize_display_text(s);
     if str_display_width(&clean) <= max_width { return clean.into_owned(); }
@@ -1460,7 +1483,7 @@ struct TurnSummary { seconds: f32, tools: usize, outcome: &'static str }
 
 /// The lines of a conversation. Entries that did not change share their lines between frames.
 #[derive(Default)]
-struct TranscriptView { parts: Vec<Lines>, total: usize, user_starts: Vec<usize> }
+struct TranscriptView { parts: Vec<Lines>, total: usize, user_starts: Vec<usize>, result_start: Option<usize> }
 
 impl TranscriptView {
     fn push(&mut self, lines: impl Into<Lines>) {
@@ -1570,6 +1593,8 @@ struct TuiApp {
     streaming_reasoning: String,
     scroll_offset: usize,
     auto_follow: bool,
+    /// The first entry of a result that was not drawn yet.
+    new_result: Option<usize>,
     last_max_scroll: usize,
     last_viewport_height: usize,
     cached_bg_jobs_count: usize,
@@ -1809,6 +1834,7 @@ impl TuiApp {
         self.entry_render_cache.clear();
         self.scroll_offset = 0;
         self.auto_follow = true;
+        self.new_result = None;
         self.last_max_scroll = 0;
     }
 
@@ -1829,7 +1855,19 @@ impl TuiApp {
         self.last_viewport_height = viewport_height;
     }
 
-    fn push_system(&mut self, msg: impl Into<String>) { self.push_entry(TranscriptKind::System, "", msg); }
+    /// A result that is longer than the screen is read from its beginning.
+    fn show_result_from(&mut self, start: Option<usize>) {
+        if let Some(below) = start.filter(|_| self.auto_follow).and_then(|start| self.last_max_scroll.checked_sub(start)).filter(|below| *below > 0) {
+            self.scroll_offset = below;
+            self.auto_follow = false;
+        }
+        self.new_result = None;
+    }
+
+    fn push_system(&mut self, msg: impl Into<String>) {
+        if !self.running { self.new_result.get_or_insert(self.transcript.len()); }
+        self.push_entry(TranscriptKind::System, "", msg);
+    }
     fn push_error(&mut self, msg: impl Into<String>) { self.push_entry(TranscriptKind::Error, "ERR", msg); }
 
     fn callable_experts(&self) -> Result<Vec<ExpertPeer>, String> {
@@ -3124,6 +3162,8 @@ impl TuiApp {
     }
 
     fn execute_input(&mut self, raw: &str) {
+        // What the person sends is shown, wherever they had scrolled to.
+        (self.scroll_offset, self.auto_follow) = (0, true);
         match parse_user_input(raw) {
             ParsedInput::Empty => {}
             ParsedInput::LiteralPrompt(prompt) => self.start_turn(prompt),
@@ -4788,7 +4828,7 @@ impl TuiApp {
                 }
             }
             TranscriptKind::System => {
-                out.extend(wrap_beside("\x1b[38;5;238m  │ ", "\x1b[38;5;246m", &safe_body, width));
+                out.extend(system_lines(&safe_body, width));
                 out.push(String::new());
             }
             TranscriptKind::Error => {
@@ -4869,6 +4909,9 @@ impl TuiApp {
         let (mut named, mut shown) = (false, false);
         for (idx, count) in groups {
             let entry = &self.transcript[idx];
+            if self.new_result == Some(idx) && self.transcript[idx..].iter().all(|entry| matches!(entry.kind, TranscriptKind::System)) {
+                view.result_start = Some(view.len());
+            }
             match entry.kind {
                 TranscriptKind::User => { (named, shown) = (false, false); view.gap(); view.user_starts.push(view.len()); }
                 TranscriptKind::System | TranscriptKind::Error => {}
@@ -5027,6 +5070,7 @@ impl TuiApp {
         self.user_starts.clone_from(&all_lines.user_starts);
         let max_scroll = all_lines.len().saturating_sub(fit.viewport);
         self.reconcile_scroll_anchor(all_lines.len(), fit.viewport);
+        self.show_result_from(all_lines.result_start);
         let end_idx = all_lines.len().saturating_sub(self.scroll_offset);
         let start_idx = end_idx.saturating_sub(fit.viewport);
         let sidebar_lines = if show_sidebar { self.build_sidebar_lines(sidebar_width, fit.viewport) } else { Vec::new() };
@@ -6490,7 +6534,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         pending_questions, session_inbox, active_expert: None, pending_attachments: Vec::new(), session_drafts: HashMap::new(),
         verbose_tools: false, locale, running: false, authorized_queue_head: None, turn_started_at: None, active_tools: Vec::new(), spinner_idx: 0,
         transcript: Vec::new(), entry_render_cache: Vec::new(), light_terminal: false, live_markdown: LiveMarkdown::default(), user_starts: Vec::new(), last_turn: None, exit_armed: None, edit_armed: None, history_loaded: false, user_shell: None, focused: true, stream_shown: 0, stream_carry: 0.0, stream_tick: Instant::now(), stream_arrived: Instant::now(), streaming_text: String::new(), streaming_reasoning: String::new(),
-        scroll_offset: 0, auto_follow: true, last_max_scroll: 0, last_viewport_height: 24, cached_bg_jobs_count: 0, dispatched: Default::default(), last_frame_rows: Vec::new(), last_frame_size: (0, 0),
+        scroll_offset: 0, auto_follow: true, new_result: None, last_max_scroll: 0, last_viewport_height: 24, cached_bg_jobs_count: 0, dispatched: Default::default(), last_frame_rows: Vec::new(), last_frame_size: (0, 0),
         last_cursor_pos: None,
         pending_subagent_wakeup: false, composer: ComposerState::default(),
         slash_menu_selected: 0, slash_menu_dismissed: false, completion_hint: None, active_modal: None,

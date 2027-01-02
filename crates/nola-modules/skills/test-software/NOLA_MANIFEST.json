@@ -1,0 +1,9 @@
+{
+  "id": "test-software",
+  "summary": "Design and run meaningful software tests, or develop test first, and report honest results",
+  "category": "workspace",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["grep", "codebase_coverage", "read_file", "write_file", "bash"],
+  "validation": ["a new test fails without the fix"]
+}

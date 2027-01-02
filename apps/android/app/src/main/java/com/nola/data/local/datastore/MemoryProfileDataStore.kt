@@ -51,10 +51,11 @@ class MemoryProfileDataStore @Inject constructor(
     private fun readProfile(): ChatMemoryProfile {
         val snap = applicationRuntime.memorySnapshot()
         val records = snap.records
+        val skills = applicationRuntime.skillCatalog()
         return ChatMemoryProfile(
             canonicalMemorySnapshot = snap.canonical, longTermMemory = memoryLines(records, "long_term"),
             memoryRecords = records, userPreferences = memoryLines(records, "user_preferences"),
-            mcpServers = applicationRuntime.listMcpServers(), uploadedSkills = applicationRuntime.listSkills(),
+            mcpServers = applicationRuntime.listMcpServers(), uploadedSkills = skills.skills, skillKinds = skills.kinds, removedBuiltInSkills = skills.removedBuiltIns,
             uploadedDocuments = productSetting(UPLOADED_DOCUMENTS_SETTING_KEY, emptyList()),
             customDataSources = applicationRuntime.listDataSources(),
             dataSourceUsageRecords = applicationRuntime.listDataSourceUsage(),
@@ -128,10 +129,12 @@ class MemoryProfileDataStore @Inject constructor(
 
     suspend fun saveSkill(original: AndroidApplicationRuntime.SkillEditorSnapshot?, edited: UploadedContent) = withContext(Dispatchers.IO) {
         if (original == null) applicationRuntime.createUserSkill(edited.copy(resourceId = edited.resourceId ?: UUID.randomUUID().toString()))
-        else applicationRuntime.configureUserSkill(original, edited.name, edited.content, edited.description)
+        else applicationRuntime.rewriteSkill(original, edited.name, edited.content, edited.description)
         bumpRevision()
     }
     suspend fun setSkillEnabled(original: AndroidApplicationRuntime.SkillEditorSnapshot, enabled: Boolean) = withContext(Dispatchers.IO) { applicationRuntime.setSkillEnabled(original, enabled); bumpRevision() }
+    suspend fun resetSkill(original: AndroidApplicationRuntime.SkillEditorSnapshot) = withContext(Dispatchers.IO) { applicationRuntime.resetBuiltInSkill(original); bumpRevision() }
+    suspend fun restoreBuiltInSkills() = withContext(Dispatchers.IO) { applicationRuntime.restoreBuiltInSkills(); bumpRevision() }
     suspend fun deleteSkill(original: AndroidApplicationRuntime.SkillEditorSnapshot) = withContext(Dispatchers.IO) { applicationRuntime.deleteUserSkill(original); bumpRevision() }
 
     suspend fun saveMcpServer(original: McpServerConfig?, edited: McpServerConfig) = withContext(Dispatchers.IO) {

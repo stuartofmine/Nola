@@ -99,6 +99,9 @@ nonisolated struct AppleDeleteCommand: Encodable {
     let type, id: String; let deleted_at_ms: Int64
     init(type: String, id: String, deletedAtMs: Int64) { self.type = type; self.id = id; self.deleted_at_ms = deletedAtMs }
 }
+nonisolated struct AppleSkillPlaceCommand: Encodable { let type: String; let id: String?; let enabled: Bool?; let workspace_root: String? }
+nonisolated struct AppleSkillTexts: Encodable { let id: String; let display_name, summary: String?; let instructions_text: String }
+nonisolated struct AppleRevisionCommand: Encodable { let type, id: String; let expected_revision: Int64 }
 nonisolated struct AppleRevisionDeleteCommand: Encodable { let type, id: String; let expected_revision, deleted_at_ms: Int64 }
 nonisolated struct AppleConversationIDCommand: Encodable {
     let type, conversation_id: String
@@ -172,7 +175,22 @@ nonisolated extension AppleApplicationCommandExecutor {
     @discardableResult func deleteUserSkill(_ expected: AppleCanonicalSkillEditor, deletedAtMs: Int64) throws -> Bool { try executeBoolCommand(AppleDomainEnvelope.skill(AppleRevisionDeleteCommand(type: "delete_user_checked", id: expected.record.id, expected_revision: expected.revision, deleted_at_ms: deletedAtMs))) }
     @discardableResult func deleteUserSkill(expected: AppleCanonicalSkillEditor, deletedAtMs: Int64) throws -> Bool { try deleteUserSkill(expected, deletedAtMs: deletedAtMs) }
     @discardableResult func deleteUserSkill(id: String, deletedAtMs: Int64) throws -> Bool { try executeBoolCommand(AppleDomainEnvelope.skill(AppleDeleteCommand(type: "delete_user", id: id, deletedAtMs: deletedAtMs))) }
-    func listSkills() throws -> [AppleCanonicalSkill] { try executeListCommand(AppleDomainEnvelope.skill(AppleTypedCommand(type: "list")), wrapperKeys: ["skills", "items", "records"]) }
+    func skillCatalog() throws -> AppleSkillCatalog { try executeCommand(AppleDomainEnvelope.skill(AppleTypedCommand(type: "list"))) }
+    func listSkills() throws -> [AppleCanonicalSkill] { try skillCatalog().skills }
+    func skillLibrary(workspace: String?) throws -> AppleSkillLibrary { try executeCommand(AppleDomainEnvelope.skill(AppleSkillPlaceCommand(type: "library", id: nil, enabled: nil, workspace_root: workspace))) }
+    /// Turns any Skill of the library on or off.
+    func setSkillEnabled(id: String, enabled: Bool, workspace: String?) throws { let _: AppleCoreJSONValue? = try executeOptionalCommand(AppleDomainEnvelope.skill(AppleSkillPlaceCommand(type: "set_enabled", id: id, enabled: enabled, workspace_root: workspace))) }
+    /// Saves new texts of a Skill. What is nil stays as it is.
+    @discardableResult func rewriteSkill(_ expected: AppleCanonicalSkillEditor, name: String? = nil, summary: String? = nil, instructions: String) throws -> AppleCanonicalSkillEditor {
+        let texts = AppleSkillTexts(id: expected.record.id, display_name: name, summary: summary, instructions_text: instructions)
+        return try executeCommand(AppleDomainEnvelope.skill(AppleSkillRevisionInputCommand(type: "configure_user", input: texts, expectedRevision: expected.revision)))
+    }
+    /// Brings back the built-in Skills that the person removed. Rewritten ones stay as they are.
+    func restoreBuiltInSkills() throws { let _: [AppleCanonicalSkillEditor] = try executeCommand(AppleDomainEnvelope.skill(AppleTypedCommand(type: "restore_built_ins"))) }
+    /// Gives a built-in Skill its own texts back. It stays on or off as it is.
+    @discardableResult func resetBuiltInSkill(_ expected: AppleCanonicalSkillEditor) throws -> AppleCanonicalSkillEditor {
+        try executeCommand(AppleDomainEnvelope.skill(AppleRevisionCommand(type: "reset_built_in", id: expected.record.id, expected_revision: expected.revision)))
+    }
 
     // MCP Servers
     @discardableResult func deleteMCPServer(_ expected: AppleCanonicalMCPServer, deletedAtMs: Int64) throws -> Bool { try executeBoolCommand(AppleDomainEnvelope.mcp(AppleRevisionDeleteCommand(type: "delete_checked", id: expected.id, expected_revision: expected.revision, deleted_at_ms: deletedAtMs))) }

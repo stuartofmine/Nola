@@ -24,7 +24,7 @@ Nola 2.0.0 是当前兼容基线，SQLite 格式为 `user_version = 2`。旧版�
 
 各端的安装都经过同一个 Core 函数 `install_github_skill`：应用页面与终端的 `/skills install` 使用 `skill.github_install` 命令，对话使用 `github_skill` 工具。模型先看到 Skill 的名称和说明，用 `skill_load` 取得指令，再用 `read_file` 读取 `base_directory` 中的附带文件。
 
-Rust 通过 GitHub 搜索 API 查询仓库，通过 raw 文件地址下载安装内容。每个文件最多 256 KiB，每份清单最多声明 16 个支持文件。安装位置为数据库旁的 Skill 目录（`<数据库>.skill-packages/`），模型只能读取它，不能修改。工作区的 `.nola/skills/` 留给随项目保存的 Skill。项目预置的 Nature Skill 可以随应用携带 YAML 清单和配套文件；GitHub 安装器识别的依赖清单是 `NOLA_MANIFEST.json`。[安装实现](../../../../crates/nola-modules/src/skills.rs) · [CLI 操作](../../../platforms/cli/README.md)
+Rust 通过 GitHub 搜索 API 查询仓库，通过 raw 文件地址下载安装内容。每个文件最多 256 KiB，每份清单最多声明 16 个支持文件。安装位置为数据库旁的 Skill 目录（`<数据库>.skill-packages/`），模型只能读取它，不能修改。工作区的 `.nola/skills/` 留给随项目保存的 Skill。内置 Skill 的包在 `crates/nola-modules/skills/`，随程序一起发布；GitHub 安装器识别的依赖清单是 `NOLA_MANIFEST.json`。[安装实现](../../../../crates/nola-modules/src/skills.rs) · [CLI 操作](../../../platforms/cli/README.md)
 
 ## 设计、输入输出与生命周期
 

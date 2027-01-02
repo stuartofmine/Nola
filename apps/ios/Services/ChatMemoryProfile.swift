@@ -242,23 +242,19 @@ nonisolated protocol ChatSkillEditingStore: AnyObject, Sendable {
     func saveSkill(_ item: UserUploadedContextItem, expected: AppleCanonicalSkillEditor?) throws -> AppleCanonicalSkillEditor
     func setSkillEnabled(_ enabled: Bool, expected: AppleCanonicalSkillEditor) throws -> AppleCanonicalSkillEditor
     func deleteSkill(expected: AppleCanonicalSkillEditor) throws -> Bool
+    func resetSkill(expected: AppleCanonicalSkillEditor) throws
+    func restoreBuiltInSkills() throws
 }
 
 nonisolated struct ChatCapabilityLibrarySnapshot: Sendable {
-    let uploadedSkills: [UserUploadedContextItem]
-    let mcpServers: [UserMCPServer]
-    var skillLabels: [UUID: (title: String, summary: String)] = [:]
+    /// In the order of Core, with the kinds it knows.
+    var skills = AppleSkillCatalog(skills: [], categories: [], removedBuiltIns: 0)
+    var mcpServers: [UserMCPServer] = []
     var mcpStates: [UUID: AppleMCPServerState] = [:]
 
-    func skillTitle(_ item: UserUploadedContextItem) -> String {
-        skillLabels[item.id]?.title ?? item.name
-    }
+    var uploadedSkills: [UserUploadedContextItem] { skills.skills.compactMap(\.uploadedContextItem) }
 
-    func skillSummary(_ item: UserUploadedContextItem) -> String {
-        skillLabels[item.id]?.summary ?? item.description
-    }
-
-    static let empty = ChatCapabilityLibrarySnapshot(uploadedSkills: [], mcpServers: [])
+    static let empty = ChatCapabilityLibrarySnapshot()
 }
 
 nonisolated protocol ChatCapabilityLibraryStore: AnyObject, Sendable {
@@ -313,17 +309,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
 
     func loadCapabilityLibrary() throws -> ChatCapabilityLibrarySnapshot {
         try queue.sync {
-            var labels: [UUID: (title: String, summary: String)] = [:]
-            let skills = try applicationRuntime.listSkills().compactMap { record -> UserUploadedContextItem? in
-                if let item = record.uploadedContextItem {
-                    if record.localized != nil { labels[item.id] = (record.displayTitle, record.displaySummary) }
-                    return item
-                }
-                if record.source == .builtIn {
-                    return nil
-                }
-                throw IOSApplicationRuntimeError.rejected("Cannot decode Skill: \(record.id)")
-            }
+            let skills = try applicationRuntime.skillCatalog()
             var states: [UUID: AppleMCPServerState] = [:]
             let servers = try applicationRuntime.listMCPServers().map { record in
                 guard let item = record.userMCPServer else {
@@ -332,7 +318,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
                 states[item.id] = record.state
                 return item
             }
-            return ChatCapabilityLibrarySnapshot(uploadedSkills: skills, mcpServers: servers, skillLabels: labels, mcpStates: states)
+            return ChatCapabilityLibrarySnapshot(skills: skills, mcpServers: servers, mcpStates: states)
         }
     }
 
@@ -404,23 +390,13 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
                   !item.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw IOSApplicationRuntimeError.rejected("Skill name and instructions are required")
             }
-            let limit = GitHubSkillSource.url(expected?.record.instructionsRef) == nil ? maxCharacters * 8 : 200_000
+            let limit = 200_000
             guard item.content.count <= limit else {
                 throw ChatMemoryProfileStoreError.textTooLong(field: "Skill", maxCharacters: limit)
             }
             let proposed = item.canonicalSkill
             guard let expected else { return try applicationRuntime.createUserSkill(proposed) }
-            let current = expected.record
-            let input = AppleCanonicalSkill(
-                id: proposed.id, source: current.source,
-                version: proposed.instructionsText == current.instructionsText ? current.version : UUID().uuidString,
-                displayName: proposed.displayName, summary: proposed.summary, category: current.category,
-                instructionsRef: current.instructionsRef,
-                instructionsText: proposed.instructionsText, requiredTools: current.requiredTools,
-                defaultMode: current.defaultMode, enabled: current.enabled,
-                createdAtMs: current.createdAtMs, updatedAtMs: proposed.updatedAtMs, deletedAtMs: nil
-            )
-            return try applicationRuntime.configureUserSkill(input, expected: expected)
+            return try applicationRuntime.rewriteSkill(expected, name: proposed.displayName, summary: proposed.summary, instructions: proposed.instructionsText)
         }
     }
 
@@ -438,6 +414,14 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
             try applicationRuntime.deleteUserSkill(expected: expected,
                 deletedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
         }
+    }
+
+    func resetSkill(expected: AppleCanonicalSkillEditor) throws {
+        try queue.sync { _ = try applicationRuntime.resetBuiltInSkill(expected) }
+    }
+
+    func restoreBuiltInSkills() throws {
+        try queue.sync { try applicationRuntime.restoreBuiltInSkills() }
     }
 
     @discardableResult

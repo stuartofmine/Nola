@@ -223,7 +223,8 @@ nonisolated enum MacCoreSourceProjection {
     private static func isInternalRuntimeSource(_ uri: String) -> Bool {
         guard let url = URL(string: uri), url.isFileURL else { return false }
         let path = url.standardizedFileURL.path
-        guard path.contains("/NolaBuiltInSkills.bundle/") else { return false }
+        // Chats of earlier versions name the files inside the app.
+        guard path.contains(".skill-packages/built-in/") || path.contains("/NolaBuiltInSkills.bundle/") else { return false }
         let name = url.lastPathComponent.lowercased()
         return name == "nola_manifest.json"
             || name == "skill.md"

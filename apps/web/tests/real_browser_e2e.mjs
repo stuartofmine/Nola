@@ -1924,7 +1924,7 @@ test('Real Chrome E2E for stable capability tabs and scoped search in every lang
     });
 });
 
-test('Real Chrome E2E for a new custom skill under the built-in filter', async t => {
+test('Real Chrome E2E for a new custom skill while another kind is shown', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { query, ready, click, fill, viewport, appearance } = pageActions(cdp);
         const source = query('.capability-filters select');
@@ -1936,8 +1936,9 @@ test('Real Chrome E2E for a new custom skill under the built-in filter', async t
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
         await cdp.navigate(baseUrl + '/capabilities?tab=skills');
         await ready(source);
-        await cdp.evalJson(source + ".value = 'builtin';" + source + ".dispatchEvent(new Event('change',{bubbles:true}))");
-        await ready(source + ".value === 'builtin'");
+        await cdp.evalJson(source + ".value = 'documents';" + source + ".dispatchEvent(new Event('change',{bubbles:true}))");
+        await ready(source + ".value === 'documents'");
+        assert.ok(await cdp.evalJson("document.querySelectorAll('.capability-open').length") < 5);
         await click('[data-testid="capability-add"]');
         await fill(editor + 'input[required]', skill);
         await fill(editor + 'textarea:not(.instructions)', '检查文档是否留有未完成的段落。');

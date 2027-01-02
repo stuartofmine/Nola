@@ -154,7 +154,8 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
     var timeoutMinutes: Int? = nil
     var retryCount: Int? = nil
     var runWhenDataChanges: Bool? = nil
-    var skillID: MacBuiltInSkillID? = nil
+    /// Skills by the name that Core knows them by.
+    var skillIDs: [String]? = nil
     var executionSpec: MacAutomationExecutionSpec? = nil
     var format: Format? = nil
     var cron: String? = nil
@@ -385,7 +386,6 @@ final class MacAutomationStore {
     private let supportDirectory: URL
     private let canonicalDatabaseURL: URL
     private let automationClient: any MacAutomationApplicationClient
-    private let skillCatalogClient: any MacSkillCatalogApplicationClient
 
     private let applicationPort: MacApplicationPort
     private let runtime: any MacLocalAgentRuntime
@@ -404,7 +404,6 @@ final class MacAutomationStore {
         platformDataService: MacPlatformDataService? = nil,
         webSourceStore: MacWebSourceStore? = nil,
         automationClient: (any MacAutomationApplicationClient)? = nil,
-        skillCatalogClient: (any MacSkillCatalogApplicationClient)? = nil,
         runtime: any MacLocalAgentRuntime = MacAgentHostRuntime.shared,
         executionEventObserver: ((MacLocalAgentEvent) -> Void)? = nil,
         allowDegradedStartup: Bool = false
@@ -429,25 +428,16 @@ final class MacAutomationStore {
         self.applicationPort = resolvedApplicationPort
         self.runtime = runtime
         self.executionEventObserver = executionEventObserver
-        self.skillCatalogClient = skillCatalogClient ?? resolvedApplicationPort
         let resolvedRegistry = dataSourceRegistry ?? .shared
         self.dataSourceRegistry = resolvedRegistry
         self.platformDataService = platformDataService ?? (dataSourceRegistry == nil ? .shared
             : MacPlatformDataService(registry: resolvedRegistry, startsPeriodicRefresh: false))
         self.injectedWebSourceStore = webSourceStore
-        let overridesURL = appEnvironment.configDirectory.appendingPathComponent("built-in-skill-overrides", isDirectory: true)
-        if allowDegradedStartup {
-            do { try MacBuiltInSkillRegistry.synchronizeCatalog(overridesRootURL: overridesURL, store: self.skillCatalogClient) }
-            catch { Logger.shared.log(.error, "MacAutomationStore", "Failed to synchronize built-in skill catalog during startup", metadata: ["error": error.localizedDescription]) }
-            do { try load() }
-            catch {
-                readFailure = error.localizedDescription
-                errorMessage = readFailure
-                Logger.shared.log(.error, "MacAutomationStore", "Failed to load automations during startup", metadata: ["error": error.localizedDescription])
-            }
-        } else {
-            try MacBuiltInSkillRegistry.synchronizeCatalog(overridesRootURL: overridesURL, store: self.skillCatalogClient)
-            try load()
+        do { try load() }
+        catch where allowDegradedStartup {
+            readFailure = error.localizedDescription
+            errorMessage = readFailure
+            Logger.shared.log(.error, "MacAutomationStore", "Failed to load automations during startup", metadata: ["error": error.localizedDescription])
         }
         refreshNextRuns()
     }
@@ -462,7 +452,6 @@ final class MacAutomationStore {
         self.applicationPort = port
         self.runtime = MacAgentHostRuntime.shared
         self.executionEventObserver = nil
-        self.skillCatalogClient = port
         self.dataSourceRegistry = .shared
         self.platformDataService = .shared
         self.injectedWebSourceStore = nil
@@ -975,13 +964,13 @@ final class MacAutomationStore {
         return .init(prompt: automation.prompt, executionScope: .localWorkspace(root: automation.workspacePath),
                      permissionProfile: previous?.permissionProfile ?? "cautious",
                      modelSelection: "use_current_default_at_admission",
-                     contextRefs: refs, skillRefs: automation.skillID.map { [$0.rawValue] } ?? [])
+                     contextRefs: refs, skillRefs: automation.skillIDs ?? [])
     }
 
     private func presentationMetadata(for automation: MacAutomation, executionSpecDigest: String) throws -> String {
         let encoded = try AppleJSONCodec.encoder.encode(automation)
         guard var fields = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else { throw CocoaError(.coderInvalidValue) }
-        for key in ["id", "name", "isEnabled", "createdAt", "prompt", "workspacePath", "contextSources", "webSourceIDs", "skillID", "executionSpec"] {
+        for key in ["id", "name", "isEnabled", "createdAt", "prompt", "workspacePath", "contextSources", "webSourceIDs", "skillIDs", "executionSpec"] {
             fields.removeValue(forKey: key)
         }
         fields["submittedExecutionSpecSHA256"] = executionSpecDigest
@@ -996,7 +985,7 @@ final class MacAutomationStore {
         guard case .agent(let spec) = record.executionSpec,
               case .localWorkspace(let workspaceRoot) = spec.executionScope,
               ApplePermissionMode(rawValue: spec.permissionProfile) != nil, spec.modelSelection == "use_current_default_at_admission",
-              spec.skillRefs.count <= 1, spec.contextRefs.allSatisfy({ ["personal_data", "web_source"].contains($0.kind) }),
+              spec.contextRefs.allSatisfy({ ["personal_data", "web_source"].contains($0.kind) }),
               var fields = try JSONSerialization.jsonObject(with: Data(record.metadataJSON.utf8)) as? [String: Any] else {
             throw CocoaError(.coderInvalidValue)
         }
@@ -1015,7 +1004,7 @@ final class MacAutomationStore {
         fields["workspacePath"] = workspaceRoot
         fields["contextSources"] = Array(Set(spec.contextRefs.map { $0.kind == "personal_data" ? "personalData" : "webSources" }))
         fields["webSourceIDs"] = spec.contextRefs.filter { $0.kind == "web_source" }.map(\.id)
-        if let skill = spec.skillRefs.first { fields["skillID"] = skill } else { fields.removeValue(forKey: "skillID") }
+        fields["skillIDs"] = spec.skillRefs
         for (camel, snake) in [
             ("notifyChannelId", "notify_channel_id"), ("approvedCapabilities", "approved_capabilities"),
             ("authorizationApproved", "authorization_approved"), ("scriptApproved", "script_approved"),

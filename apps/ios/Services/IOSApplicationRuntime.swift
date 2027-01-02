@@ -732,11 +732,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try executeMutation(AppleDomainEnvelope.skill(AppleInputCommand(type: "create_user", input: input)))
     }
 
-    func configureUserSkill(_ input: AppleCanonicalSkill, expected: AppleCanonicalSkillEditor) throws -> AppleCanonicalSkillEditor {
-        guard input.id == expected.record.id else { throw IOSApplicationRuntimeError.rejected("Skill editor identity cannot change") }
-        return try executeMutation(AppleDomainEnvelope.skill(AppleSkillRevisionInputCommand(type: "configure_user", input: input, expectedRevision: expected.revision)))
-    }
-
     func createMCPServer(_ input: IOSCanonicalMCPServer) throws -> IOSCanonicalMCPServer {
         try executeMutation(AppleDomainEnvelope.mcp(AppleMCPWriteCommand(
             type: "create", id: input.id, displayName: input.displayName, enabled: input.enabled,

@@ -55,6 +55,15 @@ nonisolated enum AppleCanonicalSkillSourceKind: String, Codable, Equatable, Send
     case user
 }
 
+/// Core sends the texts of a built-in Skill in every language. What the person wrote has no translation.
+nonisolated enum AppleSkillText {
+    static func shown(_ localized: [String: [String: String]]?, _ key: String, fallback: String) -> String {
+        guard let copy = localized?[key] else { return fallback }
+        let text = AppleExpertRoleTemplate.localized(copy, locale: .current)
+        return text.isEmpty ? fallback : text
+    }
+}
+
 nonisolated struct AppleCanonicalSkill: Codable, Equatable, Sendable {
     let id: String
     let source: AppleCanonicalSkillSourceKind
@@ -72,23 +81,21 @@ nonisolated struct AppleCanonicalSkill: Codable, Equatable, Sendable {
     let deletedAtMs: Int64?
     /// Core's translations of a built-in text the user has not changed.
     var localized: [String: [String: String]]? = nil
+    /// Which texts of a built-in Skill the person rewrote.
+    var edited: [String]? = nil
 
     // Only presentation uses translations. Preserve the canonical text for edits and requests.
     var displayTitle: String { shownText("display_name", fallback: displayName) }
     var displaySummary: String { shownText("summary", fallback: summary) }
 
-    private func shownText(_ key: String, fallback: String) -> String {
-        guard let copy = localized?[key] else { return fallback }
-        let text = AppleExpertRoleTemplate.localized(copy, locale: .current)
-        return text.isEmpty ? fallback : text
-    }
+    private func shownText(_ key: String, fallback: String) -> String { AppleSkillText.shown(localized, key, fallback: fallback) }
 
     var gitHubSourceURL: URL? {
         source == .user && deletedAtMs == nil ? GitHubSkillSource.url(instructionsRef) : nil
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, source, version, summary, category, enabled, localized
+        case id, source, version, summary, category, enabled, localized, edited
         case displayName = "display_name"
         case instructionsRef = "instructions_ref"
         case instructionsText = "instructions_text"
@@ -103,6 +110,69 @@ nonisolated struct AppleCanonicalSkill: Codable, Equatable, Sendable {
 nonisolated struct AppleCanonicalSkillEditor: Codable, Equatable, Sendable {
     let record: AppleCanonicalSkill
     let revision: Int64
+}
+
+/// Every Skill of this device, the kinds they belong to, and how many built-in ones the person removed.
+nonisolated struct AppleSkillCatalog: Decodable, Sendable {
+    nonisolated struct Kind: Decodable, Hashable, Identifiable, Sendable {
+        let id: String
+        /// One of the icons that every Nola app shares.
+        let icon: String
+        let title: [String: String]
+        var name: String { AppleExpertRoleTemplate.localized(title, locale: .current) }
+        var symbol: String { Self.symbol(id) }
+
+        static func symbol(_ id: String) -> String {
+            switch id {
+            case "documents": "doc.text"
+            case "data-analysis": "chart.xyaxis.line"
+            case "design-presentations": "paintbrush"
+            case "communication": "bubble.left.and.bubble.right"
+            case "planning-automation": "calendar.badge.clock"
+            case "knowledge-research": "books.vertical"
+            case "workspace": "hammer"
+            default: "shippingbox"
+            }
+        }
+    }
+
+    let skills: [AppleCanonicalSkill]
+    let categories: [Kind]
+    let removedBuiltIns: Int
+
+    private enum CodingKeys: String, CodingKey { case skills, categories, removedBuiltIns = "removed_built_ins" }
+}
+
+/// Every Skill that a chat in one folder can use: the saved ones, those in folders and those of plugins.
+nonisolated struct AppleSkillLibrary: Decodable, Sendable {
+    nonisolated struct Skill: Decodable, Identifiable, Sendable {
+        let id, name, description, source, category: String
+        let enabled: Bool
+        /// Only a saved Skill has a record. The others are files.
+        let recordID, pluginID, path: String?
+        let localized: [String: [String: String]]?
+        var title: String { AppleSkillText.shown(localized, "display_name", fallback: name) }
+        var summary: String { AppleSkillText.shown(localized, "summary", fallback: description) }
+        var isBuiltIn: Bool { source == "builtin" }
+
+        private enum CodingKeys: String, CodingKey {
+            case id, name, description, source, category, enabled, localized, path, recordID = "record_id", pluginID = "plugin_id"
+        }
+    }
+
+    let skills: [Skill]
+    let categories: [AppleSkillCatalog.Kind]
+    let removedBuiltIns: Int
+
+    /// The Skills that a chat or a task can use now, by kind.
+    var usable: [(kind: AppleSkillCatalog.Kind, skills: [Skill])] {
+        categories.compactMap { kind in
+            let members = skills.filter { $0.enabled && $0.category == kind.id }
+            return members.isEmpty ? nil : (kind, members)
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case skills, categories, removedBuiltIns = "removed_built_ins" }
 }
 
 /// Where a Skill from GitHub came from, out of the reference Core keeps with it.

@@ -171,7 +171,7 @@ fn phase_label(loc: TuiLocale, phase: nola_engine::ConversationPhase) -> &'stati
 
 /// A terminal scrolls, so it shows longer lists than a chat bubble.
 pub(crate) fn list_style(place: u8, loc: TuiLocale) -> Lists {
-    Lists { language: loc as usize, rows: if place == TERMINAL { 200 } else { 30 }, detail: 160 }
+    Lists { language: loc as usize, rows: if place == TERMINAL { 200 } else { 60 }, detail: 160 }
 }
 
 pub(crate) fn busy_text(loc: TuiLocale) -> &'static str { loc.pick(copy::BUSY) }

@@ -1,0 +1,9 @@
+{
+  "id": "create-visual-art",
+  "summary": "Create or edit images and vector art with the tools at hand, then inspect the result",
+  "category": "design-presentations",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["tool_search", "read_file", "write_file"],
+  "validation": ["the finished picture was looked at"]
+}

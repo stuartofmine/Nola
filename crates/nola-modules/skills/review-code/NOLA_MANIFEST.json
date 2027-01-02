@@ -1,0 +1,9 @@
+{
+  "id": "review-code",
+  "summary": "Review code changes for correctness, security, compatibility and maintainability",
+  "category": "workspace",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["git", "grep", "codebase_trace", "read_file", "bash"],
+  "validation": ["every finding confirmed in the surrounding code"]
+}

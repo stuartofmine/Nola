@@ -41,11 +41,6 @@ nonisolated enum MacToolPresentationPolicy {
         if let mcpTitle = mcpDescriptorTitle(from: mcpDescriptorData) {
             return mcpTitle
         }
-        let canonicalTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let skillID = MacBuiltInSkillID(rawValue: canonicalTitle),
-           let descriptor = MacBuiltInSkillRegistry.descriptors.first(where: { $0.id == skillID }) {
-            return descriptor.title
-        }
         let normalized = rawTitle
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "-", with: "_")

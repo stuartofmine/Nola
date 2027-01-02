@@ -1340,21 +1340,23 @@ fn project_events(
     (messages, raw_events)
 }
 
-fn project_host_skill(mut item: Value, builtins: &[nola_types::SkillDescriptor], revision: u64) -> Value {
-    let builtin = item["source"] == "builtin"; if builtin { item["source"] = json!("built_in");
-    if let Some(default) = builtins.iter().find(|sk| item["id"] == sk.name) { item["default_content"] = json!(default.body); } }
-    item["built_in"] = json!(builtin); item["category_id"] = json!(if builtin { "workspace" } else { "custom" });
-    item["display_name"] = item["name"].clone(); item["content"] = item["body"].clone(); item["revision"] = json!(revision); item
+fn project_host_skill(mut item: Value, revision: u64) -> Value {
+    let builtin = item["source"] == "builtin";
+    if builtin { item["source"] = json!("built_in"); }
+    item["built_in"] = json!(builtin);
+    item["category_id"] = if builtin { item["category"].take() } else { json!(nola_modules::shipped_skills::OWN) };
+    item["display_name"] = item["name"].clone(); item["revision"] = json!(revision);
+    if let Some(item) = item.as_object_mut() { if let Some(body) = item.remove("body") { item.insert("content".into(), body); } }
+    item
 }
 
 pub fn host_skills(store: &Store, suite: &ModulesSuite) -> Vec<Value> {
-    let builtins = nola_modules::skills::builtin_skills();
     let revision = store.get_kv("skill_settings_revision").ok().flatten().and_then(|r| r.as_u64()).unwrap_or(1);
     nola_modules::skills::discover_skills_detailed(
         store,
         &suite.workspace_root,
         suite.user_home.as_deref(),
-    ).into_iter().map(|item| project_host_skill(item, &builtins, revision)).collect()
+    ).into_iter().map(|item| project_host_skill(item, revision)).collect()
 }
 
 pub fn is_scratch_workspace_path(path: &Path) -> bool {
@@ -1754,6 +1756,8 @@ fn model_settings_fields(
 fn capability_settings_fields(store: &Store, suite: &ModulesSuite) -> Value {
     json!({
         "skills": host_skills(store, suite),
+        "skill_categories": *nola_modules::shipped_skills::CATEGORIES,
+        "removed_built_in_skills": nola_modules::skills::removed_built_ins(store).unwrap_or(0),
         "mcp_servers": project_mcp_servers(store, suite),
         "skill_settings_backup_key": Value::Null,
     })

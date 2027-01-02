@@ -1,0 +1,11 @@
+{
+  "id": "assist-meetings",
+  "summary": "Prepare meetings or turn meeting material into decisions and actions",
+  "category": "communication",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["read_file", "create_calendar_event", "create_reminder", "memory_save"],
+  "permissions": ["filesystem.read", "calendar.write.confirm", "reminders.write.confirm", "email.send.confirm", "memory.sensitive.confirm"],
+  "validation": ["decision and action source-anchor audit", "external write receipt reconciliation", "tool:read_file reopen the final meeting output after all edits"],
+  "recommended_handoffs": ["plan-schedule-tasks", "assist-email", "curate-knowledge-memory"]
+}

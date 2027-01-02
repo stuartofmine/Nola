@@ -773,6 +773,11 @@ def audit_notices(quality: bool) -> list[str]:
     return audit_shared_words("notices.json", "notice", r"(?:AppleNoticeText|(?:remember)?NoticeStrings)\([^()\n]*\)", quality)
 
 
+def audit_skills(quality: bool) -> list[str]:
+    """Restoring built-in Skills reads the same in every app."""
+    return audit_shared_words("skills.json", "skills", r"(?:AppleSkillWords|(?:remember)?SkillWords)\([^()\n]*\)", quality)
+
+
 def audit_shared_words(name: str, prefix: str, reader: str, quality: bool) -> list[str]:
     source = f"shared/localization/{name}"
     known: set[str] = set()
@@ -1037,6 +1042,7 @@ def main() -> int:
         failures.extend(audit_model_choice(args.quality))
         failures.extend(audit_answering(args.quality))
         failures.extend(audit_notices(args.quality))
+        failures.extend(audit_skills(args.quality))
     if args.platform in {"all", "mac"}:
         failures.extend(
             audit_apple("mac", ROOT / "apps/macos", ROOT / "apps/macos", MAC_LOCALES, args.quality)

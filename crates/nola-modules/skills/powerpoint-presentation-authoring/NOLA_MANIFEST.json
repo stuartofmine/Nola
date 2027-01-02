@@ -1,0 +1,12 @@
+{
+  "id": "powerpoint-presentation-authoring",
+  "summary": "Create or edit PowerPoint presentations (.pptx)",
+  "category": "design-presentations",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux"],
+  "required_tools": ["read_file", "write_file", "bash"],
+  "runtime_dependencies": ["python3 (standard library)"],
+  "permissions": ["filesystem.read", "filesystem.write.confirm"],
+  "validation": ["scripts/create_presentation.py --validate-only"],
+  "recommended_handoffs": ["nature-paper2ppt", "analyze-data"]
+}

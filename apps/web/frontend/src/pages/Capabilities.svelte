@@ -14,7 +14,7 @@
     import { onMount, tick, untrack, type Snippet } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { relayTransportRevision } from '../lib/relayTransport';
-    import { builtin, capabilitySnapshot, capabilityName, capabilityDraft, capabilityMutation, updatedCapability, capabilityCatalog, capabilitySections, restoredSkill, stdioMcp, CapabilityValidationError, type Capability, type CapabilityMode } from '../lib/capabilities';
+    import { builtin, capabilitySnapshot, capabilityName, capabilityDraft, capabilityMutation, updatedCapability, capabilityCatalog, skillSections, stdioMcp, CapabilityValidationError, isPluginOwnedCapability as ownedByPlugin, type Capability, type CapabilityMode, type SkillKind } from '../lib/capabilities';
     import { buildGithubSkillInstallPayload, parseGithubSkillInstallResponse, parseGithubSkillSearchResponse, type GithubSkillSearchResult } from '../lib/githubSkills';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
@@ -38,7 +38,6 @@
     const allTabs = ['skills', 'mcp', 'toolsets', 'experts', 'plugins'] as const;
     type CapabilityTab = typeof allTabs[number];
     const tabLabelKeys: Record<CapabilityTab, string> = { skills: 'capability.skills', mcp: 'capability.mcp', toolsets: 'customTools.tabTitle', experts: 'rooms.experts', plugins: 'plugin.title' };
-    const builtInCategories = ['documents', 'data-analysis', 'design-presentations', 'communication', 'planning-automation', 'knowledge-research'] as const;
 
     const requestedTab = $derived.by((): CapabilityTab => {
         const url = pageLocation.read(), raw = url.searchParams.get('tab') ?? (url.pathname === '/experts' ? 'experts' : null);
@@ -76,7 +75,7 @@
     let retryButton = $state<HTMLButtonElement>();
     let searchInput = $state<HTMLInputElement>();
     const queries = $state({ skills: '', mcp: '' });
-    let source = $state('all'), busy = $state(false), refreshing = $state(false), reviewLoading = $state(false);
+    let kind = $state('all'), busy = $state(false), refreshing = $state(false), reviewLoading = $state(false);
     let error = $state(''), errorDetail = $state(''), dialogError = $state(''), dialogErrorDetail = $state(''), notice = $state('');
     let noticeParams = $state<Record<string, string | number>>({});
     let original = $state<Capability>(), selected = $state<number | null>(null), draft = $state(capabilityDraft({ name: '' }));
@@ -104,24 +103,20 @@
     const hasEntries = $derived(items.length > 0);
     const identity = (item: Capability) => mode === 'skills' ? item.id : item.server_id;
     const search = $derived(queries[mode].trim().toLocaleLowerCase());
-    const matchesSource = (item: Capability) => mode === 'mcp' || source === 'all' || (source === 'builtin') === isBuiltIn(item);
+    const kinds = $derived(settings?.skill_categories ?? []);
+    const matchesKind = (item: Capability) => mode === 'mcp' || kind === 'all' || item.category_id === kind;
     const matchesSearch = (item: Capability) => !search ||
-        `${displayName(item)} ${capabilityName(item)} ${displayDescription(item)} ${item.description || item.summary || ''} ${item.category_name || ''}`.toLocaleLowerCase().includes(search);
-    const filtered = $derived(items.map((item, index) => ({ item, index })).filter(({ item }) => matchesSource(item) && matchesSearch(item)));
+        `${displayName(item)} ${capabilityName(item)} ${displayDescription(item)} ${item.description || item.summary || ''} ${kindTitle(kinds.find(one => one.id === item.category_id))}`.toLocaleLowerCase().includes(search);
+    const filtered = $derived(items.map((item, index) => ({ item, index })).filter(({ item }) => matchesKind(item) && matchesSearch(item)));
     const originalDraft = $derived(original && capabilityDraft(original));
     const dirty = $derived(!!originalDraft && (draft.name !== originalDraft.name || draft.enabled !== originalDraft.enabled ||
         draft.description !== originalDraft.description || draft.primary !== originalDraft.primary));
     const editorTitle = $derived(!original || selected !== null
         ? (original ? displayName(original) : '')
         : t($locale, mode === 'skills' ? 'capability.addSkill' : stdioMcp(original) ? 'capability.addLocalMcp' : 'capability.addMcp'));
-    const sections = $derived.by(() => {
-        if (mode === 'mcp') return capabilitySections(filtered, mode);
-        return ([...builtInCategories, 'builtin', 'custom'] as const).map(id => ({
-            id, titleKey: `capability.category.${id}`,
-            entries: filtered.filter(({ item }) => !isBuiltIn(item) ? id === 'custom' : (builtInCategories.some(k => k === item.category_id) ? item.category_id : 'builtin') === id)
-                .sort((a, b) => Number(isBuiltIn(b.item)) - Number(isBuiltIn(a.item)) || capabilityName(a.item).localeCompare(capabilityName(b.item))),
-        })).filter(g => g.entries.length > 0);
-    });
+    const sections = $derived(mode === 'mcp' ? filtered.length ? [{ kind: undefined, entries: filtered }] : []
+        : skillSections([...filtered].sort((a, b) => displayName(a.item).localeCompare(displayName(b.item), $locale)), kinds));
+    const kindTitle = (of?: SkillKind) => of ? of.title[$locale] ?? of.title.en : '';
 
     function showError(cause: unknown, inDialog = false) {
         if (disposed) return;
@@ -281,12 +276,12 @@
             if (disposed) return;
             settings = result;
             cachedCapabilities = { revision: relayTransportRevision(), snapshot: result };
-            if (!hasEntries) { queries[mode] = ''; if (mode === 'skills') source = 'all'; }
+            if (!hasEntries) { queries[mode] = ''; if (mode === 'skills') kind = 'all'; }
             if (savedId && activeTab === tab) {
                 // Use the Host's final identity and order, preserving filters that still match.
                 revealIndex = items.findIndex(item => identity(item) === savedId);
                 const saved = items[revealIndex];
-                if (saved && !matchesSource(saved)) source = 'all';
+                if (saved && !matchesKind(saved)) kind = 'all';
                 if (saved && !matchesSearch(saved)) queries[mode] = '';
             }
             if (inDialog) { dialog.close(); original = undefined; editorBaseline = undefined; }
@@ -308,19 +303,32 @@
     }
     async function save(event: SubmitEvent) { event.preventDefault(); if (original && !busy) { try { await persist(updatedCapability(original, draft, mode)); } catch (cause) { showError(cause, true); } } }
     async function remove() {
-        if (busy || !original || (mode === 'skills' && isBuiltIn(original))) return;
-        if (!await confirmation.ask({ title: t($locale, 'capability.deleteTitle'), description: t($locale, 'capability.deleteBody'), confirmLabel: t($locale, 'capability.delete'), destructive: true }) || disposed) return;
+        if (busy || !original) return;
+        const body = mode === 'skills' && isBuiltIn(original) ? 'skills.removeBuiltIn' : 'capability.deleteBody';
+        if (!await confirmation.ask({ title: t($locale, 'capability.deleteTitle', { name: displayName(original) }), description: t($locale, body), confirmLabel: t($locale, 'capability.delete'), destructive: true }) || disposed) return;
         if (selected === null) { dialog.close(); original = undefined; dialogError = dialogErrorDetail = ''; return; }
         await persist();
     }
-    async function restore() {
-        if (busy || !original || mode !== 'skills') return;
-        if (!await confirmation.ask({ title: t($locale, 'capability.restoreTitle'), description: t($locale, 'capability.restoreBody'), confirmLabel: t($locale, 'capability.restore') }) || disposed || !original) return;
-        try { await persist(restoredSkill(original)); } catch (cause) { showError(cause, true); }
+    /** Core holds the texts of its own Skills. It gives one back, or every removed Skill. */
+    async function takeBack(path: string, inDialog: boolean) {
+        read?.abort(); busy = true; error = dialogError = dialogErrorDetail = notice = '';
+        try {
+            await api(path, { method: 'POST', body: '{}' });
+            if (disposed) return;
+            if (inDialog) { dialog.close(); original = undefined; editorBaseline = undefined; }
+            notice = 'capability.saved';
+        } catch (cause) { showError(cause, inDialog); return; }
+        finally { busy = false; }
+        await load(true);
+    }
+    async function reset() {
+        if (busy || !original) return;
+        if (!await confirmation.ask({ title: t($locale, 'skills.resetTitle'), description: t($locale, 'skills.resetBody'), confirmLabel: t($locale, 'skills.reset') }) || disposed || !original) return;
+        await takeBack(`/api/skills/${encodeURIComponent(String(original.record_id))}/reset`, true);
     }
     function clearFilters() {
         queries[mode] = '';
-        if (mode === 'skills') source = 'all';
+        if (mode === 'skills') kind = 'all';
         searchInput?.focus();
     }
 
@@ -402,37 +410,30 @@
         {#if hasEntries}
             <div class="capability-filters">
                 <SearchField bind:input={searchInput} bind:value={queries[mode]} label={t($locale, 'capability.search')} placeholder={t($locale, 'capability.searchHint')} />
-                {#if mode === 'skills'}<label><span class="sr-only">{t($locale, 'capability.source')}</span><select bind:value={source}><option value="all">{t($locale, 'capability.all')}</option><option value="builtin">{t($locale, 'capability.builtin')}</option><option value="custom">{t($locale, 'capability.custom')}</option></select></label>{/if}
+                {#if mode === 'skills'}<label><span class="sr-only">{t($locale, 'capability.kind')}</span><select bind:value={kind}><option value="all">{t($locale, 'capability.all')}</option>{#each kinds as one (one.id)}<option value={one.id}>{kindTitle(one)}</option>{/each}</select></label>{/if}
             </div>
         {/if}
         {#if error}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={() => void load()} aria-disabled={refreshing || busy}>{t($locale, 'capability.reload')}</button></div>{/if}
         {#if notice}<p role="status">{t($locale, notice, noticeParams)}</p>{/if}
         <div id="capability-panel" class="capability-results" role="tabpanel" tabindex="-1" aria-labelledby="capability-{mode}" aria-busy={refreshing || busy}>
             {#if !settings && refreshing}<p role="status">{t($locale, 'capability.loading')}</p>{:else if settings}
-                {#each sections as section (section.id)}
-                <section class="category" aria-label={t($locale, section.titleKey)}>
-                    <h2>{t($locale, section.titleKey)} <span class="muted">{section.entries.length.toLocaleString($locale)}</span></h2>
+                {#each sections as section (section.kind?.id)}
+                <section class="category" aria-label={kindTitle(section.kind) || t($locale, tabLabelKeys[mode])}>
+                    {#if section.kind}<h2>{kindTitle(section.kind)} <span class="muted">{section.entries.length.toLocaleString($locale)}</span></h2>{/if}
                     <div class="gallery">{#each section.entries as { item, index } (identity(item) || item)}
-                        <div class="card capability"><div class="capability-row">
+                        <div class="card capability" class:switch-only={mode === 'skills' && !ownedByPlugin(item)}><div class="capability-row">
                             <button type="button" class="capability-open" data-index={index} onclick={() => edit(item, index)} disabled={busy}>
                                 <span class="capability-title-row">
-                                    <span class="icon-tile"><PrototypeIcon name={mode === 'mcp' ? conceptIcons.mcp : conceptIcons.capabilities} size={17} /></span>
+                                    <span class="icon-tile"><PrototypeIcon name={mode === 'mcp' ? conceptIcons.mcp : section.kind?.icon ?? conceptIcons.capabilities} size={17} /></span>
                                     <strong>{displayName(item)}</strong>
                                 </span>
                                 <span class="summary muted">{displayDescription(item)}</span>
-                                {#if item.category_name}<span class="capability-category muted">{item.category_name}</span>{/if}
                             </button>
                             <div class="capability-footer">
                                 {#if mode === 'mcp'}<McpState server={item} />{/if}
-                                {#if item.plugin_id || String(item.id ?? '').startsWith('plugin:') || String(item.server_id ?? '').startsWith('plugin:')}
+                                {#if ownedByPlugin(item)}
                                     <PluginOrigin id={item.id ?? item.server_id} owner={item.plugin_id}/>
                                 {:else}
-                                {#if mode === 'skills'}<span class="capability-badge">
-                                    <svg class="capability-badge-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                        {#if isBuiltIn(item)}<path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z" /><path d="M12 22V12M12 12 3 7M12 12l9-5" />{:else}<path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />{/if}
-                                    </svg>
-                                    <span>{t($locale, isBuiltIn(item) ? 'capability.builtin' : 'capability.custom')}</span>
-                                </span>{/if}
                                 <label class="capability-switch"><input type="checkbox" role="switch" aria-label={displayName(item)} checked={item.enabled !== false} disabled={busy} onchange={event => { const next = event.currentTarget.checked; event.currentTarget.checked = item.enabled !== false; void persist({ ...item, enabled: next }, index); }} /></label>
                                 {/if}
                             </div>
@@ -453,6 +454,9 @@
                 {/each}
             {/if}
         </div>
+        {#if mode === 'skills' && settings?.removed_built_in_skills && !search && kind === 'all'}
+            <button type="button" class="restore-removed" disabled={busy} onclick={() => void takeBack('/api/skills/restore', false)}>{t($locale, 'skills.restoreRemoved')} <span class="muted">{settings.removed_built_in_skills.toLocaleString($locale)}</span></button>
+        {/if}
         {#if settings}{@render scopeInfo()}{/if}
     </div>
 </div>
@@ -460,17 +464,21 @@
 <dialog class="form-dialog capability-editor" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }}
     bind:this={dialog} oncancel={close} aria-label={editorTitle}>
     {#if original}
-        {@const pluginOwned = Boolean(original.plugin_id) || String(original.id ?? '').startsWith('plugin:') || String(original.server_id ?? '').startsWith('plugin:')}
-        {@const locked = pluginOwned || (mode === 'skills' && isBuiltIn(original))}
+        {@const pluginOwned = ownedByPlugin(original)}
+        {@const builtInSkill = mode === 'skills' && !pluginOwned && isBuiltIn(original)}
         <form onsubmit={save} aria-busy={editorBusy}>
             <h2 class="dialog-head">{editorTitle}</h2>
             <div class="editor-fields dialog-body">
                 {#if mode === 'mcp' && selected !== null && original.enabled !== false}<McpConnection server={original} onchange={showContact} />{/if}
                 <fieldset disabled={editorBusy || pluginOwned}>
+                    {#if builtInSkill}
+                        <p class="muted">{displayDescription(original)}</p>
+                    {:else}
                     <label>
                         {t($locale, 'capability.name')}
-                        <input bind:this={nameInput} bind:value={draft.name} readonly={locked} required />
+                        <input bind:this={nameInput} bind:value={draft.name} readonly={pluginOwned} required />
                     </label>
+                    {/if}
                     {#if mode === 'mcp'}
                         {#if stdioMcp(original)}
                             <McpLaunchEditor bind:value={draft.primary} />
@@ -481,16 +489,21 @@
                             </label>
                         {/if}
                     {/if}
+                    {#if !builtInSkill}
                     <label>
                         {t($locale, mode === 'skills' ? 'capability.description' : 'capability.optionalDescription')}
-                        <textarea bind:value={draft.description} required={mode === 'skills'} rows="2" readonly={locked}></textarea>
+                        <textarea bind:value={draft.description} required={mode === 'skills'} rows="2" readonly={pluginOwned}></textarea>
                     </label>
+                    {/if}
                     {#if mode === 'skills'}
                         <label>
                             {t($locale, 'capability.content')}
                             <textarea class="instructions" required bind:value={draft.primary} rows="10"></textarea>
                         </label>
-                        <small>{t($locale, 'capability.characterCount', { count: draft.primary.length.toLocaleString($locale) })}</small>
+                        <div class="content-foot">
+                            <small>{t($locale, 'capability.characterCount', { count: draft.primary.length.toLocaleString($locale) })}</small>
+                            {#if Array.isArray(original.edited) && original.edited.length}<button type="button" disabled={busy} onclick={reset}>{t($locale, 'skills.reset')}</button>{/if}
+                        </div>
                     {/if}
                     <div class="switch-rows"><label><input type="checkbox" role="switch" bind:checked={draft.enabled} />{t($locale, 'capability.enable')}</label></div>
                     <p class="enable-hint">{t($locale, mode === 'mcp' ? 'capability.discoveryHint' : 'capability.permissionHint')}</p>
@@ -522,11 +535,7 @@
                     {#if pluginOwned}
                         <button type="button" class="primary" onclick={() => close()}>{t($locale, 'capability.cancel')}</button>
                     {:else}
-                        {#if locked && typeof original.default_content === 'string'}
-                            <button type="button" class="alternative" disabled={busy || (!dirty && original.content === original.default_content)} onclick={restore}>{t($locale, 'capability.restore')}</button>
-                        {:else if selected !== null && !locked}
-                            <button type="button" class="alternative danger" disabled={busy} onclick={remove}>{t($locale, 'capability.delete')}</button>
-                        {/if}
+                        {#if selected !== null}<button type="button" class="alternative danger" disabled={busy} onclick={remove}>{t($locale, 'capability.delete')}</button>{/if}
                         <button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'capability.cancel')}</button>
                         <button type="submit" class="primary" disabled={busy || (selected !== null && !dirty)}>{t($locale, busy ? 'capability.saving' : 'capability.save')}</button>
                     {/if}
@@ -698,10 +707,11 @@
     .capability-open:focus-visible { outline: none; box-shadow: none; }
     .capability-title-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; }
     .capability-title-row strong { flex: 1; min-width: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.35; letter-spacing: -0.008em; overflow-wrap: anywhere; }
-    .capability-category { font-size: .8125rem; } .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 32px; }
+    .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 32px; }
     .capability .summary { font-size: var(--text-panel); font-weight: 400; line-height: 1.5; }
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     .editor-fields label { gap: 6px; font-weight: 550; }
+    .content-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .editor-fields input, .editor-fields textarea { font-weight: 400; }
     .editor-fields input:not([type="checkbox"]) { min-height: var(--control-hit-size); }
     .editor-fields fieldset > .enable-hint { margin: -12px 0 0; color: var(--muted); }
@@ -723,9 +733,13 @@
     .scope-disclosure-summary { display: flex; align-items: center; width: 100%; color: var(--content); cursor: pointer; font-weight: 550; user-select: none; min-height: 44px; padding-block: 6px; }
     .scope-disclosure-body { padding: 10px 0 14px; border-top: 1px solid var(--row-divider); display: grid; gap: 6px; } .scope-disclosure-body p { margin: 0; font-size: var(--text-panel); line-height: 1.55; color: var(--content); }
     .capability-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-inline: 16px; padding-block: 4px 6px; border-top: 1px solid var(--row-divider); }
-    .capability-footer .capability-badge { display: inline-flex; align-items: center; gap: 5px; padding: 0; border-radius: 0; background: transparent; border: 0; color: var(--muted); font-size: var(--text-caption); font-weight: 500; line-height: 1.4; }
-    .capability-badge-icon { flex: none; opacity: 0.78; }
-    .capability-row { display: grid; grid-template-rows: 1fr auto; min-width: 0; }
+    .capability-row { position: relative; display: grid; grid-template-rows: 1fr auto; min-width: 0; }
+    /* A switch alone needs no row of its own. */
+    @container capabilities (width >= 624px) {
+        .switch-only .capability-footer { position: absolute; inset-block-start: 17px; inset-inline-end: 16px; margin: 0; padding: 0; border: 0; }
+        .switch-only .capability-title-row { padding-inline-end: 48px; }
+    }
+    .restore-removed { justify-self: start; }
     @media (pointer: coarse), (max-width: 760px) {
         .capability-switch { min-height: 44px; }
         .capability-editor { --control-hit-size: 44px; }
@@ -746,6 +760,5 @@
         .capability-open { gap: 2px; border-radius: 0; padding-block: 12px; padding-inline: 14px 8px; }
         .capability-open > :not(.capability-title-row) { padding-inline-start: 44px; }
         .capability-footer { align-self: center; margin-inline: 0 14px; padding: 0; border: 0; }
-        .capability-footer .capability-badge { display: none; }
     }
 </style>

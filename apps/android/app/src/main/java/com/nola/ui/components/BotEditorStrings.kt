@@ -55,6 +55,9 @@ internal class NoticeStrings(locale: Locale) : CatalogStrings(locale, "notices",
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 }
 
+/** Giving a built-in Skill its text back, and bringing removed ones back. */
+internal class SkillWords(locale: Locale) : CatalogStrings(locale, "skills", "skills")
+
 internal class WorkerPairingStrings(locale: Locale) : CatalogStrings(locale, "worker-pairing", "verifyRuntime") {
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 
@@ -117,6 +120,12 @@ internal fun rememberBotEditorStrings(): BotEditorStrings {
 internal fun rememberNoticeStrings(): NoticeStrings {
     val locale = LocalConfiguration.current.locales[0]
     return remember(locale) { NoticeStrings(locale) }
+}
+
+@Composable
+internal fun rememberSkillWords(): SkillWords {
+    val locale = LocalConfiguration.current.locales[0]
+    return remember(locale) { SkillWords(locale) }
 }
 
 @Composable

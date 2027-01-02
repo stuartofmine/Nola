@@ -1,0 +1,12 @@
+{
+  "id": "plan-schedule-tasks",
+  "summary": "Plan or change calendars, tasks, reminders, and focus time",
+  "category": "planning-automation",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["search_calendar_events", "search_reminders", "create_calendar_event", "create_reminder", "update_reminder", "read_file", "write_file", "bash"],
+  "runtime_dependencies": ["python3 (standard library)"],
+  "permissions": ["calendar.read", "reminders.read", "calendar.write.confirm", "reminders.write.confirm", "filesystem.write.confirm"],
+  "validation": ["scripts/validate_schedule.py --validate-only --output <validation-receipt.json> --markdown-output <schedule.md>", "provider identifier and final conflict reconciliation"],
+  "recommended_handoffs": ["design-automations"]
+}

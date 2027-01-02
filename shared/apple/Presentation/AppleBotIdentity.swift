@@ -653,10 +653,12 @@ nonisolated struct AppleBotCapabilityCatalog: Decodable, Sendable {
         let name: String
         let available: Bool
         var summary: String? = nil
+        var localized: [String: [String: String]]? = nil
 
+        var title: String { AppleSkillText.shown(localized, "display_name", fallback: name) }
         var detail: String? {
-            guard let summary, !summary.isEmpty, summary != name else { return nil }
-            return summary
+            let text = AppleSkillText.shown(localized, "summary", fallback: summary ?? "")
+            return text.isEmpty || text == title ? nil : text
         }
     }
     let mcp: [Item]
@@ -769,9 +771,9 @@ struct AppleBotCapabilitiesEditor: View {
         let selected = Set(value[kind] ?? [])
         let missing = selected.subtracting(items.map(\.id)).sorted()
         let all = items + missing.map {
-            AppleBotCapabilityCatalog.Item(id: $0, name: kind == .skills ? String(localized: "bot_caps_skills") : $0, available: false)
+            AppleBotCapabilityCatalog.Item(id: $0, name: kind == .skills && UUID(uuidString: $0) != nil ? String(localized: "bot_caps_skills") : $0, available: false)
         }
-        let visible = all.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) }
+        let visible = all.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) }
         if (kind == .skills && !all.isEmpty) || all.count > 5 || !query.isEmpty {
             TextField("bot_caps_search", text: $query).textFieldStyle(.roundedBorder)
         }
@@ -791,7 +793,7 @@ struct AppleBotCapabilitiesEditor: View {
                                 Image(systemName: checked ? "checkmark.square.fill" : "square")
                                     .foregroundStyle(checked ? Color.accentColor : Color.secondary)
                                 VStack(alignment: .leading) {
-                                    Text(item.name).lineLimit(1).foregroundStyle(labelColor)
+                                    Text(item.title).lineLimit(1).foregroundStyle(labelColor)
                                     if let detail = item.detail {
                                         Text(detail).font(.caption).lineLimit(1).foregroundStyle(detailColor)
                                     }
@@ -802,7 +804,7 @@ struct AppleBotCapabilitiesEditor: View {
                         }.buttonStyle(.plain).disabled(!item.available && !checked)
                             .opacity(item.available || checked ? 1 : 0.65)
                             .accessibilityAddTraits(checked ? .isSelected : [])
-                            .help(kind == .skills ? [item.name, item.detail].compactMap { $0 }.joined(separator: "\n") : item.id)
+                            .help(kind == .skills ? [item.title, item.detail].compactMap { $0 }.joined(separator: "\n") : item.id)
                     }
                 }
             }.frame(height: CGFloat(min(5, visible.count) * 40))

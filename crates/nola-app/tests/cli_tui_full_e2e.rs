@@ -1904,11 +1904,13 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // 8. `/skills`
     let m = pty.send_command("/skills");
+    // The list is longer than the screen. It is read from its beginning, and the next input leads back to the end.
     pty.wait_for("pty-demo-skill", m, t);
+    pty.wait_screen_contains("more lines", t);
     for (typed, said) in [
         ("off PTY-demo-skill", "Turned off pty-demo-skill."), ("", "pty-demo-skill — Off"),
         ("on pty-demo-skill", "Turned on pty-demo-skill."), ("remove pty-demo-skill", "/skills off pty-demo-skill"),
-        ("remove code-review", "/skills off code-review"), ("off nowhere", "no Skill named nowhere"), ("find", "install <repository>"),
+        ("remove code-review", "/skills off review-code"), ("off nowhere", "no Skill named nowhere"), ("find", "install <repository>"),
     ] {
         let m = pty.send_command(&format!("/skills {typed}"));
         pty.wait_for(said, m, t);
@@ -2749,7 +2751,7 @@ fn tui_live_reply_is_steady_while_it_streams_and_stops_e2e() {
     let _ = pty.send_command("长回复");
     pty.wait_screen_contains("第 60 行说明", t);
     let _ = pty.send_raw(b"\x1b[5~");
-    pty.wait_screen_contains("回到底部", t);
+    pty.wait_screen_contains("下方还有", t);
     let place = |pty: &PtySession| (3..30).map(|row| pty.vt.row_text(row).trim_end_matches(['│', '┃', ' ']).to_string()).collect::<Vec<_>>();
     let before = place(&pty);
     thread::sleep(Duration::from_millis(700));

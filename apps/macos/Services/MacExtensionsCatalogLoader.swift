@@ -11,12 +11,7 @@ final class MacExtensionsCatalogLoader: ObservableObject {
         let workspacePath: String
     }
 
-    private struct CachedCatalog {
-        let items: [MacExtensionItem]
-        let hasRemovedBuiltInSkills: Bool
-    }
-
-    private static var sharedCache: [CacheKey: CachedCatalog] = [:]
+    private static var sharedCache: [CacheKey: MacLocalExtensions] = [:]
     private let kinds: Set<MacExtensionItem.Kind>
 
     @Published private(set) var items: [MacExtensionItem] = []
@@ -26,15 +21,13 @@ final class MacExtensionsCatalogLoader: ObservableObject {
     @Published var errorMessage: String?
     @Published private(set) var hasRemovedBuiltInSkills = false
     private var generation = UUID()
-    private let local: (URL?) async throws -> [MacExtensionItem]
+    private let local: (URL?) async throws -> MacLocalExtensions
     private let host: (Bool) async throws -> [MacExtensionItem]?
-    private let removedSkills: @Sendable () throws -> Bool
     private let useSharedCache: Bool
     private var localKey: CacheKey?
 
-    init(local: @escaping (URL?) async throws -> [MacExtensionItem],
+    init(local: @escaping (URL?) async throws -> MacLocalExtensions,
          host: @escaping (Bool) async throws -> [MacExtensionItem]?,
-         removedSkills: @escaping @Sendable () throws -> Bool,
          kinds: Set<MacExtensionItem.Kind> = Set(MacExtensionItem.Kind.allCases),
          useSharedCache: Bool = false,
          initialIncludeLocal: Bool = true,
@@ -42,7 +35,6 @@ final class MacExtensionsCatalogLoader: ObservableObject {
         self.kinds = kinds
         self.local = local
         self.host = host
-        self.removedSkills = removedSkills
         self.useSharedCache = useSharedCache
         self.isLoading = true
         if useSharedCache && initialIncludeLocal {
@@ -103,25 +95,17 @@ final class MacExtensionsCatalogLoader: ObservableObject {
         defer { hostTask?.cancel() }
         if includeLocal {
             do {
-                let localFetch = self.local
-                let removedFetch = self.removedSkills
-                let wantsRemoved = kinds.contains(.skill)
-                async let localItemsTask = localFetch(workspaceURL)
-                async let removedTask: Bool = wantsRemoved
-                    ? Task.detached(priority: .userInitiated, operation: removedFetch).value : false
-                let localItems = try await localItemsTask
+                let found = try await local(workspaceURL)
                 guard generation == request, !Task.isCancelled else { return }
-                if items != localItems { items = localItems }
-                if !localItems.isEmpty || !includeHost { isLoading = false }
-                let removed = try await removedTask
-                guard generation == request, !Task.isCancelled else { return }
+                if items != found.items { items = found.items }
+                if !found.items.isEmpty || !includeHost { isLoading = false }
                 localKey = key
-                hasRemovedBuiltInSkills = removed
+                hasRemovedBuiltInSkills = found.hasRemovedBuiltInSkills
                 if useSharedCache {
                     if Self.sharedCache.count >= 12, Self.sharedCache[key] == nil, let old = Self.sharedCache.keys.first {
                         Self.sharedCache.removeValue(forKey: old)
                     }
-                    Self.sharedCache[key] = CachedCatalog(items: localItems, hasRemovedBuiltInSkills: removed)
+                    Self.sharedCache[key] = found
                 }
             } catch {
                 guard generation == request, !Task.isCancelled else { return }

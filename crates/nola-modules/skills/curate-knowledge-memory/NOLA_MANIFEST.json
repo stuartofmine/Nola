@@ -1,0 +1,10 @@
+{
+  "id": "curate-knowledge-memory",
+  "summary": "Store, merge, correct, retrieve, or forget durable personal knowledge",
+  "category": "knowledge-research",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["memory_search", "memory_save"],
+  "permissions": ["memory.internal", "memory.sensitive.confirm"],
+  "validation": ["canonical save receipt meaning and scope check", "representative recall query when recall, reconciliation, deletion, or scope isolation is requested"]
+}

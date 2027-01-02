@@ -19,14 +19,15 @@ object NolaIcons {
     val Attach: ImageVector by lazy { icon("Attach", "M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4L14.5 7.3") }
     val Automation: ImageVector by lazy { icon("Automation", "M3 12a9 9 0 1 0 3-6.708L3 8M3 3v5h5M12 7v5l3 2") }
     val Back: ImageVector by lazy { icon("Back", "M14 6l-6 6 6 6", mirrored = true) }
-    val Bell: ImageVector by lazy { icon("Bell", "M5 17h14l-2-3V9a5 5 0 0 0-10 0v5Zm5 3h4") }
+    val Bell: ImageVector by lazy { icon("Bell", "M5 17h14l-2-3V9a5 5 0 0 0-10 0v5ZM10 20h4") }
     val Bolt: ImageVector by lazy { icon("Bolt", "M13 2.5 5 13.5h6l-1 8 9-11.5h-6z") }
-    val Book: ImageVector by lazy { icon("Book", "M12 6C10 4.5 7 4 3 4v14c4 0 7 .5 9 2 2-1.5 5-2 9-2V4c-4 0-7 .5-9 2Zm0 0v14") }
+    val Book: ImageVector by lazy { icon("Book", "M12 6C10 4.5 7 4 3 4v14c4 0 7 .5 9 2 2-1.5 5-2 9-2V4c-4 0-7 .5-9 2ZM12 6v14") }
     val Bot: ImageVector by lazy { icon("Bot", "M12 8V4M9.5 4h5M8 8h8a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-8a4 4 0 0 1 -4 -4v-4a4 4 0 0 1 4 -4ZM9 13v2M15 13v2M2 13v3M22 13v3") }
     val Brain: ImageVector by lazy { icon("Brain", "M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18ZM12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18ZM15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4M12 18v-5") }
     val Bulb: ImageVector by lazy { icon("Bulb", "M9 17c0-2-3-3.5-3-7.5a6 6 0 0 1 12 0c0 4-3 5.5-3 7.5H9ZM10 21h4") }
     val Calendar: ImageVector by lazy { icon("Calendar", "M4 5h16v16H4zM8 2v6m8-6v6M4 11h16") }
     val Camera: ImageVector by lazy { icon("Camera", "M3 8h4l2-3h6l2 3h4v11H3zM8.5 13a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0Z") }
+    val Chart: ImageVector by lazy { icon("Chart", "M4 3v17h17M9 16v-4M13.5 16V7M18 16v-6") }
     val Chat: ImageVector by lazy { icon("Chat", "M21 11a8 8 0 0 1-8 8H6l-4 3V11a9 9 0 0 1 19 0Z") }
     val CheckCircle: ImageVector by lazy { icon("CheckCircle", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12.3l2.8 2.8L16 9.5") }
     val Check: ImageVector by lazy { icon("Check", "M5 12.5l4.5 4.5L19 7.5") }
@@ -50,7 +51,7 @@ object NolaIcons {
     val External: ImageVector by lazy { icon("External", "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6", mirrored = true) }
     val EyeOff: ImageVector by lazy { icon("EyeOff", "M4 4l16 16M9.5 5.8A9 9 0 0 1 12 5.5q5 0 9.5 6.5a19 19 0 0 1-2.7 3.2M6.3 7.7A19 19 0 0 0 2.5 12Q7 18.5 12 18.5a9 9 0 0 0 4-.95M10 10a3 3 0 0 0 4.2 4.2") }
     val Eye: ImageVector by lazy { icon("Eye", "M2.5 12Q7 5.5 12 5.5T21.5 12Q17 18.5 12 18.5T2.5 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z") }
-    val File: ImageVector by lazy { icon("File", "M14 2H5v20h14V7Zm0 0v6h5M8 12h8M8 16h6") }
+    val File: ImageVector by lazy { icon("File", "M14 2H5v20h14V7ZM14 2v6h5M8 12h8M8 16h6") }
     val Filter: ImageVector by lazy { icon("Filter", "M4 7h16M7 12h10M10 17h4") }
     val Folder: ImageVector by lazy { icon("Folder", "M2 6V3h7l3 3h10v15H2Z") }
     val Globe: ImageVector by lazy { icon("Globe", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3.5 12h17M12 3q4 4 4 9t-4 9q-4-4-4-9t4-9Z") }
@@ -80,7 +81,7 @@ object NolaIcons {
     val Progress: ImageVector by lazy { icon("Progress", "M5 5h2m3 0h9M5 12h2m3 0h9M5 19h2m3 0h9") }
     val Puzzle: ImageVector by lazy { icon("Puzzle", "M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.315 8.685a.98.98 0 0 1 .837-.276c.47.07.802.48.968.925a2.501 2.501 0 1 0 3.214-3.214c-.446-.166-.855-.497-.925-.968a.979.979 0 0 1 .276-.837l1.61-1.61a2.404 2.404 0 0 1 1.705-.707c.618 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z") }
     val Question: ImageVector by lazy { icon("Question", "M5 18l-2 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H5ZM10 8a2 2 0 1 1 3 1.8c-.7.4-1 1-1 1.7M12 14h.01") }
-    val Quote: ImageVector by lazy { icon("Quote", "M10 7H5v6h5V7Zm0 6c0 2.5-1.5 4-4 4.5M19 7h-5v6h5V7Zm0 6c0 2.5-1.5 4-4 4.5") }
+    val Quote: ImageVector by lazy { icon("Quote", "M10 7H5v6h5V7ZM10 13c0 2.5-1.5 4-4 4.5M19 7h-5v6h5V7ZM19 13c0 2.5-1.5 4-4 4.5") }
     val Refresh: ImageVector by lazy { icon("Refresh", "M20 10a8.2 8.2 0 1 0-.5 5M20 4v6h-6") }
     val Review: ImageVector by lazy { icon("Review", "M8 7l-5 5 5 5m8-10 5 5-5 5m-3-12-2 20") }
     val Scan: ImageVector by lazy { icon("Scan", "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M4 12h16") }
@@ -100,6 +101,101 @@ object NolaIcons {
     val Wifi: ImageVector by lazy { icon("Wifi", "M2.5 9.5a14 14 0 0 1 19 0M6 13.2a9 9 0 0 1 12 0M9.4 16.8a4 4 0 0 1 5.2 0M12 20h.01") }
     val Wrap: ImageVector by lazy { icon("Wrap", "M4 6h16M4 12h13a3.5 3.5 0 0 1 0 7h-4M15 16.5 12.5 19l2.5 2.5M4 18h5") }
     val Wrench: ImageVector by lazy { icon("Wrench", "M20.5 7.5 17 11l-4-4 3.5-3.5a5.5 5.5 0 0 0-7 7L3.5 16.5a2.8 2.8 0 0 0 4 4L13.5 14.5a5.5 5.5 0 0 0 7-7Z") }
+
+    /** The icon that Core names, for example for a kind of Skill. */
+    fun named(name: String): ImageVector? = when (name) {
+        "activity" -> Activity
+        "archive" -> Archive
+        "arrow-down" -> ArrowDown
+        "arrow" -> Arrow
+        "artifacts" -> Artifacts
+        "attach" -> Attach
+        "automation" -> Automation
+        "back" -> Back
+        "bell" -> Bell
+        "bolt" -> Bolt
+        "book" -> Book
+        "bot" -> Bot
+        "brain" -> Brain
+        "bulb" -> Bulb
+        "calendar" -> Calendar
+        "camera" -> Camera
+        "chart" -> Chart
+        "chat" -> Chat
+        "check-circle" -> CheckCircle
+        "check" -> Check
+        "chevron-down" -> ChevronDown
+        "chevron-up" -> ChevronUp
+        "chevron" -> Chevron
+        "chip" -> Chip
+        "circle" -> Circle
+        "clipboard" -> Clipboard
+        "clock" -> Clock
+        "close" -> Close
+        "cloud" -> Cloud
+        "code" -> Code
+        "copy" -> Copy
+        "data" -> Data
+        "download" -> Download
+        "edit" -> Edit
+        "error" -> Error
+        "execution" -> Execution
+        "expand" -> Expand
+        "external" -> External
+        "eye-off" -> EyeOff
+        "eye" -> Eye
+        "file" -> File
+        "filter" -> Filter
+        "folder" -> Folder
+        "globe" -> Globe
+        "goal" -> Goal
+        "grid" -> Grid
+        "heart" -> Heart
+        "host" -> Host
+        "image" -> Image
+        "info" -> Info
+        "key" -> Key
+        "link" -> Link
+        "lock" -> Lock
+        "mail" -> Mail
+        "minus" -> Minus
+        "models" -> Models
+        "moon" -> Moon
+        "more" -> More
+        "nodes" -> Nodes
+        "offline" -> Offline
+        "overview" -> Overview
+        "pause" -> Pause
+        "person" -> Person
+        "phone" -> Phone
+        "pin" -> Pin
+        "play" -> Play
+        "plus" -> Plus
+        "progress" -> Progress
+        "puzzle" -> Puzzle
+        "question" -> Question
+        "quote" -> Quote
+        "refresh" -> Refresh
+        "review" -> Review
+        "scan" -> Scan
+        "search" -> Search
+        "settings" -> Settings
+        "share" -> Share
+        "shield" -> Shield
+        "sidebar" -> Sidebar
+        "sparkle" -> Sparkle
+        "star" -> Star
+        "stop" -> Stop
+        "sun" -> Sun
+        "trash" -> Trash
+        "tune" -> Tune
+        "unlink" -> Unlink
+        "warning" -> Warning
+        "wifi" -> Wifi
+        "wrap" -> Wrap
+        "wrench" -> Wrench
+        else -> null
+    }
 
     private fun icon(name: String, path: String, filled: Boolean = false, mirrored: Boolean = false): ImageVector {
         val paint = SolidColor(Color.Black)
@@ -135,10 +231,14 @@ object NolaConcepts {
     val Knowledge: ImageVector get() = NolaIcons.File
     val Settings: ImageVector get() = NolaIcons.Settings
     val Agent: ImageVector get() = NolaIcons.Person
+    val Hooks: ImageVector get() = NolaIcons.Bolt
     val Permissions: ImageVector get() = NolaIcons.Shield
+    val Messaging: ImageVector get() = NolaIcons.Chat
+    val Notifications: ImageVector get() = NolaIcons.Bell
     val Diagnostics: ImageVector get() = NolaIcons.Execution
     val About: ImageVector get() = NolaIcons.Info
     val Tasks: ImageVector get() = NolaIcons.Progress
+    val Goals: ImageVector get() = NolaIcons.Goal
     val Artifacts: ImageVector get() = NolaIcons.Artifacts
     val Context: ImageVector get() = NolaIcons.File
 }

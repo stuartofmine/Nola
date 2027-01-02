@@ -476,11 +476,7 @@ impl TuiLocale {
     pub(super) fn format_scrollback_pill(self, lines: usize) -> String {
         let n = lines.to_string();
         self.fmt([
-            " ↑ {0} lines above · PgDn/End to follow ", " ↑ 向上 {0} 行 · PgDn/End 回到底部 ",
-            " ↑ 向上 {0} 行 · PgDn/End 回到底部 ", " ↑ {0} 行上 · PgDn/End で最新へ ",
-            " ↑ 위로 {0}줄 · PgDn/End로 맨 아래로 ", " ↑ {0} Zeilen oben · Bild↓/Ende zum Folgen ",
-            " ↑ {0} líneas arriba · AvPág/Fin para seguir ", " ↑ {0} lignes au-dessus · PgSuiv/Fin pour suivre ",
-            " ↑ {0} строк выше · PgDn/End вниз ", " ↑ {0} linhas acima · PgDn/End para acompanhar ", " ↑ {0} سطرًا لأعلى · PgDn/End للمتابعة ", " ↑ {0} righe sopra · PgDn/End per seguire ", " ↑ {0} पंक्तियाँ ऊपर · नीचे जाने के लिए PgDn/End ", " ↑ {0} baris di atas · PgDn/End untuk mengikuti ",
+            " ↓ {0} more lines · PgDn/End ", " ↓ 下方还有 {0} 行 · PgDn/End ", " ↓ 下方還有 {0} 行 · PgDn/End ", " ↓ 下にあと {0} 行 · PgDn/End ", " ↓ 아래에 {0}줄 더 · PgDn/End ", " ↓ noch {0} Zeilen · Bild↓/Ende ", " ↓ {0} líneas más · AvPág/Fin ", " ↓ encore {0} lignes · PgSuiv/Fin ", " ↓ ещё {0} строк · PgDn/End ", " ↓ mais {0} linhas · PgDn/End ", " ↓ {0} سطرًا إضافيًا · PgDn/End ", " ↓ altre {0} righe · PgDn/End ", " ↓ {0} पंक्तियाँ और · PgDn/End ", " ↓ {0} baris lagi · PgDn/End ",
         ], &[("{0}", &n)])
     }
 

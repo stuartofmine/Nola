@@ -683,20 +683,22 @@ pub(crate) fn catalog(
         .unwrap_or_else(|| suite.workspace_root.clone());
     let mut result = json!({});
     for key in ["mcp", "data_sources", "skills"] {
-        let mut items = std::collections::BTreeMap::new();
-        let mut add = |id: &str, name: &str, available: bool| {
-            if !id.is_empty() {
+        let mut items: Vec<Value> = Vec::new();
+        let mut add = |id: &str, name: &str, available: bool, shown: [&Value; 2]| {
+            if !id.is_empty() && !items.iter().any(|item| item["id"] == id) {
                 let name = if name.trim().is_empty() { id } else { name };
                 let label = id.strip_prefix("plugin:").and_then(|s| s.split_once(':'))
                     .map(|(plugin, _)| format!("{name} · {plugin}")).unwrap_or_else(|| name.to_owned());
-                items.insert(id.to_owned(), json!({"id":id,"name":label,"available":available}));
+                let mut item = json!({"id":id,"name":label,"available":available});
+                for (field, value) in ["summary", "localized"].into_iter().zip(shown) { if !value.is_null() { item[field] = value.clone(); } }
+                items.push(item);
             }
         };
         match key {
             "mcp" => for server in nola_modules::effective_mcp_servers(store, &workspace).storage_err()? {
                 let supported = !cfg!(any(target_os = "android", target_os = "ios"))
                     || server.transport != nola_types::McpTransport::Stdio;
-                add(&server.id, &server.name, server.enabled && supported);
+                add(&server.id, &server.name, server.enabled && supported, [&Value::Null; 2]);
             },
             "data_sources" => {
                 let access = nola_modules::source_access::SourceAccess::load(store, None, false)?;
@@ -705,24 +707,24 @@ pub(crate) fn catalog(
                     for &id in crate::daemon::conversation_access::SYSTEM_SOURCES {
                         if (cfg!(target_os = "ios") && id == "health:android")
                             || (cfg!(target_os = "android") && id == "system:health") { continue; }
-                        add(id, id, true);
+                        add(id, id, true, [&Value::Null; 2]);
                     }
                 }
                 for source in store.list_module_records::<Value>("data_source").storage_err()? {
                     if source["deleted_at_ms"].is_null() {
-                        add(source.str_or(&["id"], ""), source.str_or(&["title","name"], ""), access.selection(&source)?.1);
+                        add(source.str_or(&["id"], ""), source.str_or(&["title","name"], ""), access.selection(&source)?.1, [&Value::Null; 2]);
                     }
                 }
             }
             _ => for skill in nola_modules::skills::discover_skills_detailed(store, &workspace, suite.user_home.as_deref()) {
                 let name = skill.str_or(&["name"], "");
                 let label = skill["plugin_id"].as_str().map(|id| format!("{name} · {id}")).unwrap_or_else(|| name.to_owned());
-                add(skill.str_or(&["id"], ""), &label, skill["enabled"].as_bool().unwrap_or(true));
+                add(skill.str_or(&["id"], ""), &label, skill["enabled"].as_bool().unwrap_or(true), [&skill["description"], &skill["localized"]]);
             },
         }
-        let mut rows: Vec<_> = items.into_values().collect();
-        rows.sort_by_cached_key(|row| row["name"].as_str().unwrap_or_default().to_lowercase());
-        result[key] = Value::Array(rows);
+        // Skills keep the order of their kinds.
+        if key != "skills" { items.sort_by_cached_key(|row| row["name"].as_str().unwrap_or_default().to_lowercase()); }
+        result[key] = Value::Array(items);
     }
     Ok(result)
 }

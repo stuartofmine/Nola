@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Domain command dispatchers (model, skills, memory, MCP, data sources, automations).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use nola_modules::skills::{advance_skill_revision, skill_catalog, write_skill};
-use nola_modules::{local_models_plugins::effective_mcp_records, ModulesSuite};
+use nola_modules::{local_models_plugins::effective_mcp_records, shipped_skills, ModulesSuite};
 use nola_store::Store;
 use nola_types::{new_id, now_ms};
 use serde_json::{json, Value};
@@ -20,7 +20,6 @@ pub(crate) use crate::model_control::connections::{
     build_connection_snapshot, connection_records, normalize_wire_protocol,
 };
 
-const SKILL_VISIBILITY: &str = "product_setting:skill.builtin.hidden";
 type SourceResult = Result<Value, (&'static str, String)>;
 
 fn revision_conflict(scope: &str, expected: u64, actual: u64) -> (&'static str, String) {
@@ -68,6 +67,7 @@ impl SkillBatch {
     fn stage(&mut self, id: &str, mut record: Value, ts: i64) -> SourceResult {
         if !self.seen.insert(id.to_owned()) { return Err(("invalid_argument", format!("duplicate skill id '{id}'"))); }
         record["id"] = json!(id);
+        record = shipped_skills::settled(record);
         let mut revision = 1;
         if let Some(prev) = self.current.get(id) {
             revision = prev["revision"].as_u64().unwrap_or(1);
@@ -84,23 +84,24 @@ impl SkillBatch {
         Ok(editor)
     }
 
-    fn commit(&self, store: &Store, visibility: Option<(Option<Value>, Value)>) -> Result<(), (&'static str, String)> {
-        if self.writes.is_empty() && visibility.is_none() { return Ok(()); }
+    fn commit(self, store: &Store) -> Result<(), (&'static str, String)> {
+        if self.writes.is_empty() { return Ok(()); }
         let saved = store.with_write_tx(|tx| {
             if tx.get_kv(nola_modules::skills::SETTINGS_REVISION)?.and_then(|v| v.as_u64()).unwrap_or(1) != self.revision {
                 return Ok(false);
             }
-            if let Some((prior, value)) = visibility {
-                if tx.get_kv(SKILL_VISIBILITY)? != prior { return Ok(false); }
-                tx.set_kv(SKILL_VISIBILITY, &value)?;
-            }
-            for row in &self.writes { write_skill(tx, row)?; }
+            for row in self.writes { write_skill(tx, row)?; }
             advance_skill_revision(tx)?;
             Ok(true)
         }).storage_err()?;
         if !saved { return Err(("revision_conflict", "skill_settings_conflict".into())); }
         Ok(())
     }
+}
+
+/// The folder whose Skills a command is about.
+fn skill_folder(suite: &ModulesSuite, payload: &Value, args: &Value) -> std::path::PathBuf {
+    pick_str_non_empty(&[payload, args], &["workspace_root"]).map(Into::into).unwrap_or_else(|| suite.workspace_root.clone())
 }
 
 fn canonical_skill_editor_envelope(raw: &Value, fallback_id: Option<&str>, fallback_rev: u64) -> Value {
@@ -114,7 +115,7 @@ fn canonical_skill_editor_envelope(raw: &Value, fallback_id: Option<&str>, fallb
     let mut editor = json!({
         "record": {
             "id": id, "source": source, "display_name": rec.str_non_empty(&["display_name", "name"]).unwrap_or(&id),
-            "summary": rec.str_or(&["summary", "description"], ""), "category": rec.str_non_empty(&["category"]).unwrap_or("general"),
+            "summary": rec.str_or(&["summary", "description"], ""), "category": if source == "built_in" { rec.str_or(&["category"], shipped_skills::OWN) } else { shipped_skills::OWN },
             "instructions_ref": rec.str_or(&["instructions_ref", "path"], ""), "instructions_text": rec.str_or(&["instructions_text", "body"], ""),
             "required_tools": rec.arr_any(&["required_tools"]).cloned().unwrap_or_default(),
             "default_mode": rec.get("default_mode").cloned().unwrap_or(Value::Null),
@@ -124,7 +125,7 @@ fn canonical_skill_editor_envelope(raw: &Value, fallback_id: Option<&str>, fallb
         },
         "revision": revision
     });
-    if let Some(text) = rec.get("localized").filter(|text| text.is_object()) { editor["record"]["localized"] = text.clone(); }
+    for field in ["localized", "edited"] { if let Some(value) = rec.get(field).filter(|value| !value.is_null()) { editor["record"][field] = value.clone(); } }
     editor
 }
 
@@ -397,19 +398,35 @@ pub(crate) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
 
         // --- Skill Domain ---
         ("skill", "list" | "list_editors") => {
-            let items: Vec<_> = skill_catalog(store).storage_err()?.iter().map(|raw| {
+            let items: Vec<_> = nola_modules::skills::skill_catalog(store).storage_err()?.iter().map(|raw| {
                 let mut editor = canonical_skill_editor_envelope(raw, None, 1);
-                if let Some(text) = nola_modules::skills::localized_skill_text(raw) { editor["record"]["localized"] = text; }
                 if op == "list_editors" { editor } else { editor["record"].take() }
             }).collect();
-            Ok(json!({"kind": "skill", "items": items, "skills": items}))
+            let gone = nola_modules::skills::removed_built_ins(store).storage_err()?;
+            Ok(json!({"kind": "skill", "items": items, "skills": items, "categories": *shipped_skills::CATEGORIES, "removed_built_ins": gone}))
+        }
+        // Every Skill that a chat in this folder can use: the saved ones, those in folders and those of plugins.
+        ("skill", "library") => {
+            let workspace = skill_folder(suite, payload, args);
+            let mut skills = nola_modules::skills::try_discover_skills(store, &workspace, suite.user_home.as_deref(), true).storage_err()?;
+            for skill in &mut skills {
+                if skill["category"].is_null() { skill["category"] = json!(shipped_skills::OWN); }
+                if let Some(fields) = skill.as_object_mut() { for field in ["body", "manifest", "base_directory"] { fields.remove(field); } }
+            }
+            let gone = nola_modules::skills::removed_built_ins(store).storage_err()?;
+            Ok(json!({"skills": skills, "categories": *shipped_skills::CATEGORIES, "removed_built_ins": gone}))
+        }
+        ("skill", "set_enabled") => {
+            let id = pick_str_non_empty(&[payload, args], &["id"]).ok_or(("invalid_argument", "missing skill id".into()))?;
+            let enabled = pick_bool(&[payload, args], &["enabled"]).ok_or(("invalid_argument", "missing enabled".into()))?;
+            let workspace = skill_folder(suite, payload, args);
+            let place = ModulesSuite::new(store.clone(), workspace, suite.user_home.clone());
+            nola_modules::skills::set_skill_enabled(&place, id, enabled).map_err(|why| ("conflict", why))?;
+            Ok(json!({"ok": true}))
         }
         ("skill", "get" | "get_editor") => {
             let id = pick_str(&[payload, args], &["id", "skill_id", "name"]).ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let found = match store.get_module_record::<Value>("skill", id).storage_err()? {
-                Some(row) => row["deleted_at_ms"].is_null().then_some(row),
-                None => skill_catalog(store).storage_err()?.into_iter().find(|r| r["id"] == id),
-            };
+            let found = skill_catalog(store).storage_err()?.into_iter().find(|r| r["id"] == id);
             Ok(found.map(|r| canonical_skill_editor_envelope(&r, Some(id), 1)).unwrap_or(Value::Null))
         }
         ("skill", "upsert" | "create_user" | "configure_user") => {
@@ -419,93 +436,45 @@ pub(crate) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
             let mut batch = SkillBatch::new(store)?;
             let prev = batch.current.get(&id);
             let deleted = prev.is_some_and(|r| !r["deleted_at_ms"].is_null());
+            let mut whole = record.clone();
             if op == "configure_user" {
                 let previous = prev.filter(|_| !deleted).ok_or(("skill_deleted", format!("skill '{id}' not found or was deleted")))?;
                 let revision = previous.u64_any(&["revision"]).unwrap_or(1);
                 if let Some(expected) = pick_u64(&[payload, input, args], &["expected_revision", "__envelope_expected_revision"]).filter(|v| *v != revision) {
                     return Err(("skill_revision_conflict", format!("skill_revision_conflict: skill '{id}' expected revision {expected}, actual {revision}")));
                 }
+                // What a client leaves out stays as it is. New instructions are a new version.
+                whole = previous.clone();
+                for (field, value) in record.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null()) { whole[field] = value.clone(); }
+                if whole["instructions_text"] != previous["instructions_text"] { whole["version"] = json!(new_id()); }
             } else if deleted || (op == "create_user" && prev.is_some()) {
                 return Err(("conflict", format!("skill '{id}' already exists or was previously deleted")));
             }
-            let mut row = canonical_skill_editor_envelope(record, Some(&id), 1)["record"].take();
+            let mut row = canonical_skill_editor_envelope(&whole, Some(&id), 1)["record"].take();
             if let Some(created) = prev.and_then(|v| v.get("created_at_ms")) { row["created_at_ms"] = created.clone(); }
-            // Translations describe the shipped text. They never follow text the user wrote.
-            if let Some(fields) = row.as_object_mut() { fields.remove("localized"); }
-            if let Some(kept) = prev.filter(|v| v["summary"] == row["summary"] && v["display_name"] == row["display_name"])
-                .and_then(|v| v.get("localized")) { row["localized"] = kept.clone(); }
             let editor = batch.stage(&id, row, now_ms())?;
-            batch.commit(store, None)?;
+            batch.commit(store)?;
             Ok(json!({"ok": true, "id": id, "revision": editor["revision"], "record": editor["record"], "skill": editor["record"]}))
         }
-        ("skill", "synchronize_built_ins" | "restore_built_ins" | "remove_built_in" | "apply_changes"
+        ("skill", "restore_built_ins" | "reset_built_in" | "apply_changes"
             | "set_enabled_checked" | "delete_user_checked" | "delete_user" | "delete") => {
             let input = payload.get("input").unwrap_or(payload);
             let ts = pick_i64(&[input, payload], &["updated_at_ms", "updatedAtMs", "deleted_at_ms", "deletedAtMs"]).unwrap_or_else(now_ms);
-            let (mut batch, mut editors, mut visibility, mut applied_count) = (SkillBatch::new(store)?, Vec::new(), None, None);
+            let (mut batch, mut editors, mut applied_count) = (SkillBatch::new(store)?, Vec::new(), None);
             let id = || pick_str_non_empty(&[input, payload, args], &["id", "name"]).ok_or(("invalid_argument", "missing skill id".into()));
             let expected = pick_u64(&[input, payload], &["expected_revision", "expectedRevision"]);
             let single = match op {
-                "synchronize_built_ins" => {
-                    if let Some(inputs) = input.arr_any(&["inputs"]) {
-                        for item in inputs {
-                            let id = item.req_str_non_empty(&["id", "name"], "invalid_argument", "missing built-in skill id")?.trim();
-                            item.req_str_non_empty(&["display_name", "name"], "invalid_argument", "missing skill display name")?;
-                            if item.str_any(&["instructions_text", "instructions"]).is_some_and(|s| s.trim().is_empty()) {
-                                return Err(("invalid_argument", format!("empty instructions for '{id}'")));
-                            }
-                            let mut record = canonical_skill_editor_envelope(item, Some(id), 1)["record"].take();
-                            record["source"] = json!("built_in");
-                            if let Some(prev) = batch.current.get(id) {
-                                if prev["source"] != "built_in" { return Err(("conflict", format!("skill '{id}' already exists"))); }
-                                for field in ["enabled", "created_at_ms", "deleted_at_ms"] {
-                                    if let Some(v) = prev.get(field) { record[field] = v.clone(); }
-                                }
-                            }
-                            editors.push(batch.stage(id, record, ts)?);
-                        }
-                    } else {
-                        editors.extend(batch.current.values().filter(|r| r["source"] == "built_in" && r["deleted_at_ms"].is_null())
-                            .map(|r| canonical_skill_editor_envelope(r, None, 1)));
-                    }
+                // The ones that the person removed come back, switched on. Changed texts stay as they are.
+                "restore_built_ins" => {
+                    let removed: Vec<_> = batch.current.iter().filter(|(_, r)| r["source"] == "built_in" && !r["deleted_at_ms"].is_null()).map(|(id, _)| id.clone()).collect();
+                    for id in removed { editors.push(batch.toggle(&id, None, SkillAction::Restore, ts)?); }
                     None
                 }
-                "restore_built_ins" | "remove_built_in" => {
-                    let restoring = op == "restore_built_ins";
-                    let prior = store.get_kv(SKILL_VISIBILITY).storage_err()?;
-                    let visible = prior.clone().and_then(super::decode_product_setting_entry);
-                    let revision = visible.as_ref().map(|e| e.2);
-                    let wanted = pick_u64(&[input, payload], &["expected_visibility_revision"]);
-                    if wanted != revision { return Err(revision_conflict(SKILL_VISIBILITY, wanted.unwrap_or(0), revision.unwrap_or(0))); }
-                    let next = next_skill_revision(prior.as_ref().and_then(|v| v["revision"].as_u64()).unwrap_or(0))?;
-                    let mut setting = json!({"__nola_setting": true, "deleted": restoring, "updated_at_ms": ts, "revision": next});
-                    let result = if restoring {
-                        if let Some(exp) = input.val_any(&["expected_revisions", "expectedRevisions"]).and_then(Value::as_object) {
-                            for (k, rev) in exp { batch.checked(k, Some(rev.as_u64().unwrap_or(0)), true)?; }
-                        }
-                        let ids: Vec<_> = batch.current.iter().filter(|(_, v)| v["source"] == "built_in").map(|(k, _)| k.clone()).collect();
-                        for key in ids { editors.push(batch.toggle(&key, None, SkillAction::Restore, ts)?); }
-                        None
-                    } else {
-                        let key = id()?;
-                        if batch.checked(key, expected, false)?["source"] != "built_in" {
-                            return Err(("invalid_argument", format!("not a built-in skill: {key}")));
-                        }
-                        let mut hidden = visible.map_or(Value::Null, |e| e.0);
-                        if let Some(raw) = hidden.as_str() {
-                            hidden = serde_json::from_str(raw).map_err(|_| ("invalid_argument", "invalid skill visibility".into()))?;
-                        }
-                        let mut ids: BTreeSet<String> = if hidden.is_null() { Default::default() } else {
-                            serde_json::from_value(hidden["ids"].take()).map_err(|_| ("invalid_argument", "invalid hidden skill ids".into()))?
-                        };
-                        ids.insert(key.into());
-                        let val = json!({"schemaVersion": 1, "ids": ids});
-                        setting["value_json"] = json!(val.to_string());
-                        setting["value"] = val;
-                        Some(batch.toggle(key, expected, SkillAction::Enable(false), ts)?)
-                    };
-                    visibility = Some((prior, setting));
-                    result
+                "reset_built_in" => {
+                    let id = id()?;
+                    let mut record = batch.checked(id, expected, false)?.clone();
+                    if !shipped_skills::reset(&mut record) { return Err(("invalid_argument", format!("not a built-in skill: {id}"))); }
+                    Some(batch.stage(id, record, ts)?)
                 }
                 "apply_changes" => {
                     if let Some(commands) = input.arr_any(&["commands"]) {
@@ -539,9 +508,11 @@ pub(crate) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
                     Some(if deleting { json!(true) } else { editor })
                 }
             };
-            batch.commit(store, visibility)?;
+            let revision = batch.revision + u64::from(!batch.writes.is_empty());
+            batch.commit(store)?;
+            if op == "restore_built_ins" { store.delete_kv(shipped_skills::HIDDEN_BEFORE).storage_err()?; }
             Ok(if let Some(applied) = applied_count {
-                json!({"ok": true, "applied": applied, "revision": batch.revision + u64::from(!batch.writes.is_empty())})
+                json!({"ok": true, "applied": applied, "revision": revision})
             } else { single.unwrap_or(Value::Array(editors)) })
         }
         ("skill", "github_search") => {

@@ -1,0 +1,11 @@
+{
+  "id": "nature-response",
+  "summary": "Draft or audit point-by-point reviewer and editor responses",
+  "category": "knowledge-research",
+  "source": {"project": "nature-skills", "commit": "8d674eb50454d4b49d3e0be625a121ad4863840b", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "required_tools": ["read_file"],
+  "optional_tools": ["write_file"],
+  "permissions": ["filesystem.read", "filesystem.write.confirm"],
+  "validation": ["comment-action trace audit", "unsupported-claim audit", "tool:read_file reopen the final response letter after all edits"]
+}

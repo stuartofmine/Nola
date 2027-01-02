@@ -109,8 +109,13 @@ impl BotRecord {
     pub fn in_composer(&self) -> bool { self.enabled && self.show_in_composer }
 
     /// A Bot without a chosen colour gets the one that belongs to its id.
-    fn with_color(mut self) -> Self {
+    /// Every Bot has a color, and its Skills go by the names that they have now.
+    fn up_to_date(mut self) -> Self {
         self.avatar_color = Some(nola_types::identity_color::identity_color(self.avatar_color.as_deref(), &self.id).into());
+        if let Some(names) = &mut self.capabilities.skills {
+            let mut seen = std::collections::HashSet::new();
+            *names = std::mem::take(names).into_iter().map(|name| crate::shipped_skills::current_name(&name).map_or(name, str::to_owned)).filter(|name| seen.insert(name.clone())).collect();
+        }
         self
     }
 }
@@ -517,7 +522,7 @@ pub fn try_list_bots_filtered(
     Ok(store
         .list_module_records::<BotRecord>(KIND_BOT)?
         .into_iter()
-        .map(BotRecord::with_color)
+        .map(BotRecord::up_to_date)
         .filter(|b| !mobile_only || (b.enabled && b.mobile_accessible))
         .filter(|b| {
             tag_filter
@@ -540,7 +545,7 @@ pub fn get_bot(store: &Store, bot_id: &str) -> Option<BotRecord> {
 }
 
 pub fn try_get_bot(store: &Store, bot_id: &str) -> Result<Option<BotRecord>, nola_store::StoreError> {
-    Ok(store.get_module_record(KIND_BOT, bot_id)?.map(BotRecord::with_color))
+    Ok(store.get_module_record(KIND_BOT, bot_id)?.map(BotRecord::up_to_date))
 }
 
 /// Merge and write against the same record. No transaction is held while a
@@ -556,7 +561,7 @@ pub fn upsert_bot_from_snapshot(
         return Err("bot name must not be empty".into());
     }
     record.name = trimmed_name;
-    record = record.with_color();
+    record = record.up_to_date();
     if let Some(profile) = &record.permission_profile {
         record.permission_profile = Some(nola_types::PermissionProfile::parse_strict(profile)?.as_str().into());
     }
@@ -611,7 +616,7 @@ pub fn upsert_bot_from_snapshot(
     }
     let docs = try_read_bot_workspace_docs(&ws_path)?;
     let written = store.with_write_tx(|tx| {
-        let current = tx.get_module_record(KIND_BOT, &record.id)?.map(BotRecord::with_color);
+        let current = tx.get_module_record(KIND_BOT, &record.id)?.map(BotRecord::up_to_date);
         if current.as_ref() != previous { return Ok(false); }
         tx.put_module_record(KIND_BOT, &record.id, &record)?;
         Ok(true)

@@ -1,0 +1,13 @@
+{
+  "id": "word-document-authoring",
+  "summary": "Create or edit Word documents (.docx)",
+  "category": "documents",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux"],
+  "required_tools": ["write_file", "bash"],
+  "optional_tools": ["read_file"],
+  "runtime_dependencies": ["python3 (standard library)"],
+  "permissions": ["filesystem.read", "filesystem.write.confirm"],
+  "validation": ["scripts/create_document.py validation receipt", "source-to-output structural reconciliation"],
+  "recommended_handoffs": ["review-documents", "conduct-deep-research"]
+}

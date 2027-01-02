@@ -1,0 +1,12 @@
+{
+  "id": "organize-files",
+  "summary": "Classify, rename, move, deduplicate, or archive workspace files",
+  "category": "workspace",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux"],
+  "required_tools": ["read_file", "write_file", "bash"],
+  "runtime_dependencies": ["python3 (standard library)"],
+  "permissions": ["filesystem.read", "filesystem.move.confirm", "filesystem.delete.confirm"],
+  "validation": ["scripts/organize_files.py --validate-only --manifest <requested-final-manifest.json> --expected-state executed", "the planned, executed, delivered, and validated manifest path must be identical", "manifest count and hash reconciliation"],
+  "recommended_handoffs": ["review-documents"]
+}

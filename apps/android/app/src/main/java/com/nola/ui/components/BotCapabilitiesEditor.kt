@@ -13,11 +13,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.core.AndroidConversationDataTools
+import com.nola.data.repository.expertRoleText
 import com.nola.domain.model.ANDROID_HEALTH_DATA_SOURCE_ID
 import com.nola.ui.theme.NolaIcons
 import kotlinx.serialization.json.*
@@ -26,7 +28,7 @@ private enum class AccessMode(val title: Int) {
     Global(R.string.bot_caps_inherit), Custom(R.string.bot_caps_custom), Off(R.string.bot_caps_off)
 }
 
-private data class Choice(val id: String, val name: String, val available: Boolean)
+private data class Choice(val id: String, val name: String, val available: Boolean, val detail: String = "")
 
 @Composable
 internal fun BotCapabilitiesEditor(value: JsonObject, change: (JsonObject) -> Unit, load: suspend () -> JsonObject) {
@@ -120,12 +122,16 @@ private fun BotCapabilityChoices(
     NolaSlidingTabs(AccessMode.entries.toList(), mode, { stringResource(it.title) }, { "bot.access.$kind.${it.name}" }, onSelect = select)
     if (mode != AccessMode.Custom) return
     val selected = ids.orEmpty().toSet()
-    val rows = remember(catalog, kind, selected, deviceLabels) {
+    val language = LocalConfiguration.current.locales[0].toLanguageTag()
+    val rows = remember(catalog, kind, selected, deviceLabels, language) {
         val available = catalog?.get(kind)?.jsonArray.orEmpty().map {
             val item = it.jsonObject
             val id = item.getValue("id").jsonPrimitive.content
-            val label = if (kind == "data_sources") deviceLabels[id] else null
-            Choice(id, label ?: item.getValue("name").jsonPrimitive.content, item.getValue("available").jsonPrimitive.boolean)
+            val name = item.getValue("name").jsonPrimitive.content
+            // Core sends the texts of a built-in Skill in every language.
+            fun shown(field: String) = ((item["localized"] as? JsonObject)?.get(field) as? JsonObject)?.let { copy -> expertRoleText(copy.mapValues { it.value.jsonPrimitive.content }, language) }
+            Choice(id, deviceLabels[id].takeIf { kind == "data_sources" } ?: shown("display_name") ?: name,
+                item.getValue("available").jsonPrimitive.boolean, shown("summary") ?: item["summary"]?.jsonPrimitive?.contentOrNull.orEmpty())
         }
         available + (selected - available.map { it.id }.toSet()).map { Choice(it, it, false) }
     }
@@ -147,7 +153,10 @@ private fun BotCapabilityChoices(
                         pick((if (checked) selected - item.id else selected + item.id).toList())
                     }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked, null, enabled = checked || item.available, colors = nolaCheckboxColors())
-                        Text(item.name, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Column(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp)) {
+                            Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (item.detail.isNotBlank()) Text(item.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                         if (!item.available) Text(stringResource(R.string.bot_caps_unavailable), style = MaterialTheme.typography.labelSmall)
                     }
                 }

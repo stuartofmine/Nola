@@ -38,6 +38,7 @@ pub mod notifications;
 pub mod rooms_peers;
 pub mod scheduler;
 pub mod tool_policy;
+pub mod shipped_skills;
 pub mod skills;
 pub(crate) mod tool_helpers;
 pub mod updater;

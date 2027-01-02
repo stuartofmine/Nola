@@ -1,0 +1,12 @@
+{
+  "id": "review-documents",
+  "summary": "Review, compare, critique, or redline important documents",
+  "category": "documents",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "required_tools": ["read_file"],
+  "optional_tools": ["write_file", "web_search"],
+  "permissions": ["filesystem.read", "filesystem.write.confirm", "network.optional"],
+  "validation": ["finding-to-anchor audit", "edited-output preservation comparison", "tool:read_file reopen the final anchored review after all edits"],
+  "recommended_handoffs": ["word-document-authoring", "work-with-pdf"]
+}

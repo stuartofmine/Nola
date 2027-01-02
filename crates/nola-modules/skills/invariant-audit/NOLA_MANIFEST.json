@@ -1,0 +1,8 @@
+{
+  "id": "invariant-audit",
+  "summary": "Systemic backward-egress, SSOT, runtime-contract, and adversarial-lifecycle audit workflow",
+  "category": "workspace",
+  "source": {"project": "Nola", "license": "AGPL-3.0-only"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["grep", "read_file", "git", "bash"]
+}

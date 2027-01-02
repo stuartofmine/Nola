@@ -1,0 +1,11 @@
+{
+  "id": "nature-reader",
+  "summary": "Read or translate complete scientific papers with figures and source anchors",
+  "category": "knowledge-research",
+  "source": {"project": "nature-skills", "commit": "8d674eb50454d4b49d3e0be625a121ad4863840b", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "required_tools": ["read_file"],
+  "optional_tools": ["web_search", "web_fetch", "bash"],
+  "permissions": ["filesystem.read", "network.optional"],
+  "validation": ["source-anchor audit", "figure/table placement audit", "tool:read_file reopen the final bilingual reader after all edits"]
+}

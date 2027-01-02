@@ -86,39 +86,40 @@ nonisolated struct MacExtensionItem: Identifiable, Hashable, Sendable {
     let mcpRevision: Int64?
     /// The record in Core. A server that is only in a file of this Mac has none.
     let mcpServerID: String?
+    let skill: Skill?
+
+    /// What Core says about a Skill. Only a saved one has a record. The others are files in a folder or of a plugin.
+    struct Skill: Hashable, Sendable {
+        let id: String
+        let recordID, pluginID: String?
+        let category: AppleSkillCatalog.Kind?
+        /// The place of its kind in every list.
+        let position: Int
+
+        init(id: String, recordID: String? = nil, pluginID: String? = nil, categoryID: String?, categories: [AppleSkillCatalog.Kind]) {
+            self.id = id; self.recordID = recordID; self.pluginID = pluginID
+            position = categories.firstIndex { $0.id == categoryID } ?? 0
+            category = categories.indices.contains(position) ? categories[position] : nil
+        }
+    }
 
     init(
         id: String, kind: Kind, source: Source, title: String, detail: String,
-        path: String?, isEnabled: Bool, mcpSummary: MacMCPCapabilitySummary? = nil, mcpRevision: Int64? = nil, mcpServerID: String? = nil
+        path: String?, isEnabled: Bool, mcpSummary: MacMCPCapabilitySummary? = nil, mcpRevision: Int64? = nil, mcpServerID: String? = nil, skill: Skill? = nil
     ) {
-        self.mcpRevision = mcpRevision; self.mcpServerID = mcpServerID
+        self.mcpRevision = mcpRevision; self.mcpServerID = mcpServerID; self.skill = skill
         self.id = id; self.kind = kind; self.source = source; self.title = title
         self.detail = detail; self.path = path; self.isEnabled = isEnabled; self.mcpSummary = mcpSummary
     }
 
-    var installedSkillID: String? {
-        let prefix = "managed-skill:"
-        guard kind == .skill, source == .global, id.hasPrefix(prefix) else { return nil }
-        return String(id.dropFirst(prefix.count))
-    }
-
-    static let coreSkillPrefix = "core-skill:"
-
-    /// A Skill built into Core. Core owns its text; the user can only switch it on or off.
-    var coreSkillID: String? {
-        id.hasPrefix(Self.coreSkillPrefix) ? String(id.dropFirst(Self.coreSkillPrefix.count)) : nil
-    }
-
-    var skillCategory: MacSkillFunctionalCategory? {
-        coreSkillID != nil ? .workspace : MacBuiltInSkillRegistry.skillID(forExtensionItemID: id)?.functionalCategory
-    }
-
     var isRemovable: Bool {
-        coreSkillID == nil && (source == .builtIn || installedSkillID != nil || id.hasPrefix("managed-mcp:"))
+        source != .connectedHost && (skill?.recordID != nil || id.hasPrefix("managed-mcp:"))
     }
+
+    var isPluginOwned: Bool { skill?.pluginID != nil || id.hasPrefix("managed-mcp:plugin:") }
 
     var isLocallyEditable: Bool {
-        !id.hasPrefix("plugin:") && !id.hasPrefix("managed-mcp:plugin:") && (path != nil || installedSkillID != nil || id.hasPrefix("managed-mcp:")) && source != .connectedHost
+        !isPluginOwned && source != .connectedHost && (path != nil || skill?.recordID != nil || id.hasPrefix("managed-mcp:"))
     }
 }
 
@@ -148,10 +149,16 @@ nonisolated struct MacMCPCapabilitySummary: Hashable, Sendable {
 
 nonisolated struct MacExtensionDocument: Equatable, Sendable {
     enum Format: String, Sendable { case markdown = "Markdown", json = "JSON", text = "Text" }
-    let content: String; let url: URL; let format: Format; let isEditable: Bool; let canonicalRevision: Int64?
+    let content: String
+    /// Where it can be seen outside Nola. A Skill that only Core keeps has no such place.
+    let url: URL?
+    let format: Format; let isEditable: Bool; let canonicalRevision: Int64?
+    /// The person rewrote a built-in Skill, so its own text can come back.
+    let canReset: Bool
 
-    init(content: String, url: URL, format: Format, isEditable: Bool, canonicalRevision: Int64? = nil) {
-        self.content = content; self.url = url; self.format = format; self.isEditable = isEditable; self.canonicalRevision = canonicalRevision
+    init(content: String, url: URL?, format: Format, isEditable: Bool, canonicalRevision: Int64? = nil, canReset: Bool = false) {
+        self.content = content; self.url = url; self.format = format; self.isEditable = isEditable
+        self.canonicalRevision = canonicalRevision; self.canReset = canReset
     }
 }
 
@@ -172,124 +179,6 @@ nonisolated enum MacExtensionsServiceError: LocalizedError {
         case .configurationChanged:
             return String(localized: "This server changed elsewhere. Your changes are still here. Reload the latest version before saving.")
         }
-    }
-}
-
-nonisolated enum MacLocalSkillActivationStore {
-    private static let skippedDirectories: Set<String> = [
-        ".git", ".build", ".swiftpm", "node_modules", "DerivedData", "build", "dist", "target", "vendor",
-        ".venv", "venv", "Pods", ".gradle", ".next", ".nuxt", ".cache", ".cargo", "__pycache__", "Library",
-    ]
-    private static let knownSkillSubdirectories = [
-        ".nola/skills", ".agents/skills", ".claude/skills", ".codex/skills", ".opencode/skills", "skills",
-    ]
-
-    static func itemID(source: MacExtensionItem.Source, instructionURL: URL) -> String {
-        "\(source.rawValue):skill:\(instructionURL.standardizedFileURL.path)"
-    }
-
-    static func isEnabled(itemID: String, store: MacApplicationPort? = .shared) -> Bool {
-        guard macExtensionTrustedItemID(itemID) else { return false }
-        let normalized = macExtensionStrippingLegacyDigest(itemID)
-        return (try? store?.listSkills().first(where: { $0.id == normalized || $0.id == itemID }))?.enabled ?? false
-    }
-
-    static func setEnabled(_ enabled: Bool, itemID: String, store: MacApplicationPort? = .shared) throws {
-        guard macExtensionTrustedItemID(itemID), let candidate = candidate(for: itemID) else { throw CocoaError(.fileReadCorruptFile) }
-        guard let store else { throw CocoaError(.fileReadUnknown) }
-        let normalized = macExtensionStrippingLegacyDigest(itemID)
-        if let current = try store.skillEditor(normalized) ?? store.skillEditor(itemID) {
-            _ = try store.setSkillEnabled(current, enabled: enabled, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
-        } else {
-            _ = try store.createUserSkill(candidate.input(enabled: enabled))
-        }
-    }
-
-    private static func scanDedicatedSkillsTree(root: URL, limit: Int, seen: inout Set<String>, urls: inout [URL]) {
-        guard urls.count < limit, FileManager.default.fileExists(atPath: root.path) else { return }
-        let directSkill = root.appendingPathComponent("SKILL.md", isDirectory: false).standardizedFileURL
-        if FileManager.default.fileExists(atPath: directSkill.path), seen.insert(directSkill.path).inserted {
-            urls.append(directSkill)
-            if urls.count >= limit { return }
-        }
-        guard let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-            options: [.skipsPackageDescendants]
-        ) else { return }
-        var scanned = 0
-        while let url = enumerator.nextObject() as? URL, scanned < 500, urls.count < limit {
-            scanned += 1
-            if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                if enumerator.level >= 3 || skippedDirectories.contains(url.lastPathComponent) {
-                    enumerator.skipDescendants()
-                }
-                continue
-            }
-            if url.lastPathComponent == "SKILL.md" {
-                let normalized = url.standardizedFileURL
-                if seen.insert(normalized.path).inserted { urls.append(normalized) }
-            }
-        }
-    }
-
-    static func instructionURLs(root: URL, limit: Int, isDedicatedSkillsDirectory: Bool = false) -> [URL] {
-        guard limit > 0, FileManager.default.fileExists(atPath: root.path) else { return [] }
-        var seen: Set<String> = []
-        var urls: [URL] = []
-        if isDedicatedSkillsDirectory {
-            scanDedicatedSkillsTree(root: root, limit: limit, seen: &seen, urls: &urls)
-            return urls
-        }
-        let rootSkill = root.appendingPathComponent("SKILL.md", isDirectory: false).standardizedFileURL
-        if FileManager.default.fileExists(atPath: rootSkill.path), seen.insert(rootSkill.path).inserted {
-            urls.append(rootSkill)
-        }
-        for relative in knownSkillSubdirectories where urls.count < limit {
-            let candidate = root.appendingPathComponent(relative, isDirectory: true)
-            scanDedicatedSkillsTree(root: candidate, limit: limit, seen: &seen, urls: &urls)
-        }
-        if urls.count < limit,
-           let topLevel = try? FileManager.default.contentsOfDirectory(
-               at: root,
-               includingPropertiesForKeys: [.isDirectoryKey],
-               options: [.skipsPackageDescendants]
-           ) {
-            var checked = 0
-            for child in topLevel where urls.count < limit && checked < 128 {
-                let name = child.lastPathComponent
-                if skippedDirectories.contains(name) { continue }
-                guard (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
-                checked += 1
-                let skillFile = child.appendingPathComponent("SKILL.md", isDirectory: false).standardizedFileURL
-                if FileManager.default.fileExists(atPath: skillFile.path), seen.insert(skillFile.path).inserted {
-                    urls.append(skillFile)
-                }
-            }
-        }
-        return urls
-    }
-
-    private struct Candidate {
-        let id: String; let source: MacExtensionItem.Source; let url: URL; let digest: String; let text: String
-        func input(enabled: Bool) -> MacCanonicalSkillInput {
-            let now = Int64(Date().timeIntervalSince1970 * 1_000)
-            return MacCanonicalSkillInput(
-                id: id, source: .user, version: "content-\(digest.prefix(16))",
-                displayName: url.deletingLastPathComponent().lastPathComponent, summary: "", category: "custom",
-                instructionsRef: url.absoluteString, instructionsText: text, requiredTools: [], defaultMode: .inline,
-                enabled: enabled, createdAtMs: now, updatedAtMs: now
-            )
-        }
-    }
-
-    private static func candidate(for itemID: String) -> Candidate? {
-        let normalized = macExtensionStrippingLegacyDigest(itemID)
-        guard let marker = normalized.range(of: ":skill:"),
-              let source = MacExtensionItem.Source(rawValue: String(normalized[..<marker.lowerBound])) else { return nil }
-        let url = URL(fileURLWithPath: String(normalized[marker.upperBound...])).standardizedFileURL
-        guard let data = macExtensionBoundedData(at: url), let text = String(data: data, encoding: .utf8) else { return nil }
-        return Candidate(id: normalized, source: source, url: url, digest: macExtensionContentDigest(data), text: text)
     }
 }
 
@@ -451,47 +340,6 @@ nonisolated struct MacManagedMCPServerDraft: Equatable, Sendable {
         set { if transport == .stdio { stdioCommand = newValue } else { httpEndpointURL = newValue } }
     }
 
-    func validatedConfigurationJSON() throws -> (displayName: String, json: String) {
-        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { throw MacExtensionsServiceError.invalidDraftConfiguration(String(localized: "MCP server name cannot be empty.")) }
-        var payload: [String: Any] = [:]
-        if let preservedExtraJSON, let extraData = preservedExtraJSON.data(using: .utf8),
-           let extraObject = (try? JSONSerialization.jsonObject(with: extraData)) as? [String: Any] {
-            for (key, value) in extraObject where !Self.managedKeys.contains(key) { payload[key] = value }
-        }
-        payload["name"] = trimmedName
-        let trimmedTimeout = timeoutMilliseconds.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedTimeout.isEmpty {
-            guard let timeout = Int(trimmedTimeout), (1_000...21_600_000).contains(timeout) else {
-                throw MacExtensionsServiceError.invalidDraftConfiguration(String(localized: "Timeout must be an integer between 1000 and 21600000 ms."))
-            }
-            payload["timeout_ms"] = timeout
-        }
-        switch transport {
-        case .stdio:
-            let trimmedCommand = stdioCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedCommand.isEmpty else { throw MacExtensionsServiceError.invalidDraftConfiguration(String(localized: "Stdio command cannot be empty.")) }
-            payload["transport"] = "stdio"; payload["command"] = trimmedCommand
-            let args = argumentsText.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            if !args.isEmpty { payload["args"] = args }
-            let trimmedCwd = workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedCwd.isEmpty { payload["cwd"] = trimmedCwd }
-            let env = try Self.parseKeyValueLines(environmentText, separator: "=", label: "Environment")
-            if !env.isEmpty { payload["env"] = env }
-        case .http:
-            let trimmedEndpoint = httpEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard macExtensionIsValidHTTPURL(trimmedEndpoint) else {
-                throw MacExtensionsServiceError.invalidDraftConfiguration(String(localized: "Endpoint URL must be a valid HTTP or HTTPS URL."))
-            }
-            if payload["transport"] as? String != "server_sent_events" { payload["transport"] = "streamable_http" }
-            payload["url"] = trimmedEndpoint; payload["endpoint"] = trimmedEndpoint
-            let headers = try Self.parseKeyValueLines(headersText, separator: ":", label: "Headers")
-            if !headers.isEmpty { payload["headers"] = headers }
-        }
-        let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
-        return (trimmedName, String(decoding: data, as: UTF8.self))
-    }
-
     static func from(server: MacCanonicalMCPServer) -> MacManagedMCPServerDraft? {
         guard let data = server.configurationJSON.data(using: .utf8),
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
@@ -517,27 +365,12 @@ nonisolated struct MacManagedMCPServerDraft: Equatable, Sendable {
         return nil
     }
 
-    private static func parseKeyValueLines(_ text: String, separator: Character, label: String) throws -> [String: String] {
-        var result: [String: String] = [:]
-        for line in text.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            guard let idx = trimmed.firstIndex(of: separator) else {
-                throw MacExtensionsServiceError.invalidDraftConfiguration(
-                    String(format: String(localized: "%1$@ line (%2$@) must use KEY%3$@VALUE format."), label, trimmed, String(separator))
-                )
-            }
-            let key = String(trimmed[..<idx]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = String(trimmed[trimmed.index(after: idx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !key.isEmpty else {
-                throw MacExtensionsServiceError.invalidDraftConfiguration(
-                    String(format: String(localized: "%1$@ key cannot be empty in line (%2$@)."), label, trimmed)
-                )
-            }
-            result[key] = value
-        }
-        return result
-    }
+}
+
+/// What this Mac offers, without a connected host.
+nonisolated struct MacLocalExtensions: Sendable {
+    let items: [MacExtensionItem]
+    let hasRemovedBuiltInSkills: Bool
 }
 
 actor MacExtensionsService {
@@ -546,80 +379,44 @@ actor MacExtensionsService {
     private let fileManager = FileManager.default
 
     nonisolated func localExtensions(workspaceURL: URL?, store: MacApplicationPort = .shared,
-                                     kinds: Set<MacExtensionItem.Kind> = Set(MacExtensionItem.Kind.allCases)) async throws -> [MacExtensionItem] {
+                                     kinds: Set<MacExtensionItem.Kind> = Set(MacExtensionItem.Kind.allCases)) async throws -> MacLocalExtensions {
         try await Task.detached(priority: .userInitiated) {
             try Self.loadLocalExtensionsSync(workspaceURL: workspaceURL, store: store, kinds: kinds)
         }.value
     }
 
     nonisolated private static func loadLocalExtensionsSync(workspaceURL: URL?, store: MacApplicationPort,
-                                                            kinds: Set<MacExtensionItem.Kind>) throws -> [MacExtensionItem] {
+                                                            kinds: Set<MacExtensionItem.Kind>) throws -> MacLocalExtensions {
         let fileManager = FileManager.default
-        let includeSkills = kinds.contains(.skill)
-        let skills = includeSkills ? try store.listSkills() : []
+        let library = kinds.contains(.skill) ? try store.skillLibrary(workspace: workspaceURL?.path) : nil
         let mcpServers = kinds.contains(.mcp) ? try store.listMCPServers() : []
-        var skillEnabledByID: [String: Bool] = [:]
-        for skill in skills {
-            skillEnabledByID[skill.id] = skill.enabled
-            let normalized = macExtensionStrippingLegacyDigest(skill.id)
-            if skillEnabledByID[normalized] == nil { skillEnabledByID[normalized] = skill.enabled }
-        }
         var mcpByNormalizedID: [String: MacCanonicalMCPServer] = [:]
         for server in mcpServers where server.deletedAtMs == nil {
             let normalized = macExtensionStrippingLegacyDigest(server.id)
             if mcpByNormalizedID[normalized] == nil { mcpByNormalizedID[normalized] = server }
         }
-        var items = includeSkills ? try MacBuiltInSkillRegistry.extensionItems(store: store, skills: skills) + MacBuiltInSkillRegistry.coreItems(skills) : []
+        var items = library.map { skillItems($0, workspace: workspaceURL) } ?? []
         if let workspaceURL {
-            if includeSkills {
-                items.append(contentsOf: scanSkills(root: workspaceURL, source: .workspace, limit: 120, isDedicatedSkillsDirectory: false, skillEnabledByID: skillEnabledByID))
-            }
             items.append(contentsOf: scanKnownExtensions(root: workspaceURL, source: .workspace, mcpByNormalizedID: mcpByNormalizedID, kinds: kinds, fileManager: fileManager))
         }
-        let globalSkills = MacAppEnvironment.shared.skillsDirectory
-        if includeSkills, fileManager.fileExists(atPath: globalSkills.path) {
-            items.append(contentsOf: scanSkills(root: globalSkills, source: .global, limit: 80, isDedicatedSkillsDirectory: true, skillEnabledByID: skillEnabledByID))
-        }
         items.append(contentsOf: scanKnownExtensions(root: fileManager.homeDirectoryForCurrentUser, source: .global, mcpByNormalizedID: mcpByNormalizedID, kinds: kinds, fileManager: fileManager))
-        items.append(contentsOf: skills.compactMap { skill in
-            guard let source = skill.gitHubSourceURL else { return nil }
-            return MacExtensionItem(id: "managed-skill:" + skill.id, kind: .skill, source: .global, title: skill.displayName,
-                                    detail: skill.summary.isEmpty ? source.absoluteString : skill.summary, path: nil, isEnabled: skill.enabled)
-        })
-        if includeSkills {
-            items.append(contentsOf: try store.pluginSkills().map { skill in
-                MacExtensionItem(id: "plugin:\(skill.plugin_id):skill:\(skill.id)", kind: .skill, source: .global,
-                                 title: skill.name, detail: skill.description, path: skill.path, isEnabled: skill.enabled)
-            })
-        }
         items.append(contentsOf: managedMCPItems(mcpServers))
-        return deduplicated(items).sorted {
+        let sorted = deduplicated(items).sorted {
             $0.kind != $1.kind ? $0.kind.rawValue < $1.kind.rawValue : $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
         }
+        return MacLocalExtensions(items: sorted, hasRemovedBuiltInSkills: (library?.removedBuiltIns ?? 0) > 0)
     }
 
-    func managedMCPDraft(forItemID itemID: String, store: MacApplicationPort = .shared) throws -> MacManagedMCPServerDraft? {
-        guard let server = try managedMCPServer(forItemID: itemID, store: store) else { return nil }
-        return MacManagedMCPServerDraft.from(server: server)
-    }
-
-    @discardableResult
-    func createManagedMCPServer(_ draft: MacManagedMCPServerDraft, store: MacApplicationPort = .shared) throws -> MacCanonicalMCPServer {
-        let validated = try draft.validatedConfigurationJSON()
-        let now = Int64(Date().timeIntervalSince1970 * 1_000)
-        return try store.createMCPServer(MacCanonicalMCPServerInput(
-            id: UUID().uuidString.lowercased(), displayName: validated.displayName, enabled: draft.enabled,
-            configurationJSON: validated.json, revision: 0, createdAtMs: now, updatedAtMs: now, deletedAtMs: nil
-        ))
-    }
-
-    @discardableResult
-    func updateManagedMCPServer(itemID: String, draft: MacManagedMCPServerDraft, store: MacApplicationPort = .shared) throws -> MacCanonicalMCPServer {
-        guard let source = draft.source, itemID == "managed-mcp:\(source.id)" else {
-            throw MacExtensionsServiceError.contentUnavailable
+    nonisolated private static func skillItems(_ library: AppleSkillLibrary, workspace: URL?) -> [MacExtensionItem] {
+        let folder = workspace.map { $0.standardizedFileURL.path + "/" }
+        return library.skills.map { skill in
+            let file = skill.recordID == nil ? skill.path : nil
+            let inWorkspace = file.flatMap { path in folder.map { path.hasPrefix($0) } } ?? false
+            return MacExtensionItem(
+                id: (skill.pluginID.map { "plugin:\($0):" } ?? "") + "skill:" + skill.id, kind: .skill, source: skill.isBuiltIn ? .builtIn : inWorkspace ? .workspace : .global,
+                title: skill.title, detail: skill.summary, path: file, isEnabled: skill.enabled,
+                skill: .init(id: skill.id, recordID: skill.recordID, pluginID: skill.pluginID, categoryID: skill.category, categories: library.categories))
         }
-        let validated = try draft.validatedConfigurationJSON()
-        return try configure(source, name: validated.displayName, enabled: draft.enabled, json: validated.json, store: store)
     }
 
     private func configure(_ source: MacCanonicalMCPServer, name: String, enabled: Bool, json: String,
@@ -647,22 +444,9 @@ actor MacExtensionsService {
     func document(for item: MacExtensionItem, store: MacApplicationPort = .shared) throws -> MacExtensionDocument {
         guard item.source != .connectedHost else { throw MacExtensionsServiceError.contentUnavailable }
         try authorizeManagedResource(item, permission: .readContent)
-        if let id = item.installedSkillID {
-            guard let editor = try store.skillEditor(id), let url = editor.record.gitHubSourceURL else { throw MacExtensionsServiceError.contentUnavailable }
-            return MacExtensionDocument(content: editor.record.instructionsText, url: url, format: .markdown, isEditable: true, canonicalRevision: editor.revision)
-        }
-        if let id = item.coreSkillID {
+        if let id = item.skill?.recordID {
             guard let editor = try store.skillEditor(id) else { throw MacExtensionsServiceError.contentUnavailable }
-            return MacExtensionDocument(content: editor.record.instructionsText, url: URL(fileURLWithPath: "/core-skill/\(id)/SKILL.md"),
-                                        format: .markdown, isEditable: false, canonicalRevision: editor.revision)
-        }
-        if item.source == .builtIn {
-            guard let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id),
-                  let editor = try store.skillEditor(skillID.rawValue), editor.record.source == .builtIn else { throw MacExtensionsServiceError.contentUnavailable }
-            let url = try MacBuiltInSkillRegistry.materializedInstructionURL(for: skillID, record: editor.record)
-            guard editor.record.instructionsText.utf8.count <= maximumDocumentBytes else { throw MacExtensionsServiceError.contentTooLarge }
-            return MacExtensionDocument(content: editor.record.instructionsText, url: url, format: .markdown,
-                                        isEditable: item.isLocallyEditable, canonicalRevision: editor.revision)
+            return Self.document(editor)
         }
         if item.id.hasPrefix("managed-mcp:") {
             guard let server = try managedMCPServer(forItemID: item.id, store: store) else { throw MacExtensionsServiceError.contentUnavailable }
@@ -686,13 +470,11 @@ actor MacExtensionsService {
         let data = Data(content.utf8)
         guard data.count <= maximumDocumentBytes else { throw MacExtensionsServiceError.contentTooLarge }
         if item.kind == .skill, content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw MacExtensionsServiceError.emptySkill }
-        if let id = item.installedSkillID {
-            guard let editor = try store.skillEditor(id), let url = editor.record.gitHubSourceURL,
-                  let expectedRevision, editor.revision == expectedRevision else {
+        if let id = item.skill?.recordID {
+            guard let editor = try store.skillEditor(id), let expectedRevision, editor.revision == expectedRevision else {
                 throw MacApplicationPortError.rejected(String(localized: "The Skill has changed. Reopen it before saving."))
             }
-            let updated = try store.updateInstalledSkillInstructions(content, expected: editor)
-            return MacExtensionDocument(content: updated.record.instructionsText, url: url, format: .markdown, isEditable: true, canonicalRevision: updated.revision)
+            return Self.document(try store.rewriteSkill(editor, instructions: content))
         }
         if item.id.hasPrefix("managed-mcp:") {
             let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -729,18 +511,18 @@ actor MacExtensionsService {
                                         url: URL(fileURLWithPath: "/managed-mcp/\(updated.id).json"), format: .json,
                                         isEditable: true, canonicalRevision: updated.revision)
         }
-        let url: URL
-        if item.source == .builtIn, let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
-            url = try MacBuiltInSkillRegistry.saveOverride(content, for: skillID, store: store)
-            try MacBuiltInSkillRegistry.synchronizeCatalog(store: store)
-        } else if let path = item.path {
-            url = URL(fileURLWithPath: path).standardizedFileURL
-        } else { throw MacExtensionsServiceError.readOnly }
+        guard let path = item.path else { throw MacExtensionsServiceError.readOnly }
+        let url = URL(fileURLWithPath: path).standardizedFileURL
         if item.kind == .mcp, url.pathExtension.lowercased() == "json", (try? JSONSerialization.jsonObject(with: data)) == nil {
             throw MacExtensionsServiceError.invalidJSON
         }
-        if item.source != .builtIn { try data.write(to: url, options: .atomic) }
+        try data.write(to: url, options: .atomic)
         return MacExtensionDocument(content: content, url: url, format: documentFormat(for: url, kind: item.kind), isEditable: true)
+    }
+
+    nonisolated private static func document(_ skill: AppleCanonicalSkillEditor) -> MacExtensionDocument {
+        MacExtensionDocument(content: skill.record.instructionsText, url: skill.record.gitHubSourceURL, format: .markdown, isEditable: true,
+                             canonicalRevision: skill.revision, canReset: skill.record.edited?.contains("instructions_text") == true)
     }
 
     nonisolated private static func managedMCPItems(_ servers: [MacCanonicalMCPServer]) -> [MacExtensionItem] {
@@ -786,17 +568,6 @@ actor MacExtensionsService {
         }
     }
 
-    nonisolated private static func scanSkills(root: URL, source: MacExtensionItem.Source, limit: Int, isDedicatedSkillsDirectory: Bool, skillEnabledByID: [String: Bool]) -> [MacExtensionItem] {
-        MacLocalSkillActivationStore.instructionURLs(root: root, limit: limit, isDedicatedSkillsDirectory: isDedicatedSkillsDirectory).map { url in
-            let text = readPrefix(url, maximumBytes: 16_384)
-            let id = MacLocalSkillActivationStore.itemID(source: source, instructionURL: url)
-            let normalized = macExtensionStrippingLegacyDigest(id)
-            let isEnabled = macExtensionTrustedItemID(id) ? (skillEnabledByID[normalized] ?? skillEnabledByID[id] ?? false) : false
-            return MacExtensionItem(id: id, kind: .skill, source: source, title: skillTitle(url: url, text: text),
-                                    detail: skillDescription(text), path: url.path, isEnabled: isEnabled)
-        }
-    }
-
     nonisolated private static func scanKnownExtensions(root: URL, source: MacExtensionItem.Source, mcpByNormalizedID: [String: MacCanonicalMCPServer], kinds: Set<MacExtensionItem.Kind>, fileManager: FileManager) -> [MacExtensionItem] {
         var items: [MacExtensionItem] = []
         for relativePath in MacLocalMCPActivationStore.configurationPaths where kinds.contains(.mcp) || kinds.contains(.configuration) {
@@ -838,25 +609,6 @@ actor MacExtensionsService {
         return items
     }
 
-    nonisolated private static func skillTitle(url: URL, text: String) -> String {
-        if let name = frontmatterValue("name", in: text) { return name }
-        for line in text.split(separator: "\n").prefix(40) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.lowercased().hasPrefix("# skill:"), let separator = trimmed.firstIndex(of: ":") {
-                let value = trimmed[trimmed.index(after: separator)...].trimmingCharacters(in: .whitespaces)
-                if !value.isEmpty { return value }
-            }
-            if trimmed.hasPrefix("# ") { return String(trimmed.dropFirst(2)) }
-        }
-        return url.deletingLastPathComponent().lastPathComponent
-    }
-
-    nonisolated private static func skillDescription(_ text: String) -> String {
-        frontmatterValue("description", in: text)
-            ?? text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty && !$0.hasPrefix("#") && !$0.hasPrefix("---") }
-            ?? "Reusable CLI workflow"
-    }
-
     nonisolated private static func frontmatterValue(_ key: String, in text: String) -> String? {
         let prefix = "\(key.lowercased()):"
         for line in text.split(separator: "\n").prefix(50) {
@@ -882,5 +634,19 @@ actor MacExtensionsService {
     nonisolated private static func deduplicated(_ items: [MacExtensionItem]) -> [MacExtensionItem] {
         var seen: Set<String> = []
         return items.filter { seen.insert($0.id).inserted }
+    }
+}
+
+/// Earlier versions wrote a list of the built-in Skills into the person's AGENTS.md. Core keeps them now.
+nonisolated enum MacFormerSkillRouter {
+    static func remove() {
+        let file = MacAppEnvironment.shared.configDirectory.appendingPathComponent("AGENTS.md")
+        guard var text = try? String(contentsOf: file, encoding: .utf8),
+              let start = text.range(of: "<!-- NOLA_MAC_BUILTIN_SKILLS_START -->"),
+              let end = text.range(of: "<!-- NOLA_MAC_BUILTIN_SKILLS_END -->", range: start.upperBound..<text.endIndex) else { return }
+        text.removeSubrange(start.lowerBound..<end.upperBound)
+        let rest = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rest.isEmpty { try? FileManager.default.removeItem(at: file) }
+        else { try? (rest + "\n").write(to: file, atomically: true, encoding: .utf8) }
     }
 }

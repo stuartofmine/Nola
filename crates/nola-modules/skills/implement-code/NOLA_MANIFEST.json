@@ -1,0 +1,9 @@
+{
+  "id": "implement-code",
+  "summary": "Inspect the repository, make focused code changes and verify them with real builds and tests",
+  "category": "workspace",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["codebase_search", "read_file", "edit_file", "write_file", "bash"],
+  "validation": ["the checks of the project pass"]
+}

@@ -1,0 +1,162 @@
+[
+  {
+    "id": "custom",
+    "icon": "puzzle",
+    "title": {
+      "en": "Custom skills",
+      "zh-Hans": "自定义技能",
+      "zh-Hant": "自訂技能",
+      "ja": "カスタムスキル",
+      "ko": "사용자 지정 스킬",
+      "de": "Benutzerdefinierte Skills",
+      "es": "Habilidades personalizadas",
+      "fr": "Compétences personnalisées",
+      "ru": "Пользовательские навыки",
+      "pt-BR": "Habilidades personalizadas",
+      "ar": "مهارات مخصصة",
+      "it": "Competenze personalizzate",
+      "hi": "कस्टम कौशल",
+      "id": "Keahlian kustom"
+    }
+  },
+  {
+    "id": "documents",
+    "icon": "file",
+    "title": {
+      "en": "Documents",
+      "zh-Hans": "文档",
+      "zh-Hant": "文件",
+      "ja": "ドキュメント",
+      "ko": "문서",
+      "de": "Dokumente",
+      "es": "Documentos",
+      "fr": "Documents",
+      "ru": "Документы",
+      "pt-BR": "Documentos",
+      "ar": "المستندات",
+      "it": "Documenti",
+      "hi": "दस्तावेज़",
+      "id": "Dokumen"
+    }
+  },
+  {
+    "id": "data-analysis",
+    "icon": "chart",
+    "title": {
+      "en": "Data and analysis",
+      "zh-Hans": "数据与分析",
+      "zh-Hant": "資料與分析",
+      "ja": "データと分析",
+      "ko": "데이터 및 분석",
+      "de": "Daten und Analyse",
+      "es": "Datos y análisis",
+      "fr": "Données et analyse",
+      "ru": "Данные и анализ",
+      "pt-BR": "Dados e análise",
+      "ar": "البيانات والتحليل",
+      "it": "Dati e analisi",
+      "hi": "डेटा और विश्लेषण",
+      "id": "Data dan analisis"
+    }
+  },
+  {
+    "id": "design-presentations",
+    "icon": "image",
+    "title": {
+      "en": "Design and presentations",
+      "zh-Hans": "设计与演示",
+      "zh-Hant": "設計與簡報",
+      "ja": "デザインとプレゼンテーション",
+      "ko": "디자인 및 프레젠테이션",
+      "de": "Design und Präsentationen",
+      "es": "Diseño y presentaciones",
+      "fr": "Design et présentations",
+      "ru": "Дизайн и презентации",
+      "pt-BR": "Design e apresentações",
+      "ar": "التصميم والعروض التقديمية",
+      "it": "Design e presentazioni",
+      "hi": "डिज़ाइन और प्रेज़ेंटेशन",
+      "id": "Desain dan presentasi"
+    }
+  },
+  {
+    "id": "communication",
+    "icon": "mail",
+    "title": {
+      "en": "Communication",
+      "zh-Hans": "沟通",
+      "zh-Hant": "溝通",
+      "ja": "コミュニケーション",
+      "ko": "커뮤니케이션",
+      "de": "Kommunikation",
+      "es": "Comunicación",
+      "fr": "Communication",
+      "ru": "Общение",
+      "pt-BR": "Comunicação",
+      "ar": "التواصل",
+      "it": "Comunicazione",
+      "hi": "संचार",
+      "id": "Komunikasi"
+    }
+  },
+  {
+    "id": "planning-automation",
+    "icon": "calendar",
+    "title": {
+      "en": "Planning and automation",
+      "zh-Hans": "计划与自动化",
+      "zh-Hant": "規劃與自動化",
+      "ja": "計画と自動化",
+      "ko": "계획 및 자동화",
+      "de": "Planung und Automatisierung",
+      "es": "Planificación y automatización",
+      "fr": "Planification et automatisation",
+      "ru": "Планирование и автоматизация",
+      "pt-BR": "Planejamento e automação",
+      "ar": "التخطيط والأتمتة",
+      "it": "Pianificazione e automazione",
+      "hi": "योजना और स्वचालन",
+      "id": "Perencanaan dan otomatisasi"
+    }
+  },
+  {
+    "id": "knowledge-research",
+    "icon": "book",
+    "title": {
+      "en": "Knowledge and research",
+      "zh-Hans": "知识与研究",
+      "zh-Hant": "知識與研究",
+      "ja": "知識と調査",
+      "ko": "지식 및 리서치",
+      "de": "Wissen und Recherche",
+      "es": "Conocimiento e investigación",
+      "fr": "Connaissances et recherche",
+      "ru": "Знания и исследования",
+      "pt-BR": "Conhecimento e pesquisa",
+      "ar": "المعرفة والبحث",
+      "it": "Conoscenza e ricerca",
+      "hi": "ज्ञान और शोध",
+      "id": "Pengetahuan dan riset"
+    }
+  },
+  {
+    "id": "workspace",
+    "icon": "code",
+    "title": {
+      "en": "Development and tools",
+      "zh-Hans": "开发与工具",
+      "zh-Hant": "開發與工具",
+      "ja": "開発とツール",
+      "ko": "개발 및 도구",
+      "de": "Entwicklung und Werkzeuge",
+      "es": "Desarrollo y herramientas",
+      "fr": "Développement et outils",
+      "ru": "Разработка и инструменты",
+      "pt-BR": "Desenvolvimento e ferramentas",
+      "ar": "التطوير والأدوات",
+      "it": "Sviluppo e strumenti",
+      "hi": "विकास और टूल",
+      "id": "Pengembangan dan alat"
+    }
+  }
+]

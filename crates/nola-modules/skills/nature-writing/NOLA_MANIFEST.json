@@ -1,0 +1,11 @@
+{
+  "id": "nature-writing",
+  "summary": "Plan, draft, or restructure scientific manuscripts and submission materials",
+  "category": "knowledge-research",
+  "source": {"project": "nature-skills", "commit": "8d674eb50454d4b49d3e0be625a121ad4863840b", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "required_tools": ["read_file"],
+  "optional_tools": ["write_file", "web_search"],
+  "permissions": ["filesystem.read", "filesystem.write.confirm", "network.optional"],
+  "validation": ["claim-evidence audit", "section contract audit", "tool:read_file reopen the final manuscript output after all edits"]
+}

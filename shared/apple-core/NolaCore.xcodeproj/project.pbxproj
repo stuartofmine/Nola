@@ -203,7 +203,6 @@
 				"$(SRCROOT)/../../release/update-source.json",
 				"$(SRCROOT)/../../crates",
 				"$(SRCROOT)/../../rust-toolchain.toml",
-				"$(SRCROOT)/../../apps/macos/Resources/NolaBuiltInSkills.bundle",
 				"$(SRCROOT)/../../apps/macos/Resources/com.gaojc.Nola.background-scheduler.plist",
 				"$(SRCROOT)/../../scripts/build_mac_runtime.sh",
 				"$(SRCROOT)/../../scripts/lib/install_mac_executable.sh",

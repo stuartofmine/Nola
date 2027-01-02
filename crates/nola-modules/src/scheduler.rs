@@ -1132,7 +1132,9 @@ pub fn turn_blocks(suite: &ModulesSuite, definition: &Value, workspace: &Path) -
     let known = crate::skills::try_discover_skills(&suite.store, workspace, suite.user_home.as_deref(), true)?;
     let mut text = "The user chose these Skills for this task. Follow their instructions.".to_owned();
     for id in chosen {
-        let found = known.iter().find(|skill| skill["id"] == id || skill["name"] == id).filter(|skill| skill["enabled"] != false);
+        let found = known.iter().find(|skill| skill["id"] == id || skill["name"] == id)
+            .or_else(|| known.iter().find(|skill| skill["id"].as_str() == crate::shipped_skills::current_name(id)))
+            .filter(|skill| skill["enabled"] != false);
         match found.and_then(|skill| Some((skill["name"].as_str()?, skill["body"].as_str()?.trim()))) {
             Some((name, body)) => text.push_str(&format!("\n\n## {name}\n{}", body.chars().take(SKILL_TEXT_LIMIT).collect::<String>())),
             None => text.push_str(&format!("\n\n## {id}\nThis Skill is no longer available. Do the task without it and say so in the result.")),

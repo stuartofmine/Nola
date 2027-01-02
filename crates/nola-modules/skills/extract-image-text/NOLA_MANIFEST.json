@@ -1,0 +1,12 @@
+{
+  "id": "extract-image-text",
+  "summary": "Extract structured text, tables, or fields from images and scans",
+  "category": "documents",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos"],
+  "required_tools": ["read_file", "write_file", "bash"],
+  "runtime_dependencies": ["swift", "macOS Vision framework"],
+  "permissions": ["filesystem.read", "filesystem.write.confirm"],
+  "validation": ["scripts/extract_text.swift --validate-only", "critical-field region audit"],
+  "recommended_handoffs": ["work-with-pdf", "analyze-data"]
+}

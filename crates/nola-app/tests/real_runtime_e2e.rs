@@ -5297,7 +5297,7 @@ fn real_e2e_universal_model_provider_plugin_builder_skill_and_steer_slot_handoff
     let suite = nola_modules::ModulesSuite::new(store.clone(), tmp.path().to_path_buf(), None);
 
     // 1. Built-in `nola-plugin-builder` skill must be present out of the box.
-    let builtins = nola_modules::skills::builtin_skills();
+    let builtins = nola_modules::shipped_skills::builtin_skills();
     assert!(
         builtins.iter().any(|s| s.name == "nola-plugin-builder"),
         "expected built-in nola-plugin-builder skill"
@@ -11900,7 +11900,7 @@ fn real_mobile_bot_conversation_lifecycle_e2e() {
     assert_eq!(catalog["mcp"][0], json!({"id":"local","name":"Local Nola","available":true}));
     assert_eq!(catalog["data_sources"][0]["available"], true);
     let skill = catalog["skills"].as_array().unwrap().iter().find(|s| s["available"] == true).unwrap();
-    assert_eq!(skill.as_object().unwrap().len(), 3);
+    assert!(skill.as_object().unwrap().keys().all(|key| ["id", "name", "available", "summary", "localized"].contains(&key.as_str())), "{skill}");
     let mut registry = suite.tool_registry();
     let manager = std::sync::Arc::new(nola_mcp::McpManager::new(None, None));
     let handlers = manager.discover_tools(&server.config).unwrap();
@@ -12385,7 +12385,7 @@ fn real_automation_hiding_plugin_skill_and_runtime_manager_e2e() {
     assert!(store.get_session(auto_legacy_conv).unwrap().is_some());
 
     // 2. Builtin `nola-plugin-builder` skill must document model registration & runtime manager APIs.
-    let plugin_skill = nola_modules::skills::builtin_skills()
+    let plugin_skill = nola_modules::shipped_skills::builtin_skills()
         .into_iter()
         .find(|s| s.name == "nola-plugin-builder")
         .expect("nola-plugin-builder builtin skill");

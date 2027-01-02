@@ -3,7 +3,7 @@
 
     type Kind = 'mcp' | 'data_sources' | 'skills';
     export type Capabilities = Partial<Record<Kind, string[] | null>>;
-    type Item = { id: string; name: string; available: boolean };
+    type Item = { id: string; name: string; available: boolean; summary?: string; localized?: Partial<Record<'display_name' | 'summary', Record<string, string>>> };
     type Mode = 'inherit' | 'custom' | 'off';
     const modes: Mode[] = ['inherit', 'custom', 'off'];
     const icons = {
@@ -63,9 +63,10 @@
     }
 
     function items(kind: Kind, ids: string[]) {
-        const rows = catalog?.[kind] ?? [];
+        const rows = (catalog?.[kind] ?? []).map(row => ({ ...row, name: row.localized?.display_name?.[$locale] ?? row.name,
+            summary: row.localized?.summary?.[$locale] ?? row.summary }));
         const present = new Set(rows.map(row => row.id));
-        return [...rows, ...ids.filter(id => !present.has(id)).map(id => ({ id, name: id, available: false }))];
+        return [...rows, ...ids.filter(id => !present.has(id)).map(id => ({ id, name: id, available: false, summary: undefined }))];
     }
 </script>
 
@@ -103,14 +104,14 @@
                                 onkeydown={(event: KeyboardEvent) => { if (event.key === 'Enter' && !event.isComposing) event.preventDefault(); }} />
                         {/if}
                         <div class="choices">
-                            {#each all.filter(i => (i.name + ' ' + i.id).toLowerCase().includes(query.trim().toLowerCase())) as item (item.id)}
+                            {#each all.filter(i => (i.name + ' ' + i.id + ' ' + (i.summary ?? '')).toLowerCase().includes(query.trim().toLowerCase())) as item (item.id)}
                                 {@const checked = selected.includes(item.id)}
                                 <label title={item.id}>
                                     <input type="checkbox" {checked} disabled={!checked && !item.available} onchange={() => {
                                         editing[kind] = true;
                                         value[kind] = checked ? selected.filter(id => id !== item.id) : [...selected, item.id];
                                     }} />
-                                    {item.name}
+                                    <span class="choice"><b>{item.name}</b>{#if item.summary}<small>{item.summary}</small>{/if}</span>
                                     {#if !item.available}<small>{t($locale, 'chatInspector.bot_caps_unavailable')}</small>{/if}
                                 </label>
                             {:else}
@@ -142,7 +143,11 @@
     .category strong { font-weight: 550; }
     .category .caret { display: inline-flex; margin: 0; color: var(--muted); transition: transform var(--motion-fast); }
     [aria-expanded=true] .caret { transform: rotate(var(--arrow-open)); }
-    span, small { margin-inline-start: auto; color: var(--muted); text-align: end; font-size: var(--text-detail); }
+    span, small { margin-inline-start: auto; color: var(--muted); text-align: end; font-size: var(--text-detail); font-weight: 400; }
+    .choice { display: grid; flex: 1; min-width: 0; margin: 0; text-align: start; }
+    .choice b { color: var(--content); font-size: var(--text-panel); font-weight: inherit; }
+    label:has(input:disabled) b { color: var(--muted); }
+    .choice small { overflow: hidden; margin: 0; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
     p { color: var(--content); font-size: var(--text-detail); line-height: 1.5; margin: 8px 0 0; }
     .modes { margin: 2px 0 10px; }
     .choices { max-height: min(35dvh, 280px); overflow-y: auto; margin-bottom: 8px; }

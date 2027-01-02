@@ -12,8 +12,8 @@ pub(super) struct App {
 }
 
 impl App {
-    pub(super) fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+    pub(super) fn new() -> Self { Self::with(tempfile::tempdir().unwrap()) }
+    fn with(root: tempfile::TempDir) -> Self {
         let home = root.path().canonicalize().unwrap();
         let (ws, db) = (home.join("work"), home.join("chat.db"));
         std::fs::create_dir(&ws).unwrap();
@@ -278,7 +278,7 @@ fn real_files_and_skills_announce_themselves_e2e() {
     assert_eq!(app.topics(&before), r#"["conversation_state"]"#);
 
     let before = app.cursor();
-    app.suite.store.with_write_tx(|tx| nola_modules::skills::write_skill(tx, &json!({
+    app.suite.store.with_write_tx(|tx| nola_modules::skills::write_skill(tx, json!({
         "id": "team-style", "display_name": "Team style", "enabled": true, "content": "Be brief.",
     }))).unwrap();
     assert_eq!(app.topics(&before), r#"["capabilities"]"#);
@@ -451,33 +451,181 @@ fn real_builtin_skill_summaries_come_from_core_e2e() {
     app.native("skill", json!({"command": {"type": "upsert", "record": edited}}));
     let (seen, page) = (phone(), web());
     assert_eq!((&seen["summary"], &page["description"]), (&json!("How we debug here"), &json!("How we debug here")));
-    assert!(seen["localized"].is_null() && page["localized"].is_null(), "{seen}\n{page}");
+    assert!(seen["localized"]["summary"].is_null() && page["localized"]["summary"].is_null(), "{seen}\n{page}");
+    assert!(seen["localized"]["display_name"].is_object() && seen["localized"] == page["localized"], "{seen}\n{page}");
     assert_eq!(order(), placed);
 }
 
-/// The Mac app ships Skills of its own. It hands Core their translations once, and a phone
-/// or browser connected to that Mac reads the same names. A user's own text drops them.
+/// The Skills lie in Core, so a browser, a phone and the terminal show the same ones in every language. Data of earlier
+/// versions stays valid: what the person rewrote, switched off or removed, and the names that Bots still hold.
 #[test]
-fn real_app_supplied_skill_names_reach_every_client_e2e() {
+fn real_shipped_skills_are_one_set_for_every_client_e2e() {
     let app = App::new();
-    let texts: Value = serde_json::from_str(include_str!("../../../../apps/macos/Resources/NolaBuiltInSkills.bundle/localized.json")).unwrap();
-    const ID: &str = "nature-polishing";
-    let input = json!({"id": ID, "source": "built_in", "version": "v1", "display_name": ID, "summary": "Polish academic prose",
-        "category": "knowledge-research", "instructions_ref": "file:///skills/nature-polishing/SKILL.md", "instructions_text": "Polish it.",
-        "required_tools": [], "default_mode": "inline", "enabled": true, "created_at_ms": 1, "updated_at_ms": 1, "localized": texts[ID]});
-    app.native("skill", json!({"command": {"type": "synchronize_built_ins", "inputs": [input]}}));
-    let phone = || app.native("skill", json!({"command": {"type": "list_editors"}}))["skills"].as_array().unwrap().iter()
-        .map(|row| row["record"].clone()).find(|row| row["id"] == ID).unwrap();
-    let web = || app.web(Method::GET, "/api/agent/settings?view=capabilities", Value::Null)["skills"].as_array().unwrap().iter()
-        .find(|row| row["id"] == ID).unwrap().clone();
-    let (seen, page) = (phone(), web());
-    assert_eq!((&seen["localized"], &page["localized"]), (&texts[ID], &texts[ID]), "{page}");
-    assert_eq!((&seen["display_name"], &page["name"]), (&json!(ID), &json!(ID)));
+    let saved = |id: &str, name: &str, link: &str, text: &str, version: &str, enabled: bool| json!({
+        "id": id, "source": "built_in", "version": version, "display_name": name, "summary": "Polish it", "category": "workspace", "instructions_ref": link,
+        "instructions_text": text, "required_tools": [], "default_mode": "inline", "enabled": enabled, "revision": 3, "created_at_ms": 1, "updated_at_ms": 2,
+    });
+    for record in [
+        // The Mac app kept its own copies, and a changed one in a folder.
+        saved("nature-polishing", "nature-polishing", "file:///Applications/Nola.app/NolaBuiltInSkills.bundle/nature-polishing/SKILL.md", "An old text", "v1-a", true),
+        saved("excel-workbook-authoring", "excel-workbook-authoring", "file:///Users/me/.nola/built-in-skill-overrides/excel/SKILL.md", "Always use euros.", "v1-b", false),
+        // Core itself used these names before.
+        saved("22222222-2222-4222-8222-222222222201", "code-review", "builtin://code-review", "An old text", "1.0.0", false),
+        saved("22222222-2222-4222-8222-222222222204", "deep-research", "builtin://deep-research", "Ask the library first.", "7c1f", true),
+    ] { app.store.put_module_record("skill", record["id"].as_str().unwrap(), &record).unwrap(); }
+    app.store.set_kv("product_setting:skill.builtin.hidden", &json!({"__nola_setting": true, "deleted": false, "revision": 1,
+        "value": {"schemaVersion": 1, "ids": ["assist-email"]}, "value_json": "{\"schemaVersion\":1,\"ids\":[\"assist-email\"]}"})).unwrap();
 
-    let mut edited = seen;
-    edited["summary"] = json!("Our house style");
-    app.native("skill", json!({"command": {"type": "upsert", "record": edited}}));
-    assert!(phone()["localized"].is_null() && web()["localized"].is_null(), "{}", phone());
+    let listed = || app.native("skill", json!({"command": {"type": "list_editors"}}));
+    let phone = |name: &str| listed()["skills"].as_array().unwrap().iter().find(|row| row["record"]["instructions_ref"] == format!("builtin://{name}")).cloned().unwrap_or_default();
+    let page = || app.web(Method::GET, "/api/agent/settings?view=capabilities", Value::Null)["skills"].as_array().unwrap().clone();
+    let web = |name: &str| page().into_iter().find(|row| row["id"] == name).unwrap_or_default();
+
+    let all = page();
+    let kinds = listed()["categories"].as_array().unwrap().clone();
+    assert!(kinds.iter().all(|kind| kind["title"].as_object().unwrap().len() == 14), "{kinds:#?}");
+    let place = |row: &Value| kinds.iter().position(|kind| row["category_id"] == kind["id"]).unwrap_or_else(|| panic!("{row}"));
+    assert!(all.len() >= 28 && all.iter().all(|row| row["built_in"] == true) && all.is_sorted_by_key(place), "{all:#?}");
+    let titles: std::collections::HashSet<_> = all.iter().map(|row| row["localized"]["display_name"]["zh-Hans"].as_str().unwrap_or_else(|| panic!("{row}"))).collect();
+    assert_eq!(titles.len(), all.len(), "two Skills have the same name");
+    assert_eq!(listed()["skills"].as_array().unwrap().len(), all.len());
+    assert!(listed()["skills"].as_array().unwrap().iter().filter(|row| row["record"]["updated_at_ms"] == 0)
+        .all(|row| row["record"]["id"].as_str().is_some_and(|id| id.len() == 36 && id.as_bytes()[14] == b'4')), "the iPhone needs a UUID");
+
+    let own = |name: &str| json!(nola_modules::shipped_skills::builtin_skills().into_iter().find(|skill| skill.name == name).unwrap().body);
+    assert!(web("nature-polishing")["content"] == own("nature-polishing") && own("nature-polishing").as_str().unwrap().len() > 1_000);
+    assert_eq!((&web("excel-workbook-authoring")["content"], &web("excel-workbook-authoring")["enabled"]), (&json!("Always use euros."), &json!(false)));
+    assert!(web("review-code")["enabled"] == false && web("review-code")["content"] == own("review-code"));
+    let research = phone("conduct-deep-research");
+    assert_eq!((&research["record"]["instructions_text"], &research["record"]["edited"]), (&json!("Ask the library first."), &json!(["summary", "instructions_text"])));
+    assert!(research["record"]["localized"]["display_name"].is_object() && research["record"]["localized"]["summary"].is_null(), "{research}");
+
+    // Its own text comes back. Whether it is on is another matter.
+    let reset = app.native("skill", json!({"command": {"type": "reset_built_in", "id": research["record"]["id"], "expected_revision": research["revision"]}}));
+    assert_eq!(reset["record"]["edited"], json!([]), "{reset}");
+    assert!(web("conduct-deep-research")["content"] == own("conduct-deep-research"));
+    assert!(web("conduct-deep-research")["localized"]["summary"].is_object());
+
+    // The Mac app had put one away. It comes back for everyone.
+    assert_eq!((web("assist-email"), &listed()["removed_built_ins"]), (Value::Null, &json!(1)));
+    let figma = phone("collaborate-in-figma");
+    app.native("skill", json!({"command": {"type": "delete", "id": figma["record"]["id"], "expected_revision": figma["revision"]}}));
+    assert_eq!((web("collaborate-in-figma"), &listed()["removed_built_ins"]), (Value::Null, &json!(2)));
+    app.web(Method::POST, "/api/skills/restore", json!({}));
+    assert_eq!((&web("assist-email")["enabled"], &web("collaborate-in-figma")["enabled"], &listed()["removed_built_ins"]), (&json!(true), &json!(true), &json!(0)));
+    assert_eq!(web("excel-workbook-authoring")["content"], "Always use euros.");
+    let record = web("excel-workbook-authoring")["record_id"].as_str().unwrap().to_owned();
+    app.web(Method::POST, &format!("/api/skills/{record}/reset"), json!({}));
+    assert_eq!((&web("excel-workbook-authoring")["content"], &web("excel-workbook-authoring")["enabled"]), (&own("excel-workbook-authoring"), &json!(false)));
+
+    // A Bot from before this change holds the earlier name.
+    let bot = app.native("bot_upsert", json!({"name": "Reviewer", "capabilities": {"skills": ["tdd", "writing-polish"]}}))["bot"]["id"].clone();
+    let chat = app.native("bot_conversation_create", json!({"bot_id": bot}))["conversation_id"].clone();
+    let shown = app.web(Method::POST, "/api/chat/slash-commands/execute", json!({"conversation_id": chat, "input": "/skills", "locale": "zh-Hans"}));
+    let rows = shown["output"].as_str().unwrap();
+    assert!(rows.starts_with("沟通\n• 文字润色") && rows.contains("\n\n开发与工具\n• 软件测试  (test-software)") && rows.lines().count() == 5, "{rows}");
+}
+
+/// Other tools keep their Skills in folders of a project. Nola shows them switched off, next to its own. The Mac app once noted
+/// with a copy whether one is on, and a Bot may hold the path.
+#[test]
+fn real_skills_in_project_folders_are_offered_e2e() {
+    let app = App::new();
+    let work = app.suite.workspace_root.clone();
+    let write = |folder: &str, name: &str| {
+        std::fs::create_dir_all(work.join(folder)).unwrap();
+        std::fs::write(work.join(folder).join("SKILL.md"), format!("---\nname: {name}\ndescription: From {folder}\n---\nDo it.")).unwrap();
+    };
+    write(".nola/skills/release", "release");
+    write(".claude/skills/changelog", "changelog");
+    write(".agents/skills/release", "release");
+    write("skills/debugging", "debugging");
+    write(".codex/skills/old notes", "old notes");
+    let noted = work.join(".codex/skills/old notes/SKILL.md");
+    app.store.put_module_record("skill", "noted", &json!({"id": format!("workspace:skill:{}", noted.display()), "source": "user", "display_name": "old notes", "summary": "",
+        "instructions_ref": url::Url::from_file_path(&noted).unwrap().as_str(), "instructions_text": "A copy", "enabled": true, "revision": 1, "created_at_ms": 1, "updated_at_ms": 1})).unwrap();
+
+    let all = || app.native("skill", json!({"command": {"type": "library"}}))["skills"].as_array().unwrap().clone();
+    let one = |id: &str| { let mut found: Vec<_> = all().into_iter().filter(|row| row["id"] == id || row["name"] == id).collect(); assert_eq!(found.len(), 1, "{found:#?}"); found.remove(0) };
+    let on = |id: &str| one(id)["enabled"] == true;
+    assert_eq!((on("release"), on("changelog"), on("old notes"), on("debugging")), (true, false, true, true));
+    assert!(one("release")["path"].as_str().unwrap().contains(".nola") && one("debugging")["source"] == "builtin");
+    assert!(one("changelog")["category"] == "custom" && one("changelog")["body"].is_null());
+
+    app.native("skill", json!({"command": {"type": "set_enabled", "id": "changelog", "enabled": true}}));
+    app.native("skill", json!({"command": {"type": "set_enabled", "id": "old notes", "enabled": false}}));
+    assert_eq!((on("release"), on("changelog"), on("old notes"), on("debugging")), (true, true, false, true));
+    let page = app.web(Method::GET, "/api/agent/settings?view=capabilities", Value::Null);
+    let seen = page["skills"].as_array().unwrap().iter().find(|row| row["id"] == "changelog").unwrap();
+    assert!(seen["enabled"] == true && seen["content"].as_str().unwrap().contains("Do it."), "{seen}");
+
+    app.native("skill", json!({"command": {"type": "set_enabled", "id": "old notes", "enabled": true}}));
+    let held = format!("workspace:skill:{}", noted.display());
+    let bot = app.native("bot_upsert", json!({"name": "Writer", "workspace_path": work, "capabilities": {"skills": [held]}}))["bot"]["id"].clone();
+    let chat = app.native("bot_conversation_create", json!({"bot_id": bot}))["conversation_id"].clone();
+    let shown = app.web(Method::POST, "/api/chat/slash-commands/execute", json!({"conversation_id": chat, "input": "/skills", "locale": "en"}));
+    assert!(shown["output"].as_str().unwrap().starts_with("• old notes"), "{shown}");
+}
+
+/// A Skill brings its own programs. The model gets their folder from `skill_load`, and the document that they write is real.
+#[test]
+fn real_shipped_skill_writes_a_word_document_e2e() {
+    use std::io::{BufRead, Write};
+    // The sandbox of the shell has a /tmp of its own.
+    let app = App::with(tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap());
+    let home = app._root.path().canonicalize().unwrap();
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    app.models_at(&format!("http://{}/v1", server.server_addr().to_ip().unwrap()), [64_000, 64_000]);
+    let told = std::sync::Arc::new(std::sync::Mutex::new((Vec::<String>::new(), String::new())));
+    let kept = told.clone();
+    std::thread::spawn(move || for mut request in server.incoming_requests() {
+        let body: Value = serde_json::from_reader(request.as_reader()).unwrap_or_default();
+        let results: Vec<String> = body["messages"].as_array().into_iter().flatten().filter(|row| row["role"] == "tool")
+            .map(|row| row["content"].as_str().map_or_else(|| row["content"].to_string(), str::to_owned)).collect();
+        let folder = |at: usize| results[at].split_once("\"base_directory\":").and_then(|(_, rest)| rest.split('"').nth(1)).unwrap_or("nowhere").to_owned();
+        let call = match results.len() {
+            0 => Some(("skill_load", json!({"name": "word-document-authoring"}))),
+            1 => Some(("write_file", json!({"path": "pilot.json", "content": json!({"title": "Ferry pilot", "blocks": [
+                {"type": "heading", "level": 1, "text": "Timing"}, {"type": "paragraph", "text": "Leave at 06:58."},
+                {"type": "table", "columns": ["Service", "Departure"], "rows": [["Trial", "06:58"]]},
+            ]}).to_string()}))),
+            2 => Some(("bash", json!({"command": format!("python3 \"{}/scripts/create_document.py\" --spec pilot.json --output pilot.docx", folder(0))}))),
+            3 => Some(("skill_load", json!({"name": "nature-writing"}))),
+            4 => Some(("read_file", json!({"path": format!("{}/../nature-shared/core/terminology-ledger.md", folder(3))}))),
+            _ => None,
+        };
+        *kept.lock().unwrap() = (results, body["messages"].to_string());
+        let (delta, end) = match call {
+            Some((name, args)) => (json!({"tool_calls": [{"index": 0, "id": nola_types::new_id(), "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}), "tool_calls"),
+            None => (json!({"content": "All done."}), "stop"),
+        };
+        let _ = request.respond(tiny_http::Response::from_string(format!(
+            "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"index": 0, "delta": delta, "finish_reason": end}]}),
+        )).with_header("Content-Type: text/event-stream".parse::<tiny_http::Header>().unwrap()));
+    });
+    let chat = app.native("create_conversation", json!({"title": "Ferry", "workspace_root": project}))["id"].as_str().unwrap().to_owned();
+    let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["run", "--json", "--host-request-stdin", "--session", &chat, "--db"]).arg(home.join("chat.db"))
+        .env("HOME", &home).current_dir(&app.suite.workspace_root)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut input = worker.stdin.take().unwrap();
+    writeln!(input, "{}", json!({"prompt": "Write it down", "submission_id": "ferry", "user_message_id": "ferry:user",
+        "assistant_message_id": "ferry:assistant", "connection_id": "shared", "model_id": "model-a", "permission_profile": "cautious"})).unwrap();
+    for line in std::io::BufReader::new(worker.stdout.take().unwrap()).lines() {
+        let event: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
+        if event["type"] == "permission_requested" {
+            writeln!(input, "{}", json!({"type": "permission_response", "request_id": event["request_id"], "decision": "allow_once"})).unwrap();
+        }
+    }
+    drop(input);
+    assert!(worker.wait().unwrap().success());
+    let (told, prompt) = told.lock().unwrap().clone();
+    assert!(prompt.contains("- word-document-authoring: Create or edit Word documents"), "the model does not know the Skill");
+    assert!(told[0].contains("\"workspace_root\"") && told[0].contains("python3 (standard library)") && !told[0].contains("localized"), "{}", told[0]);
+    assert!(told[2].contains("validated") && std::fs::read(project.join("pilot.docx")).unwrap().starts_with(b"PK"), "{told:#?}");
+    assert!(told[4].to_lowercase().contains("ledger"), "{}", told[4]);
 }
 
 /// Archiving on one device files the conversation away on all of them.

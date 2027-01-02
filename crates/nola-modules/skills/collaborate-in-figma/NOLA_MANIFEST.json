@@ -1,0 +1,12 @@
+{
+  "id": "collaborate-in-figma",
+  "summary": "Inspect, audit, prototype, or edit Figma designs and design systems",
+  "category": "design-presentations",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux"],
+  "optional_tools": ["tool_search", "browser", "read_file", "write_file", "bash"],
+  "runtime_dependencies": ["python3 (standard library)"],
+  "permissions": ["figma.read", "figma.write.confirm", "browser.session.confirm", "filesystem.write.confirm"],
+  "validation": ["scripts/audit_snapshot.py --validate-only", "changed node before-and-after comparison", "tool:read_file reopen the degraded Markdown advisory as the final validation when structured snapshot validation is unavailable"],
+  "recommended_handoffs": ["extract-image-text", "review-documents"]
+}

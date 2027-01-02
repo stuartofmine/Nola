@@ -1,0 +1,12 @@
+{
+  "id": "work-with-pdf",
+  "summary": "Read, create, transform, OCR, redact, or validate PDF files",
+  "category": "documents",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos"],
+  "required_tools": ["read_file", "write_file", "bash"],
+  "runtime_dependencies": ["swift", "macOS AppKit/CoreText/PDFKit frameworks"],
+  "permissions": ["filesystem.read", "filesystem.write.confirm", "pdf.irreversible.confirm"],
+  "validation": ["scripts/create_pdf_report.swift --validate-only", "changed-page render audit"],
+  "recommended_handoffs": ["review-documents", "extract-image-text"]
+}

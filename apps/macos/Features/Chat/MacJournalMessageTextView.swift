@@ -1735,7 +1735,7 @@ nonisolated struct MacJournalSkillHeaderValue: Equatable {
 
     init(skill: MacAssistantJournalMetadata.Skill, delivery: MacChatMessage.DeliveryState? = nil) {
         if case .inline(let name) = skill.display_name, !name.isEmpty, name != skill.skill_id { title = name }
-        else { title = MacBuiltInSkillID(rawValue: skill.skill_id)?.localizedTitle ?? skill.skill_id }
+        else { title = skill.skill_id }
         if skill.state == "running", let delivery, delivery != .running {
             state = delivery == .cancelled ? "cancelled" : "incomplete"
         } else { state = skill.state }

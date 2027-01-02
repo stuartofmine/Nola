@@ -1294,15 +1294,18 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         var items: [MacExtensionItem] = []
 
         let managed = String(localized: "mac.extensions.context.managed_host")
+        let categories = (object["skill_categories"]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            .flatMap { try? JSONDecoder().decode([AppleSkillCatalog.Kind].self, from: $0) } ?? []
         func appendItems(_ key: String, kind: MacExtensionItem.Kind) {
             guard let values = object[key] as? [[String: Any]] else { return }
             var occurrences: [String: Int] = [:]
             for (index, value) in values.enumerated() {
                 let identifier = (value["id"] as? String) ?? (value["server_id"] as? String)
-                let title = (value["display_name"] as? String) ?? (value["name"] as? String)
-                    ?? (value["title"] as? String) ?? identifier ?? "\(kind.title) \(index + 1)"
-                let detail = (value["description"] as? String) ?? (value["endpoint"] as? String)
-                    ?? (value["url"] as? String) ?? managed
+                let localized = value["localized"] as? [String: [String: String]]
+                let title = AppleSkillText.shown(localized, "display_name", fallback: (value["display_name"] as? String) ?? (value["name"] as? String)
+                    ?? (value["title"] as? String) ?? identifier ?? "\(kind.title) \(index + 1)")
+                let detail = AppleSkillText.shown(localized, "summary", fallback: (value["description"] as? String) ?? (value["endpoint"] as? String)
+                    ?? (value["url"] as? String) ?? managed)
                 let identity = identifier ?? title
                 let occurrence = occurrences[identity, default: 0]
                 occurrences[identity] = occurrence + 1
@@ -1311,7 +1314,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 items.append(MacExtensionItem(
                     id: "host:\(kind.rawValue):\(identity):\(occurrence)",
                     kind: kind, source: .connectedHost, title: title, detail: detail, path: nil,
-                    isEnabled: value["enabled"] as? Bool ?? true, mcpSummary: mcpSummary
+                    isEnabled: value["enabled"] as? Bool ?? true, mcpSummary: mcpSummary,
+                    skill: kind == .skill ? .init(id: identity, categoryID: value["category_id"] as? String, categories: categories) : nil
                 ))
             }
         }

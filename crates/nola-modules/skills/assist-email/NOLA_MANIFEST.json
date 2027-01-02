@@ -1,0 +1,12 @@
+{
+  "id": "assist-email",
+  "summary": "Search, summarize, draft, reply to, or send authorized email",
+  "category": "communication",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "optional_tools": ["tool_search", "read_file", "write_file", "bash"],
+  "runtime_dependencies": ["python3 (standard library)"],
+  "permissions": ["email.read", "email.draft", "email.send.confirm", "filesystem.write"],
+  "validation": ["scripts/compose_draft.py --validate-only", "provider message identifier after send"],
+  "recommended_handoffs": ["review-documents", "plan-schedule-tasks", "curate-knowledge-memory"]
+}

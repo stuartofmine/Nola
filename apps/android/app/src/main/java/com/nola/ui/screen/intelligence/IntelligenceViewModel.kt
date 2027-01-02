@@ -192,6 +192,13 @@ class IntelligenceViewModel @Inject constructor(
         memoryProfileDataStore.setSkillEnabled(memoryProfileDataStore.skillEditor(skill), enabled)
     }
 
+    fun resetSkill(skill: UploadedContent, snapshot: AndroidApplicationRuntime.SkillEditorSnapshot, onCommitted: () -> Unit) = mutateMcp(onCommitted = onCommitted) { pid ->
+        requireAccess(skill, pid, AgentCoreResourcePermission.EditContent)
+        memoryProfileDataStore.resetSkill(snapshot)
+    }
+
+    fun restoreBuiltInSkills() = mutateMcp(recordSave = false) { memoryProfileDataStore.restoreBuiltInSkills() }
+
     fun deleteSkill(skill: UploadedContent, snapshot: AndroidApplicationRuntime.SkillEditorSnapshot) = mutateMcp { pid ->
         requireAccess(skill, pid, AgentCoreResourcePermission.Delete)
         memoryProfileDataStore.deleteSkill(snapshot)

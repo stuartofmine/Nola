@@ -1,0 +1,11 @@
+{
+  "id": "install-open-source-model",
+  "summary": "Choose, download, start and test an open-source model that fits this computer",
+  "category": "workspace",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux"],
+  "required_tools": ["local_model_manage"],
+  "optional_tools": ["web_search", "web_fetch", "tool_search"],
+  "permissions": ["network.read", "filesystem.download.confirm", "model.runtime.start.confirm"],
+  "validation": ["a real answer from the running model"]
+}

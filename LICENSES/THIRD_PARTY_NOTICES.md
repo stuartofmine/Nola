@@ -31,7 +31,7 @@ Modified for Nola in `vendor/tiny_http`; see `LICENSE-MIT` and `LICENSE-APACHE` 
 ## nature-skills
 
 Source: https://github.com/Yuan1z0825/nature-skills, Apache License, Version 2.0.
-Adapted in `apps/macos/Resources/NolaBuiltInSkills.bundle`; see `nature-shared/LICENSE` and `nature-shared/NOTICE.txt` there.
+Adapted in `crates/nola-modules/skills`; see `nature-shared/LICENSE` and `nature-shared/NOTICE.txt` there.
 
 ## Mermaid
 

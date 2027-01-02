@@ -145,7 +145,6 @@ struct MacExtensionsCenterView: View {
                 guard await remoteHost.isConfigured() else { return nil }
                 return try await remoteHost.fetchExtensions(retry: retry)
             },
-            removedSkills: { requestedKinds.contains(.skill) ? try MacBuiltInSkillRegistry.hasRemovedSkills(store: store) : false },
             kinds: requestedKinds,
             useSharedCache: store === MacApplicationPort.shared,
             initialIncludeLocal: navigation.sourceFilter != .connectedHost,
@@ -204,10 +203,10 @@ struct MacExtensionsCenterView: View {
         } message: { item in
             if item.id.hasPrefix("managed-mcp:") {
                 Text(String(format: macExtensionsText("mac.extensions.remove_mcp.message", "Delete MCP server %1$@ from this Mac?"), item.title))
-            } else if item.installedSkillID != nil {
+            } else if item.skill != nil, item.source != .builtIn {
                 Text(String(format: macExtensionsText("mac.extensions.remove_skill.message", "Remove skill %1$@ from this Mac?"), item.title))
             } else {
-                Text(String(format: macExtensionsText("mac.extensions.remove.message", "Remove %1$@ from this Mac? You can restore built-in Skills later."), item.title))
+                Text(item.title + "\n" + AppleSkillWords(.current)("removeBuiltIn"))
             }
         }
         .sheet(isPresented: $isChromeManagerPresented) { MacChromeExtensionManagerView().frame(minWidth: 560, minHeight: 430) }
@@ -333,7 +332,7 @@ struct MacExtensionsCenterView: View {
                     Task {
                         do {
                             try await Task.detached(priority: .userInitiated) {
-                                try MacBuiltInSkillRegistry.restoreBuiltInSkills(store: store)
+                                try store.restoreBuiltInSkills()
                             }.value
                             refresh()
                         } catch {
@@ -342,7 +341,7 @@ struct MacExtensionsCenterView: View {
                     }
                 } label: {
                     Label(
-                        macExtensionsText("mac.extensions.action.reset", "Reset"),
+                        AppleSkillWords(.current)("restoreRemoved"),
                         systemImage: "arrow.uturn.backward.circle"
                     )
                 }
@@ -533,24 +532,12 @@ struct MacExtensionsCenterView: View {
 
     private func setEnabled(_ enabled: Bool, for item: MacExtensionItem) {
         let store = self.store
+        let folder = workspaceURL?.path
         Task {
             do {
                 let mutated = try await Task.detached(priority: .userInitiated) { () -> Bool in
-                    if let id = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
-                        try MacBuiltInSkillRegistry.setEnabled(enabled, for: id, store: store)
-                        return true
-                    } else if let id = item.coreSkillID ?? item.installedSkillID {
-                        guard let editor = try store.skillEditor(id), item.coreSkillID != nil || editor.record.gitHubSourceURL != nil else {
-                            throw MacExtensionsServiceError.contentUnavailable
-                        }
-                        _ = try store.setSkillEnabled(
-                            editor,
-                            enabled: enabled,
-                            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
-                        )
-                        return true
-                    } else if item.kind == .skill, item.source != .connectedHost {
-                        try MacLocalSkillActivationStore.setEnabled(enabled, itemID: item.id, store: store)
+                    if let skill = item.skill, item.source != .connectedHost {
+                        try store.setSkillEnabled(id: skill.id, enabled: enabled, workspace: folder)
                         return true
                     } else if item.kind == .mcp, item.source != .connectedHost {
                         try MacLocalMCPActivationStore.setEnabled(enabled, itemID: item.id, store: store)
@@ -587,19 +574,16 @@ struct MacExtensionsCenterView: View {
         pendingRemoval = nil
         let store = self.store
         let work: (@Sendable () async throws -> Void)? = {
-            if let id = item.installedSkillID {
+            if let id = item.skill?.recordID {
                 return {
                     try await Task.detached(priority: .userInitiated) {
-                        guard let editor = try store.skillEditor(id), editor.record.gitHubSourceURL != nil else { throw MacExtensionsServiceError.contentUnavailable }
+                        guard let editor = try store.skillEditor(id) else { throw MacExtensionsServiceError.contentUnavailable }
                         _ = try store.deleteUserSkill(editor, deletedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
                     }.value
                 }
             }
             if item.id.hasPrefix("managed-mcp:") {
                 return { _ = try await MacExtensionsService.shared.deleteManagedMCPServer(item, store: store) }
-            }
-            if let id = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
-                return { try await Task.detached(priority: .userInitiated) { try MacBuiltInSkillRegistry.remove(id, store: store) }.value }
             }
             return nil
         }()
@@ -616,33 +600,21 @@ struct MacExtensionsCenterView: View {
 
 struct MacExtensionCatalogSection: Identifiable, Equatable {
     let kind: MacExtensionItem.Kind
-    let functionalCategory: MacSkillFunctionalCategory?
+    let category: AppleSkillCatalog.Kind?
     let items: [MacExtensionItem]
 
-    var id: String { functionalCategory?.rawValue ?? kind.rawValue }
-    var title: String { functionalCategory?.localizedTitle ?? kind.title }
-    var symbol: String { functionalCategory?.symbol ?? kind.symbol }
+    var id: String { category?.id ?? kind.rawValue }
+    var title: String { category?.name ?? kind.title }
+    var symbol: String { category?.symbol ?? kind.symbol }
 }
 
 enum MacExtensionCatalog {
+    /// Skills by their kind, in the order of Core, and then everything else.
     static func sections(for items: [MacExtensionItem]) -> [MacExtensionCatalogSection] {
-        var skills: [MacSkillFunctionalCategory: [MacExtensionItem]] = [:]
-        var others: [MacExtensionItem.Kind: [MacExtensionItem]] = [:]
-        for item in items {
-            if item.kind == .skill {
-                let category = item.skillCategory ?? .custom
-                skills[category, default: []].append(item)
-            } else {
-                others[item.kind, default: []].append(item)
-            }
-        }
-        var sections = MacSkillFunctionalCategory.allCases.compactMap { category in
-            skills[category].map { MacExtensionCatalogSection(kind: .skill, functionalCategory: category, items: sorted($0)) }
-        }
-        sections.append(contentsOf: MacExtensionItem.Kind.allCases.compactMap { kind in
-            others[kind].map { MacExtensionCatalogSection(kind: kind, functionalCategory: nil, items: sorted($0)) }
-        })
-        return sections
+        let skills = Dictionary(grouping: items.filter { $0.kind == .skill }, by: { $0.skill?.position ?? 0 })
+        let others = Dictionary(grouping: items.filter { $0.kind != .skill }, by: \.kind)
+        return skills.keys.sorted().map { MacExtensionCatalogSection(kind: .skill, category: skills[$0]?.first?.skill?.category, items: sorted(skills[$0] ?? [])) }
+            + MacExtensionItem.Kind.allCases.compactMap { kind in others[kind].map { MacExtensionCatalogSection(kind: kind, category: nil, items: sorted($0)) } }
     }
 
     private static func sorted(_ items: [MacExtensionItem]) -> [MacExtensionItem] {
@@ -678,10 +650,9 @@ struct MacExtensionGallery: View {
 
     @ViewBuilder
     private func galleryContextMenu(for item: MacExtensionItem) -> some View {
-        let isPluginOwned = item.id.hasPrefix("plugin:") || item.id.hasPrefix("managed-mcp:plugin:")
-        if isPluginOwned {
+        if item.isPluginOwned {
             Text(String(localized: "plugin_origin_managed", defaultValue: "Managed by plugin"))
-        } else if item.source == .builtIn || item.installedSkillID != nil || item.id.hasPrefix("managed-mcp:") {
+        } else if item.skill?.recordID != nil || item.id.hasPrefix("managed-mcp:") {
             toggleEnabledButton(item)
             if item.id.hasPrefix("managed-mcp:"), let onEditMCP {
                 Button { onEditMCP(item) } label: {
@@ -740,17 +711,17 @@ struct MacExtensionGallery: View {
     }
 }
 
-private func macExtensionItemTint(_ item: MacExtensionItem, category: MacSkillFunctionalCategory?) -> Color {
+private func macExtensionItemTint(_ item: MacExtensionItem) -> Color {
     if item.source == .connectedHost { return .orange }
-    switch category {
-    case .documents: return .blue
-    case .dataAnalysis: return .green
-    case .designPresentations: return .pink
-    case .communication: return .cyan
-    case .planningAutomation: return .orange
-    case .knowledgeResearch: return .indigo
-    case .workspace: return .teal
-    case .custom, .none: return MacDesignColor.brand
+    switch item.skill?.category?.id {
+    case "documents": return .blue
+    case "data-analysis": return .green
+    case "design-presentations": return .pink
+    case "communication": return .cyan
+    case "planning-automation": return .orange
+    case "knowledge-research": return .indigo
+    case "workspace": return .teal
+    default: return MacDesignColor.brand
     }
 }
 
@@ -813,7 +784,7 @@ private struct MacExtensionGalleryCard: View {
             .accessibilityLabel(accessibleTitle)
             .accessibilityHint(macExtensionsText("mac.extensions.action.open_details", "Open details"))
             .accessibilityIdentifier("mac.extensions.details.\(item.id)")
-            if item.id.hasPrefix("plugin:") || item.id.hasPrefix("managed-mcp:plugin:") {
+            if item.isPluginOwned {
                 MacPluginOrigin(resourceID: item.id).padding(14)
             } else if let onEnabledChange {
                 Toggle(macExtensionsText("mac.extensions.metric.enabled", "Enabled"),
@@ -835,10 +806,9 @@ private struct MacExtensionGalleryCard: View {
         .onHover { hovering in withAnimation(.easeOut(duration: 0.16)) { isHovering = hovering } }
     }
 
-    private var skillCategory: MacSkillFunctionalCategory? { item.skillCategory }
-    private var cardSymbol: String { skillCategory?.symbol ?? item.kind.symbol }
-    private var categoryTitle: String { skillCategory?.localizedTitle ?? item.kind.title }
-    private var cardTint: Color { macExtensionItemTint(item, category: skillCategory) }
+    private var cardSymbol: String { item.skill?.category?.symbol ?? item.kind.symbol }
+    private var categoryTitle: String { item.skill?.category?.name ?? item.kind.title }
+    private var cardTint: Color { macExtensionItemTint(item) }
     private var sourceSymbol: String {
         switch item.source {
         case .builtIn: "shippingbox.fill"
@@ -1120,7 +1090,6 @@ private enum MacExtensionDocumentCache {
         let id: String
     }
     static var documents: [Key: MacExtensionDocument] = [:]
-    static var builtInOverrides: [Key: Bool] = [:]
 }
 
 private struct MacExtensionDetail: View {
@@ -1143,7 +1112,6 @@ private struct MacExtensionDetail: View {
     @State private var isLoading = false
     @State private var isSaving = false
     @State private var errorMessage: String?
-    @State private var hasBuiltInOverride: Bool
     @StateObject private var exitState = MacExtensionEditorExitState()
     @State private var showsSavedConfirmation = false
     @State private var feedbackID = UUID()
@@ -1172,7 +1140,6 @@ private struct MacExtensionDetail: View {
         _document = State(initialValue: cached)
         _draft = State(initialValue: cached?.content ?? "")
         _savedContent = State(initialValue: cached?.content ?? "")
-        _hasBuiltInOverride = State(initialValue: MacExtensionDocumentCache.builtInOverrides[key] ?? false)
     }
 
     private var hasUnsavedChanges: Bool {
@@ -1213,8 +1180,7 @@ private struct MacExtensionDetail: View {
                 Text(item.detail.isEmpty ? macExtensionsText("mac.extensions.detail.no_description", "No description provided.") : item.detail)
                     .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
                 Spacer()
-                if !(item.id.hasPrefix("plugin:") || item.id.hasPrefix("managed-mcp:plugin:")),
-                   item.source == .builtIn || (item.source != .connectedHost && (item.kind == .skill || item.kind == .mcp)) {
+                if !item.isPluginOwned, item.source != .connectedHost, item.kind == .skill || item.kind == .mcp {
                     HStack(spacing: 8) {
                         Text(item.isEnabled ? macExtensionsText("mac.extensions.status.enabled", "Enabled") : macExtensionsText("mac.extensions.status.disabled", "Disabled"))
                             .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
@@ -1255,9 +1221,8 @@ private struct MacExtensionDetail: View {
     }
 
     private var visibleErrorMessage: String? { errorMessage ?? externalErrorMessage }
-    private var skillCategory: MacSkillFunctionalCategory? { item.skillCategory }
-    private var detailSymbol: String { skillCategory?.symbol ?? item.kind.symbol }
-    private var detailTint: Color { macExtensionItemTint(item, category: skillCategory) }
+    private var detailSymbol: String { item.skill?.category?.symbol ?? item.kind.symbol }
+    private var detailTint: Color { macExtensionItemTint(item) }
 
     @ViewBuilder
     private var contentPanel: some View {
@@ -1282,24 +1247,26 @@ private struct MacExtensionDetail: View {
                     }
                     .font(.system(size: 9.5, weight: .medium)).frame(width: 116, alignment: .leading)
                     Spacer()
-                    Button(document.url.isFileURL ? macExtensionsText("mac.extensions.action.copy_path", "Copy Path") : String(localized: "Copy")) {
-                        NSPasteboard.general.clearContents()
-                        if !NSPasteboard.general.setString(document.url.isFileURL ? document.url.path : document.url.absoluteString, forType: .string) {
-                            errorMessage = String(localized: "Nola could not update the clipboard.")
+                    if let url = document.url {
+                        Button(url.isFileURL ? macExtensionsText("mac.extensions.action.copy_path", "Copy Path") : String(localized: "Copy")) {
+                            NSPasteboard.general.clearContents()
+                            if !NSPasteboard.general.setString(url.isFileURL ? url.path : url.absoluteString, forType: .string) {
+                                errorMessage = String(localized: "Nola could not update the clipboard.")
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        if !item.id.hasPrefix("managed-mcp:") {
+                            Button {
+                                NSWorkspace.shared.open(url, configuration: .init()) { _, error in
+                                    if let error { Task { @MainActor in errorMessage = error.localizedDescription } }
+                                }
+                            } label: { Label(macExtensionsText("mac.extensions.detail.open_externally", "Open Externally"), systemImage: "arrow.up.forward.app") }
+                            .buttonStyle(.borderless)
                         }
                     }
-                    .buttonStyle(.borderless)
-                    if !item.id.hasPrefix("managed-mcp:") {
-                        Button {
-                            NSWorkspace.shared.open(document.url, configuration: .init()) { _, error in
-                                if let error { Task { @MainActor in errorMessage = error.localizedDescription } }
-                            }
-                        } label: { Label(macExtensionsText("mac.extensions.detail.open_externally", "Open Externally"), systemImage: "arrow.up.forward.app") }
-                        .buttonStyle(.borderless)
-                    }
                     if document.isEditable {
-                        if item.source == .builtIn && hasBuiltInOverride {
-                            Button(macExtensionsText("mac.extensions.detail.restore_builtin", "Restore Built-in")) {
+                        if document.canReset {
+                            Button(AppleSkillWords(.current)("reset")) {
                                 requestExit { Task { await restoreBuiltInDocument() } }
                             }
                             .buttonStyle(.borderless).disabled(isSaving)
@@ -1338,7 +1305,7 @@ private struct MacExtensionDetail: View {
                 }
 
                 HStack {
-                    Text(document.url.isFileURL ? document.url.path : document.url.absoluteString).lineLimit(1).truncationMode(.middle)
+                    if let url = document.url { Text(url.isFileURL ? url.path : url.absoluteString).lineLimit(1).truncationMode(.middle) }
                     Spacer()
                     Text("\(draft.count.formatted()) \(macExtensionsText("mac.extensions.detail.characters", "characters"))")
                 }
@@ -1436,15 +1403,6 @@ private struct MacExtensionDetail: View {
             draft = loaded.content
             savedContent = loaded.content
             cache(loaded)
-            if let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
-                let store = self.store
-                let overridePresent = await Task.detached(priority: .userInitiated) {
-                    MacBuiltInSkillRegistry.hasOverride(for: skillID, store: store)
-                }.value
-                guard !Task.isCancelled else { return }
-                hasBuiltInOverride = overridePresent
-                MacExtensionDocumentCache.builtInOverrides[cacheKey] = overridePresent
-            }
         } catch {
             guard !Task.isCancelled, loadID == request else { return }
             if !hasUnsavedChanges { document = nil }
@@ -1466,10 +1424,6 @@ private struct MacExtensionDetail: View {
             if draft == submitted { draft = saved.content }
             savedContent = saved.content
             cache(saved)
-            if item.source == .builtIn {
-                hasBuiltInOverride = true
-                MacExtensionDocumentCache.builtInOverrides[cacheKey] = true
-            }
             onSaved()
             showsSavedConfirmation = true
             feedbackID = UUID()
@@ -1495,18 +1449,15 @@ private struct MacExtensionDetail: View {
     }
 
     private func restoreBuiltInDocument() async {
-        guard let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) else {
-            return
-        }
+        guard let id = item.skill?.recordID else { return }
         isSaving = true
         defer { isSaving = false }
         let store = self.store
         do {
             try await Task.detached(priority: .userInitiated) {
-                try MacBuiltInSkillRegistry.resetOverride(for: skillID, store: store)
-                try MacBuiltInSkillRegistry.synchronizeCatalog(store: store)
+                guard let editor = try store.skillEditor(id) else { throw MacExtensionsServiceError.contentUnavailable }
+                try store.resetBuiltInSkill(editor)
             }.value
-            hasBuiltInOverride = false
             onSaved()
             await loadDocument()
         } catch {

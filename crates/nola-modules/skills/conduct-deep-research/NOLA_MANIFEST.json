@@ -1,0 +1,13 @@
+{
+  "id": "conduct-deep-research",
+  "summary": "Conduct current, cited, cross-source web or academic research",
+  "category": "knowledge-research",
+  "source": {"project": "Nola", "license": "Apache-2.0"},
+  "platforms": ["macos", "windows", "linux", "ios", "android"],
+  "required_tools": ["web_search"],
+  "optional_tools": ["web_fetch", "read_file", "write_file", "append_file", "bash"],
+  "runtime_dependencies": ["python3 (standard library)"],
+  "permissions": ["network.required", "filesystem.read", "filesystem.write.confirm"],
+  "validation": ["scripts/validate_research.py", "citation-to-source support audit", "source independence and freshness audit"],
+  "recommended_handoffs": ["nature-reader", "nature-ref-verifier", "word-document-authoring", "powerpoint-presentation-authoring"]
+}
