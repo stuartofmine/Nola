@@ -206,6 +206,15 @@ pub fn is_protected_workspace_meta_path(path: &Path, workspace_root: &Path) -> O
     }
 }
 
+/// The folder of the Bot that works in this one: `.nola/bots/<name>`.
+fn bot_folder(workspace_root: &Path) -> Option<PathBuf> {
+    canonicalize_nearest_ancestor(workspace_root).ancestors().find(|folder| {
+        let above = folder.parent();
+        above.and_then(Path::file_name).is_some_and(|name| name == "bots")
+            && above.and_then(Path::parent).and_then(Path::file_name).is_some_and(|name| name == ".nola")
+    }).map(Path::to_path_buf)
+}
+
 /// Workspace-aware sensitivity check:
 /// - True system/secret markers (`.ssh`, `.env`, `.aws`, `.gnupg`, `id_rsa`, `.pem`, `.key`,
 ///   `vault.enc`, `.nola`, `/etc/shadow`, `Library/Keychains`, Nola DB/state) are ALWAYS checked
@@ -220,7 +229,12 @@ fn is_sensitive_path_in_workspace(
     workspace_root: &Path,
     tool_name: &str,
 ) -> Option<&'static str> {
-    if let Some(reason) = is_hard_sensitive_path(path) {
+    // A Bot works in a folder of its own inside the private one. What it keeps there is not private to it.
+    let own = bot_folder(workspace_root).and_then(|home| {
+        let path = resolve_canonical_path(workspace_root, path);
+        Some(path.strip_prefix(home).ok()?.to_string_lossy().into_owned())
+    });
+    if let Some(reason) = is_hard_sensitive_path(own.as_deref().unwrap_or(path)) {
         return Some(reason);
     }
     let raw = path.trim();
