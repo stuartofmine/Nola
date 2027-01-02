@@ -72,7 +72,7 @@ struct MacDataManagementView: View {
 
                     managementSection(
                         title: macDataText("mac.data.backup.title", "Backup and Restore"),
-                        description: macDataText("mac.data.backup.detail", "A JSON backup includes conversations, activity, automations, notifications, web sources, prompt templates, model parameters, and non-credential preferences."),
+                        description: macDataText("mac.data.backup.detail", "A JSON backup includes conversations, activity, automations, web sources, prompt templates, model parameters, and non-credential preferences."),
                         symbol: "arrow.triangle.2.circlepath",
                         tint: MacDesignColor.brand
                     ) {
@@ -216,7 +216,6 @@ struct MacDataManagementView: View {
             MacPageMetric(id: "data-conversations", LocalizedStringKey(macDataText("mac.data.metric.conversations", "Conversations")), value: "\(service.conversationCount)", symbol: "bubble.left.and.bubble.right", tint: .blue),
             MacPageMetric(id: "data-activity", LocalizedStringKey(macDataText("mac.data.metric.activity", "Activity")), value: "\(service.activityCount)", symbol: "waveform.path.ecg", tint: .cyan),
             MacPageMetric(id: "data-automations", LocalizedStringKey(macDataText("mac.data.metric.automations", "Automations")), value: "\(service.automationCount)", symbol: "clock.badge.checkmark", tint: .green),
-            MacPageMetric(id: "data-notifications", LocalizedStringKey(macDataText("mac.data.metric.notifications", "Notifications")), value: "\(service.notificationCount)", symbol: "bell", tint: .orange),
             MacPageMetric(id: "data-web-sources", LocalizedStringKey(macDataText("mac.data.metric.web_sources", "Web Sources")), value: "\(service.webSourceCount)", symbol: "network", tint: .indigo),
             MacPageMetric(id: "data-local-size", LocalizedStringKey(macDataText("mac.data.metric.local_data", "Local Data")), value: ByteCountFormatter.string(fromByteCount: service.dataSize, countStyle: .file), symbol: "internaldrive", tint: .purple),
         ]
@@ -262,7 +261,7 @@ struct MacDataManagementView: View {
     private func restoreSummary(_ pending: PendingRestore) -> String {
         let format = macDataText(
             "mac.data.restore.summary.format",
-            "Backup from %@ · %lld conversations · %lld activities · %lld automations · %lld notifications · %lld web sources. Restoring replaces these local collections and non-credential preferences; existing saved credentials are kept."
+            "Backup from %@ · %lld conversations · %lld activities · %lld automations · %lld web sources. Restoring replaces these local collections and non-credential preferences; existing saved credentials are kept."
         )
         return String(
             format: format,
@@ -270,7 +269,6 @@ struct MacDataManagementView: View {
             Int64(pending.preview.conversationCount),
             Int64(pending.preview.activityCount),
             Int64(pending.preview.automationCount),
-            Int64(pending.preview.notificationCount),
             Int64(pending.preview.webSourceCount)
         )
     }

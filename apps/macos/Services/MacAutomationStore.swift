@@ -378,7 +378,6 @@ final class MacAutomationStore {
     private let applicationPort: MacApplicationPort
     private let runtime: any MacLocalAgentRuntime
     private let executionEventObserver: ((MacLocalAgentEvent) -> Void)?
-    private let completionNotifier: (String, MacAutomationExecutionReceipt) async throws -> Void
     private let appEnvironment: MacAppEnvironment
     private let dataSourceRegistry: MacDataSourceRegistry
     private let platformDataService: MacPlatformDataService
@@ -390,7 +389,6 @@ final class MacAutomationStore {
         fileManager: FileManager = .default,
         appEnvironment: MacAppEnvironment = .shared,
         activityStore: MacActivityStore? = nil,
-        completionNotifier: ((String, MacAutomationExecutionReceipt) async throws -> Void)? = nil,
         dataSourceRegistry: MacDataSourceRegistry? = nil,
         platformDataService: MacPlatformDataService? = nil,
         webSourceStore: MacWebSourceStore? = nil,
@@ -427,9 +425,6 @@ final class MacAutomationStore {
         self.platformDataService = platformDataService ?? (dataSourceRegistry == nil ? .shared
             : MacPlatformDataService(registry: resolvedRegistry, startsPeriodicRefresh: false))
         self.injectedWebSourceStore = webSourceStore
-        self.completionNotifier = completionNotifier ?? { name, receipt in
-            try await MacRunNotificationService.shared.notifyAutomationCompletion(name: name, receipt: receipt)
-        }
         let overridesURL = appEnvironment.configDirectory.appendingPathComponent("built-in-skill-overrides", isDirectory: true)
         if allowDegradedStartup {
             do { try MacBuiltInSkillRegistry.synchronizeCatalog(overridesRootURL: overridesURL, store: self.skillCatalogClient) }
@@ -445,7 +440,7 @@ final class MacAutomationStore {
             try load()
         }
         refreshNextRuns()
-        Task { @MainActor [weak self] in await self?.recoverExecutionNotifications() }
+        Task { @MainActor [weak self] in await self?.settleInterruptedRuns() }
     }
 
     private init(degradedError: Error) {
@@ -463,7 +458,6 @@ final class MacAutomationStore {
         self.dataSourceRegistry = .shared
         self.platformDataService = .shared
         self.injectedWebSourceStore = nil
-        self.completionNotifier = { try await MacRunNotificationService.shared.notifyAutomationCompletion(name: $0, receipt: $1) }
         readFailure = degradedError.localizedDescription
         errorMessage = readFailure
     }
@@ -830,7 +824,6 @@ final class MacAutomationStore {
         }
         guard let receipt = reconcileBoundOccurrence(claim.id) else { return false }
         activityStore.recordAutomationRun(automation, startedAt: startedAt, receipt: receipt, logURL: logURL)
-        await deliverNotification(name: automation.name, receipt: receipt)
         return true
     }
 
@@ -962,17 +955,8 @@ final class MacAutomationStore {
         }
     }
 
-    func deliverNotification(name: String, receipt: MacAutomationExecutionReceipt) async {
-        do {
-            try await completionNotifier(name, receipt)
-            guard try automationClient.ackAutomationNotification(
-                occurrenceID: receipt.binding.occurrenceID, notificationID: receipt.notificationID,
-                deliveredAtMs: epochMilliseconds(Date())
-            ) else { throw CocoaError(.fileWriteUnknown) }
-        } catch { errorMessage = error.localizedDescription }
-    }
-
-    func recoverExecutionNotifications() async {
+    /// Runs that had not ended when Nola last stopped.
+    func settleInterruptedRuns() async {
         activityStore.synchronizeAutomationLogs(automations)
         do {
             var after: String?
@@ -983,7 +967,6 @@ final class MacAutomationStore {
                     guard let run = try automationClient.loadAutomationRun(id: occurrenceID) else { throw CocoaError(.fileReadNoSuchFile) }
                     let automation = automations.first(where: { $0.id.uuidString.lowercased() == run.automationID })
                     let observed = try automationClient.observeAutomationExecution(occurrenceID: occurrenceID)
-                    guard !observed.notificationDelivered else { continue }
                     if observed.binding == nil, run.status == "running" {
                         guard let until = run.leaseUntilMs, let worker = run.workerID, let token = run.leaseToken else {
                             errorMessage = "Automation occurrence \(run.id) has no complete worker lease; execution requires reconciliation."
@@ -1008,7 +991,6 @@ final class MacAutomationStore {
                     if let automation {
                         activityStore.recordAutomationRun(automation, startedAt: Date(timeIntervalSince1970: Double(run.startedAtMs ?? run.createdAtMs) / 1_000), receipt: receipt, logURL: nil)
                     }
-                    await deliverNotification(name: automation?.name ?? String(localized: "Automation"), receipt: receipt)
                 }
                 after = pending.last
             }

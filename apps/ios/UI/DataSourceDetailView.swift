@@ -205,9 +205,6 @@ struct DataSourceDetailView: View {
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
             Task {
-                if sourceType == .health {
-                    await container.healthDataSource?.invalidateSyncCache()
-                }
                 await refreshData()
             }
         }
@@ -217,7 +214,6 @@ struct DataSourceDetailView: View {
             Task { await refreshData() }
         }
         .refreshable {
-            if sourceType == .health { await container.healthDataSource?.invalidateSyncCache() }
             await refreshData()
         }
         .alert(
@@ -305,8 +301,7 @@ struct DataSourceDetailView: View {
                 container.healthDataSourceEnabled = true
                 await refreshData()
             case .ready, .stale, .error:
-                if sourceType == .health { await container.healthDataSource?.invalidateSyncCache() }
-                await refreshData()
+                    await refreshData()
             case .checking, .syncing, .unavailable:
                 break
             }

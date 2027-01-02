@@ -321,11 +321,7 @@ struct ScheduledActionRunDetailScreen: View {
             || run.fetchedContentBytes != nil
             || run.serverResultId?.isEmpty == false
             || run.modelUsed?.isEmpty == false
-        let hasNotifications = run.notificationSent != nil
-            || run.notificationError?.isEmpty == false
-            || run.resultEventId?.isEmpty == false
-        let hasRetry = run.shouldRetry != nil
-        if hasProcessing || hasNotifications || hasRetry {
+        if hasProcessing || run.shouldRetry != nil {
             Section {
                 DisclosureGroup(isExpanded: $showsTechnicalDetails) {
                     if let model = run.modelUsed?.takeUnlessEmpty {
@@ -351,19 +347,6 @@ struct ScheduledActionRunDetailScreen: View {
                     }
                     if let resultID = run.serverResultId?.takeUnlessEmpty {
                         LabeledContent(NSLocalizedString("scheduled.run_detail.processing.result_id", value: "Result ID", comment: "Run detail result ID label"), value: resultID)
-                            .textSelection(.enabled)
-                    }
-                    if let sent = run.notificationSent {
-                        LabeledContent(L10n.scheduledActionRunDetailLabelNotificationSent, value: sent ? L10n.yes : L10n.no)
-                    }
-                    if let notificationError = run.notificationError?.takeUnlessEmpty {
-                        Text(notificationError)
-                            .font(.callout)
-                            .foregroundStyle(DesignTokens.dangerColor)
-                            .textSelection(.enabled)
-                    }
-                    if let eventID = run.resultEventId?.takeUnlessEmpty {
-                        LabeledContent(L10n.scheduledActionRunDetailLabelEventID, value: eventID)
                             .textSelection(.enabled)
                     }
                     if let shouldRetry = run.shouldRetry {
@@ -421,45 +404,6 @@ struct ScheduledActionRunDetailScreen: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .textSelection(.enabled)
-                }
-            }
-        }
-    }
-
-    // Comment in English.
-
-    @ViewBuilder
-    private var notificationsSection: some View {
-        let hasSent = run.notificationSent != nil
-        let hasError = run.notificationError?.isEmpty == false
-        let hasEventId = run.resultEventId?.isEmpty == false
-        if hasSent || hasError || hasEventId {
-            Section(L10n.scheduledActionRunDetailSectionNotifications) {
-                if let sent = run.notificationSent {
-                    LabeledContent(L10n.scheduledActionRunDetailLabelNotificationSent, value: sent ? L10n.yes : L10n.no)
-                }
-                if let e = run.notificationError, !e.isEmpty {
-                    Text(e)
-                        .font(.callout)
-                        .foregroundColor(DesignTokens.dangerColor)
-                        .textSelection(.enabled)
-                }
-                if let id = run.resultEventId, !id.isEmpty {
-                    LabeledContent(L10n.scheduledActionRunDetailLabelEventID, value: id)
-                }
-            }
-        }
-    }
-
-    // Comment in English.
-
-    @ViewBuilder
-    private var retrySection: some View {
-        if let shouldRetry = run.shouldRetry {
-            Section(L10n.scheduledActionRunDetailSectionRetry) {
-                LabeledContent(L10n.scheduledActionRunDetailLabelRetryAllowed, value: shouldRetry ? L10n.yes : L10n.no)
-                if let retryCount = run.retryCount, retryCount > 0 {
-                    LabeledContent(L10n.scheduledActionRunDetailLabelRetryCount, value: L10n.format("scheduled_actions.run_detail.retry_count", retryCount))
                 }
             }
         }

@@ -46,7 +46,7 @@ struct IOSMainTabs: View {
     }
     @State private var chatModelSetup: ChatModelSetup?
     @State private var informationPath: [IOSWorkspaceDestination] = []
-    @State private var informationRequests: [IOSInformationNavigationRequest] = []
+    @State private var informationRequests: [IOSWorkspaceDestination] = []
     @State private var historySelection: IOSReadOnlyConversationHistory.Selection?
     @State private var requestedConversationID: UUID?
     // All chat and host pickers in this window share the reader's position.
@@ -76,29 +76,19 @@ struct IOSMainTabs: View {
                 select(.workspace)
             }
         }
-        .onReceive(container.$pendingNotificationDedupeKey) { newVal in
-            guard let key = newVal, !key.isEmpty else { return }
-            enqueueInformation(.records, notificationKey: key)
-            // Consume once so repeated identical pushes still trigger.
-            DispatchQueue.main.async {
-                container.pendingNotificationDedupeKey = nil
-            }
+        // A notice can open the app, so its chat may already wait here.
+        .onChange(of: AppleNotices.shared.opened, initial: true) { _, chat in
+            guard let chat else { return }
+            AppleNotices.shared.opened = nil
+            openConversation(chat)
         }
+        .background { IOSShownChat(chatManager: container.chatManager, isOpen: selectedTabRawValue == NolaTab.chat.rawValue) }
         .onReceive(NotificationCenter.default.publisher(for: .nolaOpenChatTab)) { note in
             if let exactID = note.object as? String {
-                if AppleActivityConversation.isAutomation(exactID) {
-                    historySelection = .init(id: exactID)
-                    return
-                }
-                guard let id = UUID(uuidString: exactID) else { return }
-                guard id.uuidString.caseInsensitiveCompare(exactID) == .orderedSame else {
-                    historySelection = .init(id: exactID)
-                    return
-                }
-                requestedConversationID = id
-            } else {
-                requestedConversationID = note.object as? UUID
+                openConversation(exactID)
+                return
             }
+            requestedConversationID = note.object as? UUID
             select(.chat)
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaOpenModelTab)) { note in
@@ -128,7 +118,7 @@ struct IOSMainTabs: View {
                 .environmentObject(container)
         }
         .sheet(item: $chatModelSetup) { request in
-            IOSWorkspaceManagementSheet(destination: .models, initialModelSection: request.section, notificationKey: nil,
+            IOSWorkspaceManagementSheet(destination: .models, initialModelSection: request.section,
                 onModelConfigured: { model in
                     guard chatModelSetup?.id == request.id,
                           request.owner == container.chatManager.currentConversationId else { return }
@@ -191,11 +181,20 @@ struct IOSMainTabs: View {
         )
     }
 
-    private func enqueueInformation(_ destination: IOSWorkspaceDestination, notificationKey: String? = nil) {
+    private func openConversation(_ exactID: String) {
+        // The chat page only holds chats that this phone began.
+        guard let id = UUID(uuidString: exactID) else {
+            historySelection = .init(id: exactID)
+            return
+        }
+        requestedConversationID = id
+        select(.chat)
+    }
+
+    private func enqueueInformation(_ destination: IOSWorkspaceDestination) {
         workspacePage = .information
         select(.workspace)
-        guard !informationRequests.contains(where: { $0.destination == destination && $0.notificationKey == notificationKey }) else { return }
-        informationRequests.append(IOSInformationNavigationRequest(destination: destination, notificationKey: notificationKey))
+        if !informationRequests.contains(destination) { informationRequests.append(destination) }
     }
 
     private func select(_ tab: NolaTab) {
@@ -226,6 +225,17 @@ enum NolaTab: String, Hashable, CaseIterable {
     }
 }
 
+/// Tells which chat is on the screen. Apart, so that a reply does not draw the tabs again.
+private struct IOSShownChat: View {
+    @ObservedObject var chatManager: ChatManager
+    let isOpen: Bool
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Color.clear.showsChat(isOpen && scenePhase == .active ? chatManager.currentConversationId?.uuidString : nil)
+    }
+}
+
 enum IOSWorkspacePage: String, CaseIterable {
     case activity, information
     var title: String {
@@ -238,7 +248,7 @@ enum IOSWorkspacePage: String, CaseIterable {
 private struct IOSWorkspaceRoot: View {
     @Binding var page: IOSWorkspacePage
     @Binding var path: [IOSWorkspaceDestination]
-    @Binding var requests: [IOSInformationNavigationRequest]
+    @Binding var requests: [IOSWorkspaceDestination]
     @State private var visited = Set<IOSWorkspacePage>()
 
     var body: some View {

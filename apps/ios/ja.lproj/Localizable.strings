@@ -164,8 +164,6 @@
 "settings.enable_notifications" = "通知を有効にする";
 "settings.enable_step_reminders" = "歩数リマインダーを有効にする";
 "settings.calendar_notifications.aggregate.title" = "リマインド期間内のカレンダー通知をまとめる";
-"notification.calendar.aggregate.title_format" = "リマインド期間内にカレンダー予定が %d 件あります";
-"notification.calendar.aggregate.body_format" = "内容: %@";
 "settings.export_data" = "データをエクスポート";
 "settings.local_data_size" = "ローカルデータサイズ";
 "settings.model" = "モデル";
@@ -386,14 +384,6 @@
 "url_fetcher.format.html_found" = "HTML形式で解析、%d 件のイベントを抽出しました";
 
 /* AUTOGEN: UI hardcoded → localized */
-"autogen.NotificationDetailView.28ff5ffe" = "ヘルス";
-"autogen.NotificationDetailView.1a26edf9" = "その他";
-"autogen.NotificationDetailView.640e8fc4" = "スケジュールされたアクション（URL）";
-"autogen.NotificationDetailView.2a4a4de8" = "手動";
-"autogen.NotificationDetailView.81944e48" = "リマインダー";
-"autogen.NotificationDetailView.b6f9b4bd" = "債務／ローン";
-"autogen.NotificationDetailView.25999591" = "誕生日リマインダー";
-"autogen.NotificationDetailView.ec7b537e" = "カスタムタスク";
 "autogen.ModelDownloadView.e0dab22b" = "ダウンロード失敗";
 "autogen.ModelDownloadView.238c0cc1" = "モデルの削除に失敗しました";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource が有効になりました";
@@ -447,44 +437,12 @@
 "chat.composer.remove_attachment" = "添付ファイルを削除";
 "chat.composer.stop_generation" = "生成を停止";
 "autogen.DataSources.33b55947" = "数据源统计";
-"autogen.HealthDataSource.5609f5e3" = "平均歩数が低めです。健康を維持するために日常の活動量を増やしましょう。1日あたり7,000〜10,000歩を目安にしてください。食後の散歩や階段の利用、少し遠くに駐車するなどで歩数を増やせます。";
-"autogen.HealthDataSource.f4335811" = "歩数：平均 %d 歩/日";
-"autogen.HealthDataSource.6c1f3d50" = "平均歩数は概ね基準に達していますが、さらに改善の余地があります。現状を維持しつつ適度に活動量を増やしてください。";
-"autogen.HealthDataSource.b4cd805d" = "良好です！平均歩数は健康基準に近づいています。この活動レベルを維持すると心血管の健康維持に役立ちます。";
-"autogen.HealthDataSource.7eaff2a0" = "素晴らしい！平均歩数は推奨基準を上回っています。活動量が十分です。続けてください！";
-"autogen.HealthDataSource.06fb0a82" = "平均心拍数：%d 回/分";
-"autogen.HealthDataSource.9856f308" = "平均心拍数が低めです。運動習慣がある方やアスリートの場合は正常なことがありますが、そうでない場合は医師に相談してください。";
-"autogen.HealthDataSource.fe09efe7" = "平均心拍数が高めです。ストレスや不安などの要因に注意し、必要なら医師に相談してください。";
-"autogen.HealthDataSource.eba7d4ca" = "平均心拍数は健康範囲内で、心血管の状態は良好です。";
-"autogen.HealthDataSource.7ab5bb3c" = "睡眠：平均 %.1f 時間/日";
-"autogen.HealthDataSource.71634d69" = "平均睡眠時間が著しく不足しています。長期の睡眠不足は免疫力、記憶、情緒に影響します。就寝習慣を見直し、毎晩少なくとも7時間の睡眠を確保してください。";
-"autogen.HealthDataSource.ad7e29fa" = "平均睡眠時間がやや不足しています。成人は毎晩7〜9時間が理想ですので、睡眠時間を適度に増やすことをお勧めします。";
-"autogen.HealthDataSource.1bdf2fda" = "良好です！睡眠時間は十分で、これは健康にとって非常に重要です。規則的な睡眠習慣を維持してください。";
-"autogen.HealthDataSource.769d2c90" = "睡眠時間が長めです。倦怠感や過度の眠気がある場合は、潜在的な健康問題を除外するため医師に相談してください。";
-"autogen.HealthDataSource.c72bfab1" = "最近の運動：%@ %d 分";
-"autogen.HealthDataSource.1afa6cc5" = "良い習慣です！定期的な運動は健康に非常に有益です。週に少なくとも3〜5回、1回あたり30分以上の運動を推奨します。";
-"autogen.HealthDataSource.0be8f3b7" = "良い出発です！徐々に運動時間を増やし、1回あたり最低30分を目標にしてください。";
 "autogen.HealthDataSource.8eb2fcd6" = "ランニング";
 "autogen.HealthDataSource.191f5b40" = "歩行";
 "autogen.HealthDataSource.596c5a92" = "サイクリング";
 "autogen.HealthDataSource.9e5ab613" = "ヨガ";
 "autogen.HealthDataSource.b66f447b" = "水泳";
 "autogen.HealthDataSource.a3350811" = "エクササイズ";
-"autogen.NotificationService.f93b1b1c" = "重複通知をスキップ";
-"autogen.NotificationService.78d2e66d" = "1日の通知上限に達しました";
-"autogen.NotificationService.7d112e59" = "通知を送信しました";
-"autogen.NotificationService.337bdb4b" = "重複した定時通知をスキップ";
-"autogen.NotificationService.ac4ec9aa" = "通知をキャンセルしました";
-"autogen.NotificationService.cbd8dc66" = "通知カテゴリを設定しました";
-"autogen.NotificationService.24221727" = "🚨 Nola 重要なリマインダー";
-"autogen.NotificationService.b92a5a6b" = "💡 Nola リマインダー";
-"autogen.NotificationService.cd639880" = "📋 Nola 通知";
-"autogen.NotificationService.2a8dbcfb" = "打开日历";
-"autogen.NotificationService.d84129b8" = "忽略";
-"autogen.NotificationService.766ccd69" = "打开提醒事项";
-"autogen.NotificationService.ed2cc287" = "添加到日历";
-"autogen.NotificationService.c69a9153" = "稍后提醒";
-"autogen.NotificationService.cb63c62e" = "知道了";
 "autogen.ScheduledTimeParser.2d4817f7" = "08：30";
 "autogen.ScheduledTimeParser.e05453c8" = "下午11:31";
 "autogen.ScheduledTimeParser.b9ccd93e" = "上午 9:05";
@@ -557,7 +515,6 @@
 "autogen.Scheduler.3f737a0e" = "后台任务启动";
 "autogen.Scheduler.6709783d" = "后台任务时间不足，提前终止";
 "autogen.Scheduler.176d4835" = "タスクは期限切れのため、実行をスキップします";
-"autogen.Scheduler.d5152143" = "后台任务准备执行";
 "autogen.Scheduler.c9e93c9b" = "后台任务完成";
 "autogen.Scheduler.3a8e3c6a" = "后台任务失败";
 "autogen.Scheduler.ed22106a" = "后台处理任务启动";
@@ -566,15 +523,11 @@
 "autogen.Scheduler.7704a080" = "タスクのトリガーが早すぎます。実行時刻まで待機します";
 "autogen.Scheduler.1c5c5747" = "后台处理任务准备执行 scheduled URL actions";
 "autogen.Scheduler.1c099943" = "后台处理任务完成";
-"autogen.Scheduler.7cb0753d" = "ProcessedEvent の保存に失敗しました";
-"autogen.Scheduler.410abcf5" = "サイレント時間：定時 URL ソースのみ取得し、レポート通知は生成しません";
 "autogen.Scheduler.9f973728" = "定時 URL ソースの取得に失敗しました";
 "autogen.Scheduler.1118cd82" = "定時 URL ソースにイベントがなく、レポートをスキップします";
 "autogen.Scheduler.43565123" = "定時アクションの結果を Journal として保存しました";
 "autogen.Scheduler.7db6318f" = "Journal の保存に失敗しました";
 "autogen.Scheduler.04a28c8c" = "(利用可能な要約はありません)";
-"autogen.Scheduler.f7c89d47" = "定時 URL レポートはスロットリング期間内で既に送信されています。スキップします";
-"autogen.Scheduler.b6c248fa" = "定時アクションレポートイベントの保存に失敗しました";
 "autogen.Scheduler.9046455a" = "定時 URL レポート通知を送信しました";
 "autogen.Scheduler.1876ea54" = "定時 URL レポートの生成に失敗しました";
 
@@ -680,10 +633,8 @@
 "scheduled_actions.run_reason.server_processing" = "サーバー処理: タスクが開始されました";
 "url_sources.local_source.folder_desc" = "ローカルフォルダー: %@";
 "url_sources.local_source.file_desc" = "ローカルファイル: %@";
-"notification.detail.source.calendar" = "カレンダー";
 
 /* Added for direct Swift localization references */
-"autogen.NotificationService.scheduled" = "予定済み";
 "chars" = "文字";
 "chat.bubble.archived_to_session" = "セッションメモリにアーカイブ済み";
 "chat.host_tool.args" = "引数";
@@ -703,9 +654,7 @@
 "chat.host_tool.status.succeeded" = "完了";
 "common.frequency.daily" = "毎日";
 "common.frequency.weekly" = "毎週";
-"common.no.zh" = "いいえ";
 "common.retry" = "再試行";
-"common.yes.zh" = "はい";
 "data_source.capability.chat_context" = "チャットコンテキストに追加可能";
 "data_source.capability.local_only" = "ローカル優先";
 "data_source.capability.notification" = "結果を通知可能";
@@ -751,27 +700,6 @@
 "model.parameters.output" = "出力制御";
 "model.parameters.presence_penalty" = "存在ペナルティ";
 "model.parameters.repetition_penalty" = "反復ペナルティ";
-"notification.detail.field.created_at" = "作成日時";
-"notification.detail.field.dedupe_key" = "重複排除キー";
-"notification.detail.field.delivered_at" = "配信日時";
-"notification.detail.field.read" = "既読";
-"notification.detail.field.request_id" = "リクエスト ID";
-"notification.detail.field.retry_count" = "再試行回数";
-"notification.detail.field.sent_at" = "送信日時";
-"notification.detail.field.source" = "ソース";
-"notification.detail.field.status" = "状態";
-"notification.detail.field.user_action" = "ユーザー操作";
-"notification.detail.record.title" = "通知レコード";
-"notification.detail.run.field.action" = "アクション";
-"notification.detail.run.field.details" = "実行詳細";
-"notification.detail.run.field.error" = "エラー";
-"notification.detail.run.field.events_count" = "イベント数";
-"notification.detail.run.field.failure_reason" = "失敗理由";
-"notification.detail.run.field.finished_at" = "終了";
-"notification.detail.run.field.reason" = "理由コード";
-"notification.detail.run.field.result" = "結果";
-"notification.detail.run.field.started_at" = "開始";
-"notification.detail.run.title" = "関連する実行レコード";
 "privacy.disclosure.intro" = "Nola はオープンソースでローカル優先です。データはデフォルトでこのデバイスに保存されます。";
 "privacy.disclosure.nav.title" = "プライバシー";
 "privacy.disclosure.principle.1" = "チャット履歴と設定はデフォルトでローカルに残ります。";
@@ -1026,14 +954,7 @@
 "Cached Content" = "キャッシュ内容";
 "Refreshing" = "更新中";
 "Enable %@" = "%@を有効にする";
-"settings.notifications.status.updating" = "権限を確認中…";
-"settings.notifications.status.disabled" = "Nola でオフ";
-"settings.notifications.status.ready" = "iOS で許可済み";
-"settings.notifications.status.denied" = "iOS 設定でブロック中";
-"settings.notifications.status.not_determined" = "権限は未要求";
-"settings.notifications.status.unavailable" = "権限を確認できません";
 "settings.notifications.permission_denied" = "通知は iOS でブロックされています。後で設定から許可できます。";
-"settings.notifications.permission_failed" = "通知権限を更新できませんでした：%@";
 "scheduled.filter.empty.title" = "一致するオートメーションはありません";
 "scheduled.filter.empty.detail" = "別の名前または状態で絞り込んでください。";
 "scheduled.filter.reset" = "フィルターをリセット";
@@ -1103,12 +1024,6 @@
 "scheduled.runs.filter.results" = "%d/%d";
 "scheduled.run_detail.overview.title" = "実行概要";
 "scheduled.run_detail.technical.title" = "技術詳細";
-"notifications.source.calendar" = "カレンダー";
-"notifications.source.reminder" = "リマインダー";
-"notifications.source.web" = "ウェブ";
-"notifications.source.health" = "ヘルスケア";
-"notifications.source.contact" = "連絡先";
-"notifications.source.system" = "システム";
 "scheduled.actions.toggle.accessibility" = "%@を有効にする";
 "scheduled_actions.journal.storage_unavailable" = "ローカルの結果ストレージを利用できません。";
 "scheduled_actions.journal.not_found" = "この実行結果は利用できなくなりました。";
@@ -1166,13 +1081,6 @@
 "System Access" = "システムアクセス";
 "Skills and MCP" = "Skills と MCP";
 "Diagnostics" = "診断";
-"notifications.load_failed.title" = "通知を読み込めませんでした";
-"notifications.empty.all.title" = "通知はまだありません";
-"notifications.empty.unread.title" = "未読の通知はありません";
-"notifications.empty.unread.message" = "すべて確認済みです。";
-"notifications.empty.search.title" = "一致する通知はありません";
-"notifications.empty.search.message" = "別のキーワードを試すか、検索をクリアしてください。";
-"notifications.empty.search.clear" = "検索をクリア";
 
 /* Conversation execution, permissions, model editing, and learning feedback */
 "Fast, compact, and suitable for lightweight conversations." = "高速かつ軽量で、短い日常会話に適しています。";
@@ -1199,7 +1107,6 @@
 "model.parameters.repetition_penalty.hint" = "ローカル推論での繰り返しを制御します。";
 "scheduled.runs.load_failed" = "実行履歴は一時的に利用できません";
 "scheduled.runs.loading" = "実行履歴を読み込み中…";
-"settings.notifications.frequency" = "通知頻度";
 
 "model.download.context_format" = "%@ コンテキスト";
 "model.download.runtime_memory_format" = "64K時 約%@";
@@ -1612,21 +1519,16 @@
 "Delegated" = "委任済み";
 "Model request failed" = "モデルリクエストに失敗しました";
 "Response stopped" = "応答を停止しました";
-"activity.agent" = "エージェント";
 "activity.all" = "すべて";
 "activity.loadMore" = "さらに読み込む";
 "activity.openSource" = "元の会話を開く";
-"activity.plan" = "計画";
 "activity.refresh" = "アクティビティを更新";
 "activity.result" = "結果";
 "activity.source" = "提供元";
 "activity.status.action_completed" = "操作完了";
-"activity.status.completed" = "完了";
 "activity.status.answered" = "回答済み";
 "activity.status.blocked" = "ブロック";
-"activity.status.cancelled" = "キャンセル済み";
 "activity.status.delegation_accepted" = "委任済み";
-"activity.status.failed" = "失敗";
 "activity.status.incomplete" = "未完了";
 "activity.status.queued" = "キュー済み";
 "activity.status.running" = "実行中";
@@ -2306,7 +2208,6 @@
 "model.parameters.compact_threshold_placeholder" = "自動 (85%)";
 "model.parameters.optional" = "任意";
 "tab.chat" = "チャット";
-"memory.title" = "メモリ";
 "Icon" = "アイコン";
 "Update service unavailable" = "アップデートサービスは利用できません";
 "%@, icon could not be rendered" = "%@、アイコンを描画できませんでした";
@@ -2320,7 +2221,6 @@
 "context.field.document_named" = "ドキュメント: %@";
 "permission.error.denied" = "%@ の権限が拒否されました";
 "permission.error.request_failed" = "%@ の権限リクエストに失敗しました: %@";
-"health.workout.inactivity_reminder" = "%d 日間運動していません。健康維持のため、週に少なくとも 150 分の中強度の有酸素運動をおすすめします。";
 "agent.permission.child_task_rationale" = "サブタスク %@ が承認をリクエストしています\n%@";
 "model.downloader.insufficient_disk_space" = "ディスク容量が不足しています。少なくとも %@ が必要です。";
 "cloud.credential.error.unavailable" = "保存されたクラウド認証情報が利用できません。このモデルを再設定してください。";

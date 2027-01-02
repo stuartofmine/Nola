@@ -1629,30 +1629,6 @@ nonisolated final class MacApplicationPort:
         try executeList(AppleTypedCommand(type: "plugin_pages_list"), wrapperKeys: ["pages", "items", "plugin_pages"])
     }
 
-    func listCoreNotifications(unreadOnly: Bool = true, locale: String? = nil) throws -> [MacCoreNotificationItem] {
-        struct Payload: Encodable {
-            let type = "notifications_list"
-            let unread_only: Bool
-            let locale: String?
-            let limit: Int
-        }
-        struct Envelope: Decodable {
-            let items: [MacCoreNotificationItem]
-        }
-        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(
-            Payload(unread_only: unreadOnly, locale: locale, limit: 50)
-        ))
-        return try Self.makeDecoder().decode(Envelope.self, from: response).items
-    }
-
-    func markCoreNotificationRead(id: String?) throws {
-        if let id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let _: MacCanonicalJSONValue = try executeRPC("notifications_mark_read", ["id": id])
-        } else {
-            let _: MacCanonicalJSONValue = try executeRPC("notifications_mark_read", ["all": true])
-        }
-    }
-
     func readPluginPageDocument(id: String) throws -> MacPluginPageDocument {
         try executeRPC("plugin_page_read", ["id": id])
     }

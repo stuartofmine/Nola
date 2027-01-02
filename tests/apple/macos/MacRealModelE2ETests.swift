@@ -134,7 +134,6 @@ final class MacRealModelE2ETests: XCTestCase {
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: appEnv,
             activityStore: activityStore,
-            completionNotifier: { _, _ in },
             dataSourceRegistry: registry,
             webSourceStore: webStore,
             automationClient: port,
@@ -176,7 +175,6 @@ final class MacRealModelE2ETests: XCTestCase {
             modelApplication: port,
             workspaceFolders: MacWorkspaceFolders(defaults: bookmarkDefaults),
             activityStore: activityStore,
-            completionNotifier: { _, _, _ in },
             readinessIssue: { _ in nil }
         )
         let inspectorDependencies = MacInspectorDependencies(

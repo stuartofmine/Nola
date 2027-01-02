@@ -4,7 +4,6 @@
 
 import SwiftUI
 import CoreImage
-import UserNotifications
 import AppKit
 import Darwin
 import ServiceManagement
@@ -51,7 +50,7 @@ private func macL9(_ t: [String]) -> String {
     return idx < t.count ? t[idx] : (t.first ?? "")
 }
 
-private func macSettingsText(_ key: String, _ fallback: String) -> String {
+func macSettingsText(_ key: String, _ fallback: String) -> String {
     let keyed = Bundle.main.localizedString(forKey: key, value: nil, table: nil)
     guard keyed == key else { return keyed }
     let serverCenter = Bundle.main.localizedString(
@@ -163,7 +162,7 @@ final class NolaMacApplicationDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if !MacProcessRuntimePolicy.isRunningTests {
-            Task { await MacRunNotificationService.shared.startCoreNotificationPoller() }
+            AppleNotices.shared.start()
         }
         guard shouldManageBackgroundDockPolicy else { return }
         installWindowLifecycleObservers()
@@ -476,7 +475,6 @@ struct NolaMacApp: App {
                     : "development",
             ]
         )
-        UNUserNotificationCenter.current().delegate = MacNotificationRouter.shared
         let isVisualSnapshot = ProcessInfo.processInfo.environment["NOLA_CAPTURE_UI"] != nil
         if MacProcessRuntimePolicy.allowsStartupIntegrations,
            !isVisualSnapshot {
@@ -580,7 +578,6 @@ struct NolaMacApp: App {
         standardWindow("mac.window.diagnostics", id: "diagnostics-center", gated: false) { MacDiagnosticsCenterView() }
         standardWindow("mac.window.data_management", id: "data-management", minimum: MacWindowMetrics.utilityMinimum, defaultSize: MacWindowMetrics.utilityDefault) { MacDataManagementView() }
         standardWindow("mac.window.web_sources", id: "web-sources") { MacWebSourcesView() }
-        standardWindow("mac.window.notifications", id: "notification-center") { MacNotificationCenterView() }
         standardWindow("mac.window.model_test", id: "model-test") { MacModelTestView() }
 
         WindowGroup("mac.window.model_parameters", for: MacModelParametersRoute.self) { $route in
@@ -680,7 +677,6 @@ private struct NolaMacCommands: Commands {
             Button("System Access") { openWindow(id: "capability-center") }
             Divider()
             Button("mac.command.activity_center") { openWindow(id: "activity-center") }
-            Button("mac.command.notification_center") { openWindow(id: "notification-center") }
             Divider()
             Button("mac.command.runtime_diagnostics") { openWindow(id: "diagnostics-center") }
             Button("mac.window.model_test") { openWindow(id: "model-test") }
@@ -749,13 +745,6 @@ private enum MacSettingsGroup: String, CaseIterable, Identifiable {
     static let primary: [MacSettingsGroup] = [.application, .intelligence, .workspace]
 }
 
-enum MacNotificationAuthorizationPolicy {
-    static func isGranted(_ status: UNAuthorizationStatus) -> Bool {
-        switch status { case .authorized, .provisional, .ephemeral: true; default: false }
-    }
-    static func needsSystemSettings(_ status: UNAuthorizationStatus) -> Bool { status == .denied }
-}
-
 struct MacSettingsView: View {
     static let minimumWidth: CGFloat = 760
     @StateObject private var defaultChatModel = MacDefaultChatModelPresentation()
@@ -790,11 +779,6 @@ struct MacSettingsView: View {
     @State private var providerSummaryGeneration = 0
     @State private var providerSummaryTask: Task<Void, Never>?
     @State private var settingsError: String?
-    @State private var isUpdatingNotificationSettings = false
-    @State private var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
-    @State private var notificationFeedback: String?
-    @AppStorage(MacRunNotificationPreferenceKeys.agentCompletion) private var agentCompletionNotifications = true
-    @AppStorage(MacRunNotificationPreferenceKeys.notificationsEnabled) private var notificationsEnabled = true
     private let skipsAutomaticHostVerification: Bool
     private let initialCategory: String?
     private let openModels: ((String?) -> Void)?
@@ -809,9 +793,6 @@ struct MacSettingsView: View {
         self.openModels = openModels
         skipsAutomaticHostVerification = snapshotHostState != nil
     }
-    @AppStorage(MacRunNotificationPreferenceKeys.stepGuidance) private var stepGuidanceEnabled = true
-    @AppStorage(MacRunNotificationPreferenceKeys.aggregateCalendar) private var aggregateCalendarNotifications = true
-    @AppStorage(MacRunNotificationPreferenceKeys.frequency) private var notificationFrequency = "daily"
     @AppStorage(MacDebugLoggingConfiguration.enabledKey) private var debugLoggingEnabled = false
     @AppStorage(MacDebugLoggingConfiguration.levelKey) private var debugLoggingLevel = "debug"
     @Environment(\.openWindow) private var openWindow
@@ -924,7 +905,6 @@ struct MacSettingsView: View {
             if selectedCategory == .messaging, !skipsAutomaticHostVerification, !didVerifySavedHost {
                 await verifySavedHost()
             }
-            if selectedCategory == .notifications { await synchronizeNotificationAuthorization() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             guard selectedCategory == .providers else { return }; defaultChatModel.scheduleReload(); scheduleProviderSummaryRefresh()
@@ -1054,14 +1034,6 @@ struct MacSettingsView: View {
                 RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
                     .strokeBorder(border, lineWidth: lineWidth)
             }
-    }
-
-    private func iconBadge(_ systemName: String, color: Color, size: CGFloat = 28, fontSize: CGFloat = 14, radius: CGFloat = 8, fillOpacity: Double = 0.10) -> some View {
-        Image(systemName: systemName)
-            .font(.system(size: fontSize, weight: .semibold))
-            .foregroundStyle(color)
-            .frame(width: size, height: size)
-            .background(color.opacity(fillOpacity), in: RoundedRectangle(cornerRadius: radius))
     }
 
     private func reloadPreferences() {
@@ -1509,157 +1481,10 @@ struct MacSettingsView: View {
                 Button(macSettingsText("mac.settings.diagnostics.open", "Open Diagnostics")) { openWindow(id: "diagnostics-center") }.buttonStyle(MacActionButtonStyle())
             }
 
-        case .notifications: notificationSettingsSections
+        case .notifications: MacNoticeSections()
         }
     }
 
-    @ViewBuilder
-    private var notificationSettingsSections: some View {
-        Section(macSettingsText("mac.settings.category.notifications", "Notifications")) {
-            Text(macSettingsText("mac.settings.notifications.detail", "Nola can notify you when a long-running local or connected-host agent finishes while the app is in the background.")).font(.callout).foregroundStyle(.secondary)
-            notificationAuthorizationCard
-            if let notificationFeedback {
-                let needsSettings = MacNotificationAuthorizationPolicy.needsSystemSettings(notificationAuthorizationStatus)
-                MacInlineNotice(title: macSettingsText("mac.notifications.status.disabled", "Notifications disabled"), message: notificationFeedback, kind: .warning,
-                    actionTitle: needsSettings ? macSettingsText("mac.notifications.permission.settings", "Open Settings") : nil,
-                    action: needsSettings ? { openNotificationSystemSettings() } : nil, dismiss: { self.notificationFeedback = nil }).macDisclosureTransition()
-            }
-            Toggle(isOn: $notificationsEnabled) {
-                HStack(spacing: 8) {
-                    Text(macSettingsText("mac.settings.notifications.enable", "Enable notifications"))
-                    if isUpdatingNotificationSettings { ProgressView().controlSize(.small).accessibilityLabel(macSettingsText("mac.settings.notifications.updating", "Updating notification permission")) }
-                }
-            }.toggleStyle(.macSwitch).disabled(isUpdatingNotificationSettings)
-            .onChange(of: notificationsEnabled) { _, enabled in
-                guard !isUpdatingNotificationSettings else { return }
-                isUpdatingNotificationSettings = true
-                Task {
-                    let actual = await MacRunNotificationService.shared.setNotificationsEnabled(enabled)
-                    notificationsEnabled = actual; await refreshNotificationAuthorization()
-                    if enabled, !actual { notificationFeedback = notificationPermissionFailureMessage } else if !enabled { notificationFeedback = nil }
-                    isUpdatingNotificationSettings = false
-                }
-            }
-            Button(macSettingsText("mac.settings.notifications.test", "Send Test Notification")) {
-                Task {
-                    let sent = await MacRunNotificationService.shared.sendTestNotification(
-                        title: "Nola",
-                        body: macSettingsText("mac.settings.notifications.test_body", "Notifications are working properly.")
-                    )
-                    await refreshNotificationAuthorization()
-                    if sent { notificationFeedback = nil } else { notificationFeedback = notificationPermissionFailureMessage }
-                }
-            }
-            .buttonStyle(MacActionButtonStyle())
-            .disabled(!notificationsEnabled || isUpdatingNotificationSettings)
-        }
-        Section(macSettingsText("mac.settings.section.events", "Events")) {
-            Toggle(macSettingsText("mac.settings.notifications.agent_completion", "Agent completion notifications"), isOn: $agentCompletionNotifications)
-                .toggleStyle(.macSwitch).disabled(!notificationsEnabled)
-                .onChange(of: agentCompletionNotifications) { _, enabled in
-                    Task {
-                        let actual = await MacRunNotificationService.shared.setAgentCompletionEnabled(enabled)
-                        if actual != enabled { agentCompletionNotifications = actual; if enabled { notificationFeedback = notificationPermissionFailureMessage } }
-                        await refreshNotificationAuthorization()
-                    }
-                }
-            Toggle(macSettingsText("mac.settings.notifications.step_guidance", "Step guidance"), isOn: $stepGuidanceEnabled).toggleStyle(.macSwitch).disabled(!notificationsEnabled)
-            Toggle(macSettingsText("mac.settings.notifications.calendar", "Aggregate calendar notifications"), isOn: $aggregateCalendarNotifications).toggleStyle(.macSwitch).disabled(!notificationsEnabled)
-        }
-        Section(macSettingsText("mac.settings.section.delivery", "Delivery")) {
-            Picker(macSettingsText("mac.settings.notifications.frequency", "Notification frequency"), selection: $notificationFrequency) {
-                Text(macSettingsText("mac.settings.notifications.daily", "Daily")).tag("daily")
-                Text(macSettingsText("mac.settings.notifications.weekly", "Weekly")).tag("weekly")
-                Text(macSettingsText("mac.settings.notifications.immediate", "Immediate")).tag("immediate")
-            }.disabled(!notificationsEnabled)
-        }
-        Section(macSettingsText("mac.settings.section.related_tools", "Related Tools")) {
-            Button(macSettingsText("mac.settings.notifications.open_automations", "Open Automations")) {
-                MacMainChatNavigationHandoff.openSectionInMainWorkspace("automations", openWindow: openWindow, closeCallerSettingsWindow: true)
-            }.buttonStyle(MacActionButtonStyle())
-            Button(macSettingsText("mac.settings.notifications.open_activity", "Open Activity Center")) { openWindow(id: "activity-center") }.buttonStyle(MacActionButtonStyle())
-        }
-    }
-
-    private var notificationAuthorizationCard: some View {
-        let meta = notificationAuthorizationMeta
-        return HStack(spacing: 10) {
-            iconBadge(meta.symbol, color: meta.tint, size: 28, fontSize: 13, radius: MacDesignTokens.Radius.control)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(meta.title).font(.system(size: 12.5, weight: .semibold))
-                Text(meta.detail).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 12)
-            if isUpdatingNotificationSettings {
-                ProgressView().controlSize(.small)
-            } else if MacNotificationAuthorizationPolicy.needsSystemSettings(notificationAuthorizationStatus) {
-                Button(macSettingsText("mac.notifications.permission.settings", "Open Settings"), action: openNotificationSystemSettings)
-                    .buttonStyle(MacActionButtonStyle())
-                    .controlSize(.small)
-            }
-        }
-        .padding(10)
-        .background(meta.tint.opacity(0.055), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel))
-        .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel).stroke(meta.tint.opacity(0.14), lineWidth: 0.5) }
-        .animation(MacDesignTokens.Motion.responsive, value: notificationAuthorizationStatus.rawValue)
-    }
-
-    private var notificationAuthorizationMeta: (title: String, detail: String, symbol: String, tint: Color) {
-        switch notificationAuthorizationStatus {
-        case .authorized, .provisional, .ephemeral:
-            return (macSettingsText("mac.notifications.status.enabled", "Notifications enabled"),
-                    macSettingsText("mac.settings.notifications.permission_enabled_detail", "Nola can deliver selected events while the app is in the background."),
-                    "checkmark.circle.fill", .green)
-        case .denied:
-            return (macSettingsText("mac.notifications.status.disabled", "Notifications disabled"),
-                    macSettingsText("mac.settings.notifications.permission_denied_detail", "macOS is blocking delivery. Change the permission in System Settings to enable it."),
-                    "bell.slash.fill", .orange)
-        case .notDetermined:
-            return (macSettingsText("mac.notifications.status.unconfigured", "Notifications not configured"),
-                    macSettingsText("mac.settings.notifications.permission_not_requested_detail", "Turn on notifications below to request permission from macOS."),
-                    "bell.badge", MacDesignColor.brand)
-        @unknown default:
-            return (macSettingsText("mac.notifications.status.unavailable", "Notification status unavailable"),
-                    macSettingsText("mac.settings.notifications.permission_unknown_detail", "Nola could not read the current macOS notification permission."),
-                    "exclamationmark.triangle.fill", .secondary)
-        }
-    }
-
-    private var notificationPermissionFailureMessage: String {
-        if MacNotificationAuthorizationPolicy.needsSystemSettings(notificationAuthorizationStatus) {
-            return macSettingsText(
-                "mac.settings.notifications.permission_denied_feedback",
-                "macOS denied notification access. Event controls remain unavailable until permission is enabled in System Settings."
-            )
-        }
-        return macSettingsText(
-            "mac.settings.notifications.permission_failed_feedback",
-            "Nola could not enable notification delivery. No notification preference was applied."
-        )
-    }
-
-    private func refreshNotificationAuthorization() async {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        await MainActor.run {
-            notificationAuthorizationStatus = settings.authorizationStatus
-            if !MacNotificationAuthorizationPolicy.isGranted(settings.authorizationStatus) {
-                notificationsEnabled = false
-            }
-        }
-    }
-
-    private func synchronizeNotificationAuthorization() async {
-        isUpdatingNotificationSettings = true
-        await refreshNotificationAuthorization()
-        isUpdatingNotificationSettings = false
-    }
-
-    private func openNotificationSystemSettings() {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else {
-            return
-        }
-        NSWorkspace.shared.open(url)
-    }
 }
 
 struct MacSettingsDefaultChatModelSummary: View {

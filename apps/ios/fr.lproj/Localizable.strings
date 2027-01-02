@@ -59,8 +59,6 @@
 "settings.enable_notifications" = "Activer les notifications";
 "settings.enable_step_reminders" = "Activer les rappels de pas";
 "settings.calendar_notifications.aggregate.title" = "Regrouper les notifications calendrier sur la période de rappel";
-"notification.calendar.aggregate.title_format" = "%d événements calendrier dans votre période de rappel";
-"notification.calendar.aggregate.body_format" = "Inclut : %@";
 
 "urlsources.delete.title" = "Supprimer l’action";
 "urlsources.delete.cancel" = "Annuler";
@@ -404,14 +402,6 @@
 "url_fetcher.format.html_found" = "Analysé au format HTML, %d événements extraits";
 
 /* AUTOGEN: UI hardcoded → localized */
-"autogen.NotificationDetailView.28ff5ffe" = "Santé";
-"autogen.NotificationDetailView.1a26edf9" = "Autre";
-"autogen.NotificationDetailView.640e8fc4" = "Action planifiée (URL)";
-"autogen.NotificationDetailView.2a4a4de8" = "Manuel";
-"autogen.NotificationDetailView.81944e48" = "Rappel";
-"autogen.NotificationDetailView.b6f9b4bd" = "Dette / emprunt";
-"autogen.NotificationDetailView.25999591" = "Rappel d'anniversaire";
-"autogen.NotificationDetailView.ec7b537e" = "Tâche personnalisée";
 "autogen.ModelDownloadView.e0dab22b" = "Téléchargement échoué";
 "autogen.ModelDownloadView.238c0cc1" = "Échec de la suppression du modèle";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource activé";
@@ -465,44 +455,12 @@
 "chat.composer.remove_attachment" = "Retirer la pièce jointe";
 "chat.composer.stop_generation" = "Arrêter la génération";
 "autogen.DataSources.33b55947" = "Statistiques des sources de données";
-"autogen.HealthDataSource.5609f5e3" = "Votre moyenne quotidienne de pas est faible. Essayez d'augmenter votre activité quotidienne — visez au moins 7 000–10 000 pas par jour. Astuces : marcher après les repas, prendre les escaliers, se garer plus loin.";
-"autogen.HealthDataSource.f4335811" = "Pas : moyenne quotidienne %d pas";
-"autogen.HealthDataSource.6c1f3d50" = "Votre moyenne quotidienne de pas est acceptable mais peut être améliorée. Continuez et augmentez légèrement l'activité.";
-"autogen.HealthDataSource.b4cd805d" = "Bravo ! Votre moyenne quotidienne de pas approche les recommandations. Maintenir ce niveau aide la santé cardiovasculaire.";
-"autogen.HealthDataSource.7eaff2a0" = "Excellent ! Votre moyenne quotidienne dépasse les recommandations — continuez ainsi !";
-"autogen.HealthDataSource.06fb0a82" = "Rythme cardiaque moyen : %d bpm";
-"autogen.HealthDataSource.9856f308" = "Votre fréquence cardiaque moyenne est basse. Si vous êtes sportif, cela peut être normal; sinon, consultez un médecin.";
-"autogen.HealthDataSource.fe09efe7" = "Votre fréquence cardiaque moyenne est élevée. Surveillez le stress ou l'anxiété et consultez un médecin si nécessaire.";
-"autogen.HealthDataSource.eba7d4ca" = "Votre fréquence cardiaque moyenne est dans la plage normale — bon état cardiovasculaire.";
-"autogen.HealthDataSource.7ab5bb3c" = "Sommeil : moyenne quotidienne %.1f heures";
-"autogen.HealthDataSource.71634d69" = "Votre temps de sommeil moyen est insuffisant. Le manque de sommeil chronique affecte l'immunité, la mémoire et l'humeur. Essayez d'obtenir au moins 7 heures par nuit.";
-"autogen.HealthDataSource.ad7e29fa" = "Votre temps de sommeil est un peu insuffisant. Les adultes devraient viser 7–9 heures par nuit.";
-"autogen.HealthDataSource.1bdf2fda" = "Très bien ! Votre sommeil est suffisant. Maintenez des habitudes régulières.";
-"autogen.HealthDataSource.769d2c90" = "Votre temps de sommeil est long. Si vous vous sentez fatigué, consultez un médecin pour exclure des problèmes sous-jacents.";
-"autogen.HealthDataSource.c72bfab1" = "Dernier entraînement : %@ %d minutes";
-"autogen.HealthDataSource.1afa6cc5" = "Très bien ! Une routine régulière est bénéfique. Visez 3–5 séances par semaine d'au moins 30 minutes.";
-"autogen.HealthDataSource.0be8f3b7" = "Bon départ ! Augmentez progressivement la durée, visez au moins 30 minutes par session.";
 "autogen.HealthDataSource.8eb2fcd6" = "Course";
 "autogen.HealthDataSource.191f5b40" = "Marche";
 "autogen.HealthDataSource.596c5a92" = "Vélo";
 "autogen.HealthDataSource.9e5ab613" = "Yoga";
 "autogen.HealthDataSource.b66f447b" = "Natation";
 "autogen.HealthDataSource.a3350811" = "Exercice";
-"autogen.NotificationService.f93b1b1c" = "Ignorer les notifications dupliquées";
-"autogen.NotificationService.78d2e66d" = "Limite quotidienne de notifications atteinte";
-"autogen.NotificationService.7d112e59" = "Notification envoyée";
-"autogen.NotificationService.337bdb4b" = "Ignorer la notification programmée dupliquée";
-"autogen.NotificationService.ac4ec9aa" = "Notification annulée";
-"autogen.NotificationService.cbd8dc66" = "Catégorie de notification définie";
-"autogen.NotificationService.24221727" = "🚨 Rappel important Nola";
-"autogen.NotificationService.b92a5a6b" = "💡 Rappel Nola";
-"autogen.NotificationService.cd639880" = "📋 Notifications Nola";
-"autogen.NotificationService.2a8dbcfb" = "Ouvrir le calendrier";
-"autogen.NotificationService.d84129b8" = "Ignorer";
-"autogen.NotificationService.766ccd69" = "Ouvrir le rappel";
-"autogen.NotificationService.ed2cc287" = "Ajouter au calendrier";
-"autogen.NotificationService.c69a9153" = "Rappeler plus tard";
-"autogen.NotificationService.cb63c62e" = "Compris";
 "autogen.ScheduledTimeParser.2d4817f7" = "08：30";
 "autogen.ScheduledTimeParser.e05453c8" = "23:31";
 "autogen.ScheduledTimeParser.b9ccd93e" = "09:05";
@@ -576,7 +534,6 @@
 "autogen.Scheduler.3f737a0e" = "Tâche en arrière‑plan démarrée";
 "autogen.Scheduler.6709783d" = "Temps alloué insuffisant pour la tâche en arrière‑plan, terminaison anticipée";
 "autogen.Scheduler.176d4835" = "Tâche expirée, exécution sautée";
-"autogen.Scheduler.d5152143" = "Préparation de l'exécution de la tâche en arrière‑plan";
 "autogen.Scheduler.c9e93c9b" = "Tâche en arrière‑plan terminée";
 "autogen.Scheduler.3a8e3c6a" = "Tâche en arrière‑plan échouée";
 "autogen.Scheduler.ed22106a" = "Traitement en arrière‑plan démarré";
@@ -585,15 +542,11 @@
 "autogen.Scheduler.7704a080" = "Déclenchement du traitement trop précoce, en attente du moment prévu";
 "autogen.Scheduler.1c5c5747" = "Préparation du traitement en arrière‑plan pour exécuter les actions URL planifiées";
 "autogen.Scheduler.1c099943" = "Traitement en arrière‑plan terminé";
-"autogen.Scheduler.7cb0753d" = "Échec de l'enregistrement de ProcessedEvent";
-"autogen.Scheduler.410abcf5" = "Période silencieuse : seules les sources URL planifiées sont récupérées, pas de génération de rapport ni de notification";
 "autogen.Scheduler.9f973728" = "Échec de la récupération de la source URL planifiée";
 "autogen.Scheduler.1118cd82" = "Aucune entrée dans la source URL planifiée, rapport ignoré";
 "autogen.Scheduler.43565123" = "Le résultat de l'action planifiée a été enregistré comme Journal";
 "autogen.Scheduler.7db6318f" = "Échec de l'enregistrement du Journal";
 "autogen.Scheduler.04a28c8c" = "(Pas de résumé disponible)";
-"autogen.Scheduler.f7c89d47" = "Le rapport URL planifié a déjà été envoyé pendant la fenêtre de throttling, ignoré";
-"autogen.Scheduler.b6c248fa" = "Échec de l'enregistrement de l'événement de rapport de l'action planifiée";
 "autogen.Scheduler.9046455a" = "Notification de rapport URL planifié envoyée";
 "autogen.Scheduler.1876ea54" = "Échec de la génération du rapport URL planifié";
 
@@ -698,10 +651,8 @@
 "scheduled_actions.run_reason.server_processing" = "Traitement du serveur : la tâche a démarré";
 "url_sources.local_source.folder_desc" = "Dossier local : %@";
 "url_sources.local_source.file_desc" = "Fichier local : %@";
-"notification.detail.source.calendar" = "Calendrier";
 
 /* Added for direct Swift localization references */
-"autogen.NotificationService.scheduled" = "Planifié";
 "chars" = "caractères";
 "chat.bubble.archived_to_session" = "Archivé dans la mémoire de session";
 "chat.host_tool.args" = "Arguments";
@@ -721,9 +672,7 @@
 "chat.host_tool.status.succeeded" = "Terminé";
 "common.frequency.daily" = "Quotidien";
 "common.frequency.weekly" = "Hebdomadaire";
-"common.no.zh" = "Non";
 "common.retry" = "Réessayer";
-"common.yes.zh" = "Oui";
 "data_source.capability.chat_context" = "Peut rejoindre le contexte du chat";
 "data_source.capability.local_only" = "Local d’abord";
 "data_source.capability.notification" = "Peut notifier les résultats";
@@ -769,27 +718,6 @@
 "model.parameters.output" = "Contrôle de sortie";
 "model.parameters.presence_penalty" = "Pénalité de présence";
 "model.parameters.repetition_penalty" = "Pénalité de répétition";
-"notification.detail.field.created_at" = "Créé le";
-"notification.detail.field.dedupe_key" = "Clé de déduplication";
-"notification.detail.field.delivered_at" = "Livré le";
-"notification.detail.field.read" = "Lu";
-"notification.detail.field.request_id" = "ID de requête";
-"notification.detail.field.retry_count" = "Nombre de tentatives";
-"notification.detail.field.sent_at" = "Envoyé le";
-"notification.detail.field.source" = "Source";
-"notification.detail.field.status" = "État";
-"notification.detail.field.user_action" = "Action utilisateur";
-"notification.detail.record.title" = "Enregistrement de notification";
-"notification.detail.run.field.action" = "Action";
-"notification.detail.run.field.details" = "Détails d’exécution";
-"notification.detail.run.field.error" = "Erreur";
-"notification.detail.run.field.events_count" = "Nombre d’événements";
-"notification.detail.run.field.failure_reason" = "Raison de l’échec";
-"notification.detail.run.field.finished_at" = "Terminé";
-"notification.detail.run.field.reason" = "Code motif";
-"notification.detail.run.field.result" = "Résultat";
-"notification.detail.run.field.started_at" = "Démarré";
-"notification.detail.run.title" = "Enregistrement d’exécution associé";
 "privacy.disclosure.intro" = "Nola est open source et local-first. Les données sont stockées sur cet appareil par défaut.";
 "privacy.disclosure.nav.title" = "Confidentialité";
 "privacy.disclosure.principle.1" = "L’historique de chat et les réglages restent locaux par défaut.";
@@ -1044,14 +972,7 @@
 "Cached Content" = "Contenu en cache";
 "Refreshing" = "Actualisation";
 "Enable %@" = "Activer %@";
-"settings.notifications.status.updating" = "Vérification de l’autorisation…";
-"settings.notifications.status.disabled" = "Désactivées dans Nola";
-"settings.notifications.status.ready" = "Autorisées par iOS";
-"settings.notifications.status.denied" = "Bloquées dans les réglages iOS";
-"settings.notifications.status.not_determined" = "Autorisation non demandée";
-"settings.notifications.status.unavailable" = "Autorisation indisponible";
 "settings.notifications.permission_denied" = "Les notifications sont bloquées par iOS. Vous pourrez les autoriser plus tard dans Réglages.";
-"settings.notifications.permission_failed" = "Impossible de mettre à jour l’autorisation des notifications : %@";
 "scheduled.filter.empty.title" = "Aucune automatisation correspondante";
 "scheduled.filter.empty.detail" = "Essayez un autre nom ou filtre d’état.";
 "scheduled.filter.reset" = "Réinitialiser les filtres";
@@ -1121,12 +1042,6 @@
 "scheduled.runs.filter.results" = "%d sur %d";
 "scheduled.run_detail.overview.title" = "Aperçu de l’exécution";
 "scheduled.run_detail.technical.title" = "Détails techniques";
-"notifications.source.calendar" = "Calendrier";
-"notifications.source.reminder" = "Rappel";
-"notifications.source.web" = "Web";
-"notifications.source.health" = "Santé";
-"notifications.source.contact" = "Contacts";
-"notifications.source.system" = "Système";
 "scheduled.actions.toggle.accessibility" = "Activer %@";
 "scheduled_actions.journal.storage_unavailable" = "Le stockage local des résultats est indisponible.";
 "scheduled_actions.journal.not_found" = "Ce résultat d’exécution n’est plus disponible.";
@@ -1184,13 +1099,6 @@
 "System Access" = "Accès système";
 "Skills and MCP" = "Skills et MCP";
 "Diagnostics" = "Diagnostic";
-"notifications.load_failed.title" = "Impossible de charger les notifications";
-"notifications.empty.all.title" = "Aucune notification pour le moment";
-"notifications.empty.unread.title" = "Aucune notification non lue";
-"notifications.empty.unread.message" = "Vous êtes à jour.";
-"notifications.empty.search.title" = "Aucune notification correspondante";
-"notifications.empty.search.message" = "Essayez une autre recherche ou effacez la requête actuelle.";
-"notifications.empty.search.clear" = "Effacer la recherche";
 
 /* Conversation execution, permissions, model editing, and learning feedback */
 "Fast, compact, and suitable for lightweight conversations." = "Rapide, compact et adapté aux conversations légères.";
@@ -1217,7 +1125,6 @@
 "model.parameters.repetition_penalty.hint" = "Contrôle les répétitions lors de l’inférence locale.";
 "scheduled.runs.load_failed" = "L’historique des exécutions est temporairement indisponible";
 "scheduled.runs.loading" = "Chargement de l’historique des exécutions…";
-"settings.notifications.frequency" = "Fréquence des notifications";
 
 "model.download.context_format" = "%@ de contexte";
 "model.download.runtime_memory_format" = "~%@ à 64K";
@@ -1643,21 +1550,16 @@
 "Delegated" = "Délégué";
 "Model request failed" = "Échec de la requête au modèle";
 "Response stopped" = "Réponse interrompue";
-"activity.agent" = "Agent";
 "activity.all" = "Tout";
 "activity.loadMore" = "Charger plus";
 "activity.openSource" = "Ouvrir la conversation source";
-"activity.plan" = "Plans";
 "activity.refresh" = "Actualiser l’activité";
 "activity.result" = "Résultat";
 "activity.source" = "Source";
 "activity.status.action_completed" = "Action terminée";
-"activity.status.completed" = "Terminé";
 "activity.status.answered" = "Réponse fournie";
 "activity.status.blocked" = "Bloqué";
-"activity.status.cancelled" = "Annulé";
 "activity.status.delegation_accepted" = "Délégué";
-"activity.status.failed" = "Échec";
 "activity.status.incomplete" = "Incomplet";
 "activity.status.queued" = "En attente";
 "activity.status.running" = "En cours d’exécution";
@@ -2337,7 +2239,6 @@
 "model.parameters.compact_threshold_placeholder" = "Auto (85 %)";
 "model.parameters.optional" = "Facultatif";
 "tab.chat" = "Chat";
-"memory.title" = "Mémoire";
 "Icon" = "Icône";
 "Update service unavailable" = "Service de mise à jour indisponible";
 "%@, icon could not be rendered" = "%@, impossible d'afficher l'icône";
@@ -2351,7 +2252,6 @@
 "context.field.document_named" = "Document : %@";
 "permission.error.denied" = "L'autorisation pour %@ a été refusée";
 "permission.error.request_failed" = "Échec de la demande d'autorisation pour %@ : %@";
-"health.workout.inactivity_reminder" = "Vous n'avez pas fait d'exercice depuis %d jours. Visez au moins 150 minutes d'activité aérobie modérée par semaine pour rester actif.";
 "agent.permission.child_task_rationale" = "La sous-tâche %@ demande une approbation\n%@";
 "model.downloader.insufficient_disk_space" = "Espace disque insuffisant. Au moins %@ requis.";
 "cloud.credential.error.unavailable" = "Les identifiants cloud enregistrés sont indisponibles. Reconfigurez ce modèle.";

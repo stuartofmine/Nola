@@ -101,7 +101,6 @@ nonisolated struct MacActivityEntry: Identifiable, Codable, Hashable, Sendable {
         let definitionID: UUID
         let occurrenceID: String
         let runID: String?
-        let notificationID: String?
     }
 
     let id: UUID
@@ -185,7 +184,7 @@ final class MacActivityStore {
         receipt: MacAutomationExecutionReceipt,
         logURL: URL?
     ) {
-        guard !entries.contains(where: { $0.automationIdentity?.notificationID == receipt.notificationID }) else { return }
+        guard !entries.contains(where: { $0.automationIdentity?.occurrenceID == receipt.binding.occurrenceID }) else { return }
         insert(automationEntry(automation, startedAt: startedAt, receipt: receipt, logURL: logURL))
     }
 
@@ -201,7 +200,7 @@ final class MacActivityStore {
             id: UUID(),
             sourceID: nil,
             automationIdentity: .init(definitionID: automation.id, occurrenceID: receipt.binding.occurrenceID,
-                runID: receipt.binding.runID, notificationID: receipt.notificationID),
+                runID: receipt.binding.runID),
             kind: .automation,
             status: .init(result: receipt.terminal.result.value.kind),
             title: automation.name,
@@ -226,7 +225,7 @@ final class MacActivityStore {
             return nil
         }
         return MacActivityEntry(id: UUID(), sourceID: nil,
-            automationIdentity: .init(definitionID: automation.id, occurrenceID: run.id, runID: nil, notificationID: nil),
+            automationIdentity: .init(definitionID: automation.id, occurrenceID: run.id, runID: nil),
             kind: .automation, status: .failed, title: automation.name, detail: automation.scheduleDescription,
             conversationID: nil, startedAt: Self.date(run.startedAtMs ?? run.createdAtMs),
             finishedAt: Self.date(run.finishedAtMs ?? run.updatedAtMs), outputPreview: failureDetail, logPath: nil)
@@ -240,7 +239,7 @@ final class MacActivityStore {
         return MacActivityEntry(
             id: UUID(),
             sourceID: nil,
-            automationIdentity: .init(definitionID: automation.id, occurrenceID: run.id, runID: run.id, notificationID: nil),
+            automationIdentity: .init(definitionID: automation.id, occurrenceID: run.id, runID: run.id),
             kind: .automation,
             status: status,
             title: automation.name,

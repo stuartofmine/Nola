@@ -161,8 +161,6 @@
 "settings.enable_notifications" = "Включить уведомления";
 "settings.enable_step_reminders" = "Включить напоминания о шагах";
 "settings.calendar_notifications.aggregate.title" = "Объединять уведомления календаря в окне напоминаний";
-"notification.calendar.aggregate.title_format" = "%d событий календаря в окне напоминаний";
-"notification.calendar.aggregate.body_format" = "Включает: %@";
 "settings.export_data" = "Экспортировать данные";
 "settings.local_data_size" = "Размер локальных данных";
 
@@ -387,14 +385,6 @@
 "url_fetcher.format.html_found" = "Разобрано в формате HTML, извлечено %d событий";
 
 /* AUTOGEN: UI hardcoded → localized */
-"autogen.NotificationDetailView.28ff5ffe" = "Здоровье";
-"autogen.NotificationDetailView.1a26edf9" = "Другое";
-"autogen.NotificationDetailView.640e8fc4" = "Планируемое действие (URL)";
-"autogen.NotificationDetailView.2a4a4de8" = "Вручную";
-"autogen.NotificationDetailView.81944e48" = "Напоминание";
-"autogen.NotificationDetailView.b6f9b4bd" = "Долг / займ";
-"autogen.NotificationDetailView.25999591" = "Напоминание о дне рождения";
-"autogen.NotificationDetailView.ec7b537e" = "Пользовательская задача";
 "autogen.ModelDownloadView.e0dab22b" = "Загрузка не удалась";
 "autogen.ModelDownloadView.238c0cc1" = "Не удалось удалить модель";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource включён";
@@ -448,44 +438,12 @@
 "chat.composer.remove_attachment" = "Удалить вложение";
 "chat.composer.stop_generation" = "Остановить генерацию";
 "autogen.DataSources.33b55947" = "Статистика источников данных";
-"autogen.HealthDataSource.5609f5e3" = "Ваш средний дневной показатель шагов низкий. Рекомендуется увеличить активность — цель 7 000–10 000 шагов в день. Попробуйте: прогулки после еды, использование лестницы вместо лифта, парковка дальше от входа и т.д.";
-"autogen.HealthDataSource.f4335811" = "Шаги: в среднем %d в день";
-"autogen.HealthDataSource.6c1f3d50" = "Ваш средний дневной показатель шагов в целом соответствует норме, но есть возможность улучшения. Поддерживайте и слегка увеличивайте активность.";
-"autogen.HealthDataSource.b4cd805d" = "Отлично! Ваш средний дневной показатель шагов близок к рекомендациям. Поддержание этого уровня полезно для сердечно-сосудистого здоровья.";
-"autogen.HealthDataSource.7eaff2a0" = "Отлично! Ваш средний показатель шагов превышает рекомендацию — активности достаточно. Так держать!";
-"autogen.HealthDataSource.06fb0a82" = "Средняя ЧСС: %d уд/мин";
-"autogen.HealthDataSource.9856f308" = "Ваша средняя ЧСС ниже нормы. Если вы спортсмен или регулярно тренируетесь, это может быть нормально; в противном случае проконсультируйтесь с врачом.";
-"autogen.HealthDataSource.fe09efe7" = "Ваша средняя ЧСС повышена. Обратите внимание на стресс, тревогу или другие проблемы со здоровьем; при необходимости обратитесь к врачу.";
-"autogen.HealthDataSource.eba7d4ca" = "Ваша средняя ЧСС в пределах нормы, сердечно-сосудистая система в хорошем состоянии.";
-"autogen.HealthDataSource.7ab5bb3c" = "Сон: в среднем %.1f часов в сутки";
-"autogen.HealthDataSource.71634d69" = "Ваше среднее время сна значительно недостаточно. Хронически недостаточный сон влияет на иммунитет, память и настроение. Рекомендуется скорректировать режим и спать не менее 7 часов в сутки.";
-"autogen.HealthDataSource.ad7e29fa" = "Ваше среднее время сна немного ниже нормы. Рекомендуется немного увеличить сон; оптимально 7–9 часов в сутки для взрослых.";
-"autogen.HealthDataSource.1bdf2fda" = "Отлично! У вас достаточное количество сна, что важно для здоровья. Поддерживайте регулярный режим.";
-"autogen.HealthDataSource.769d2c90" = "Ваше время сна кажется длинным. Если вы чувствуете усталость или сонливость, проконсультируйтесь с врачом, чтобы исключить возможные проблемы.";
-"autogen.HealthDataSource.c72bfab1" = "Последняя тренировка: %@ %d минут";
-"autogen.HealthDataSource.1afa6cc5" = "Отлично! Регулярные занятия полезны для здоровья. Рекомендуется 3–5 тренировок в неделю по ≥30 минут каждая.";
-"autogen.HealthDataSource.0be8f3b7" = "Хорошее начало! Рекомендуется постепенно увеличивать длительность тренировок; лучше ≥30 минут за раз.";
 "autogen.HealthDataSource.8eb2fcd6" = "Бег";
 "autogen.HealthDataSource.191f5b40" = "Ходьба";
 "autogen.HealthDataSource.596c5a92" = "Велоспорт";
 "autogen.HealthDataSource.9e5ab613" = "Йога";
 "autogen.HealthDataSource.b66f447b" = "Плавание";
 "autogen.HealthDataSource.a3350811" = "Тренировка";
-"autogen.NotificationService.f93b1b1c" = "Пропустить дублирующие уведомления";
-"autogen.NotificationService.78d2e66d" = "Достигнут дневной лимит уведомлений";
-"autogen.NotificationService.7d112e59" = "Уведомление отправлено";
-"autogen.NotificationService.337bdb4b" = "Пропустить дублирующие плановые уведомления";
-"autogen.NotificationService.ac4ec9aa" = "Уведомление отменено";
-"autogen.NotificationService.cbd8dc66" = "Категории уведомлений настроены";
-"autogen.NotificationService.24221727" = "🚨 Важное напоминание Nola";
-"autogen.NotificationService.b92a5a6b" = "💡 Напоминание Nola";
-"autogen.NotificationService.cd639880" = "📋 Уведомление Nola";
-"autogen.NotificationService.2a8dbcfb" = "Открыть календарь";
-"autogen.NotificationService.d84129b8" = "Игнорировать";
-"autogen.NotificationService.766ccd69" = "Открыть задачи Reminder";
-"autogen.NotificationService.ed2cc287" = "Добавить в календарь";
-"autogen.NotificationService.c69a9153" = "Напомнить позже";
-"autogen.NotificationService.cb63c62e" = "Понял(а)";
 "autogen.ScheduledTimeParser.2d4817f7" = "08:30";
 "autogen.ScheduledTimeParser.e05453c8" = "23:31";
 "autogen.ScheduledTimeParser.b9ccd93e" = "09:05";
@@ -558,7 +516,6 @@
 "autogen.Scheduler.3f737a0e" = "Запуск фоновой задачи";
 "autogen.Scheduler.6709783d" = "Недостаточно времени для фоновой задачи, преждевременное завершение";
 "autogen.Scheduler.176d4835" = "Задача устарела, пропуск выполнения";
-"autogen.Scheduler.d5152143" = "Фоновая задача: подготовка к выполнению";
 "autogen.Scheduler.c9e93c9b" = "Фоновая задача завершена";
 "autogen.Scheduler.3a8e3c6a" = "Фоновая задача не выполнена";
 "autogen.Scheduler.ed22106a" = "Запуск фоновой обработки";
@@ -567,15 +524,11 @@
 "autogen.Scheduler.7704a080" = "Задача сработала слишком рано, ожидание времени выполнения";
 "autogen.Scheduler.1c5c5747" = "Фоновая обработка: подготовка выполнения запланированных URL-действий";
 "autogen.Scheduler.1c099943" = "Фоновая обработка завершена";
-"autogen.Scheduler.7cb0753d" = "Сохранение ProcessedEvent не удалось";
-"autogen.Scheduler.410abcf5" = "В период тишины: только сбор запланированных URL-источников, генерация отчётов/уведомлений пропущена";
 "autogen.Scheduler.9f973728" = "Сбор запланированного URL-источника не удался";
 "autogen.Scheduler.1118cd82" = "Запланированный URL-источник без событий, пропуск отчёта";
 "autogen.Scheduler.43565123" = "Результаты запланированных действий сохранены в журнал";
 "autogen.Scheduler.7db6318f" = "Сохранение журнала не удалось";
 "autogen.Scheduler.04a28c8c" = "(Нет доступной сводки)";
-"autogen.Scheduler.f7c89d47" = "Отчёт по запланированному URL отправлен в пределах окна ограничения, пропуск";
-"autogen.Scheduler.b6c248fa" = "Сохранение события отчёта запланированного действия не удалось";
 "autogen.Scheduler.9046455a" = "Уведомление отчёта запланированного URL отправлено";
 "autogen.Scheduler.1876ea54" = "Генерация отчёта запланированного URL не удалась";
 
@@ -681,10 +634,8 @@
 "scheduled_actions.run_reason.server_processing" = "Обработка сервера: задача запущена";
 "url_sources.local_source.folder_desc" = "Локальная папка: %@";
 "url_sources.local_source.file_desc" = "Локальный файл: %@";
-"notification.detail.source.calendar" = "Календарь";
 
 /* Added for direct Swift localization references */
-"autogen.NotificationService.scheduled" = "Запланировано";
 "chars" = "символов";
 "chat.bubble.archived_to_session" = "Архивировано в память сессии";
 "chat.host_tool.args" = "Аргументы";
@@ -704,9 +655,7 @@
 "chat.host_tool.status.succeeded" = "Готово";
 "common.frequency.daily" = "Ежедневно";
 "common.frequency.weekly" = "Еженедельно";
-"common.no.zh" = "Нет";
 "common.retry" = "Повторить";
-"common.yes.zh" = "Да";
 "data_source.capability.chat_context" = "Можно добавить в контекст чата";
 "data_source.capability.local_only" = "Локальный подход";
 "data_source.capability.notification" = "Может уведомлять о результатах";
@@ -752,27 +701,6 @@
 "model.parameters.output" = "Управление выводом";
 "model.parameters.presence_penalty" = "Штраф присутствия";
 "model.parameters.repetition_penalty" = "Штраф повторов";
-"notification.detail.field.created_at" = "Создано";
-"notification.detail.field.dedupe_key" = "Ключ дедупликации";
-"notification.detail.field.delivered_at" = "Доставлено";
-"notification.detail.field.read" = "Прочитано";
-"notification.detail.field.request_id" = "ID запроса";
-"notification.detail.field.retry_count" = "Число повторов";
-"notification.detail.field.sent_at" = "Отправлено";
-"notification.detail.field.source" = "Источник";
-"notification.detail.field.status" = "Статус";
-"notification.detail.field.user_action" = "Действие пользователя";
-"notification.detail.record.title" = "Запись уведомления";
-"notification.detail.run.field.action" = "Действие";
-"notification.detail.run.field.details" = "Детали выполнения";
-"notification.detail.run.field.error" = "Ошибка";
-"notification.detail.run.field.events_count" = "Число событий";
-"notification.detail.run.field.failure_reason" = "Причина сбоя";
-"notification.detail.run.field.finished_at" = "Завершено";
-"notification.detail.run.field.reason" = "Код причины";
-"notification.detail.run.field.result" = "Результат";
-"notification.detail.run.field.started_at" = "Начато";
-"notification.detail.run.title" = "Связанная запись выполнения";
 "privacy.disclosure.intro" = "Nola — open-source и ориентирована на локальное хранение. По умолчанию данные хранятся на этом устройстве.";
 "privacy.disclosure.nav.title" = "Конфиденциальность";
 "privacy.disclosure.principle.1" = "История чата и настройки по умолчанию остаются локальными.";
@@ -1027,14 +955,7 @@
 "Cached Content" = "Кэшированное содержимое";
 "Refreshing" = "Обновление";
 "Enable %@" = "Включить %@";
-"settings.notifications.status.updating" = "Проверка разрешения…";
-"settings.notifications.status.disabled" = "Выключены в Nola";
-"settings.notifications.status.ready" = "Разрешены в iOS";
-"settings.notifications.status.denied" = "Заблокированы в настройках iOS";
-"settings.notifications.status.not_determined" = "Разрешение не запрашивалось";
-"settings.notifications.status.unavailable" = "Разрешение недоступно";
 "settings.notifications.permission_denied" = "Уведомления заблокированы iOS. Их можно разрешить позже в Настройках.";
-"settings.notifications.permission_failed" = "Не удалось обновить разрешение на уведомления: %@";
 "scheduled.filter.empty.title" = "Подходящих автоматизаций нет";
 "scheduled.filter.empty.detail" = "Попробуйте другое имя или фильтр состояния.";
 "scheduled.filter.reset" = "Сбросить фильтры";
@@ -1104,12 +1025,6 @@
 "scheduled.runs.filter.results" = "%d из %d";
 "scheduled.run_detail.overview.title" = "Обзор запуска";
 "scheduled.run_detail.technical.title" = "Технические сведения";
-"notifications.source.calendar" = "Календарь";
-"notifications.source.reminder" = "Напоминание";
-"notifications.source.web" = "Веб";
-"notifications.source.health" = "Здоровье";
-"notifications.source.contact" = "Контакты";
-"notifications.source.system" = "Система";
 "scheduled.actions.toggle.accessibility" = "Включить %@";
 "scheduled_actions.journal.storage_unavailable" = "Локальное хранилище результатов недоступно.";
 "scheduled_actions.journal.not_found" = "Этот результат выполнения больше недоступен.";
@@ -1167,13 +1082,6 @@
 "System Access" = "Системный доступ";
 "Skills and MCP" = "Навыки и MCP";
 "Diagnostics" = "Диагностика";
-"notifications.load_failed.title" = "Не удалось загрузить уведомления";
-"notifications.empty.all.title" = "Уведомлений пока нет";
-"notifications.empty.unread.title" = "Нет непрочитанных уведомлений";
-"notifications.empty.unread.message" = "Все уведомления просмотрены.";
-"notifications.empty.search.title" = "Подходящих уведомлений нет";
-"notifications.empty.search.message" = "Попробуйте другой запрос или очистите текущий поиск.";
-"notifications.empty.search.clear" = "Очистить поиск";
 
 /* Conversation execution, permissions, model editing, and learning feedback */
 "Fast, compact, and suitable for lightweight conversations." = "Быстрая и компактная модель для коротких диалогов.";
@@ -1200,7 +1108,6 @@
 "model.parameters.repetition_penalty.hint" = "Управляет повторами при локальном выводе.";
 "scheduled.runs.load_failed" = "История запусков временно недоступна";
 "scheduled.runs.loading" = "Загрузка истории запусков…";
-"settings.notifications.frequency" = "Частота уведомлений";
 
 "model.download.context_format" = "Контекст %@";
 "model.download.runtime_memory_format" = "~%@ при 64K";
@@ -1626,21 +1533,16 @@
 "Delegated" = "Делегировано";
 "Model request failed" = "Ошибка запроса к модели";
 "Response stopped" = "Ответ остановлен";
-"activity.agent" = "Агент";
 "activity.all" = "Все";
 "activity.loadMore" = "Загрузить ещё";
 "activity.openSource" = "Открыть исходный диалог";
-"activity.plan" = "Планы";
 "activity.refresh" = "Обновить активность";
 "activity.result" = "Результат";
 "activity.source" = "Источник";
 "activity.status.action_completed" = "Действие выполнено";
-"activity.status.completed" = "Завершено";
 "activity.status.answered" = "Ответ дан";
 "activity.status.blocked" = "Заблокировано";
-"activity.status.cancelled" = "Отменено";
 "activity.status.delegation_accepted" = "Делегировано";
-"activity.status.failed" = "Ошибка";
 "activity.status.incomplete" = "Не завершено";
 "activity.status.queued" = "В очереди";
 "activity.status.running" = "Выполняется";
@@ -2320,7 +2222,6 @@
 "model.parameters.compact_threshold_placeholder" = "Авто (85%)";
 "model.parameters.optional" = "Необязательно";
 "tab.chat" = "Чат";
-"memory.title" = "Память";
 "Icon" = "Значок";
 "Update service unavailable" = "Служба обновлений недоступна";
 "%@, icon could not be rendered" = "%@, не удалось отобразить значок";
@@ -2334,7 +2235,6 @@
 "context.field.document_named" = "Документ: %@";
 "permission.error.denied" = "В разрешении для «%@» отказано";
 "permission.error.request_failed" = "Ошибка запроса разрешения для «%@»: %@";
-"health.workout.inactivity_reminder" = "Вы не тренировались уже %d дн. Старайтесь уделять не менее 150 минут в неделю умеренной аэробной нагрузке.";
 "agent.permission.child_task_rationale" = "Подзадача %@ запрашивает одобрение\n%@";
 "model.downloader.insufficient_disk_space" = "Недостаточно места на диске. Требуется не менее %@.";
 "cloud.credential.error.unavailable" = "Сохранённые облачные учётные данные недоступны. Настройте эту модель заново.";

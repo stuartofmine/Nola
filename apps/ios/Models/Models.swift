@@ -106,12 +106,6 @@ public struct ProcessingRequest: Codable, Equatable {
     public var freshnessMeta: [String: JSONValue]?
 }
 
-// NOTE: ModelOutput and ProcessedEvent types are defined elsewhere in the project
-// (e.g. `apps/ios/LLM/ModelTypes.swift` and `apps/ios/Services/DataSources.swift`).
-// To avoid duplicate type definitions and ambiguity, those canonical types
-// are used by the services. This Models.swift file keeps auxiliary types
-// (URLSource, RawFetch, RawURLItem, etc.) and the JSONValue helper.
-
 // MARK: - ManualParseRequest & ParsedDraft
 public struct ManualParseRequest: Codable, Equatable {
     public var id: String

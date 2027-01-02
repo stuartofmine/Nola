@@ -64,10 +64,8 @@ nonisolated struct AppleAutomationExecutionReceipt<JSON: JournalJSONValue>: Coda
     let binding: AppleAutomationExecutionBinding
     let terminal: AppleAssistantRunTerminalSeal<JSON>
     let reconciledAtMs: Int64
-    let notificationID: String
     enum CodingKeys: String, CodingKey {
-        case binding, terminal
-        case reconciledAtMs = "reconciled_at_ms", notificationID = "notification_id"
+        case binding, terminal, reconciledAtMs = "reconciled_at_ms"
     }
 }
 
@@ -136,7 +134,6 @@ nonisolated struct AppleCanonicalAutomationRun: Codable, Equatable, Sendable {
     let createdAtMs: Int64
     let updatedAtMs: Int64
     var receipt: AppleAutomationExecutionReceipt<AppleCoreJSONValue>? = nil
-    var notificationDelivered: Bool? = nil
     var sessionID: String? = nil
 
     var launchFailure: String? {
@@ -148,7 +145,6 @@ nonisolated struct AppleCanonicalAutomationRun: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, trigger, status, attempt, receipt
-        case notificationDelivered = "notification_delivered"
         case sessionID = "session_id"
         case automationID = "automation_id"
         case definitionRevision = "definition_revision"
@@ -175,12 +171,10 @@ nonisolated struct AppleAutomationExecutionObservation: Codable, Equatable, Send
     let runStatus: String?
     let terminal: AppleAssistantRunTerminalSeal<AppleCoreJSONValue>?
     let receipt: AppleAutomationExecutionReceipt<AppleCoreJSONValue>?
-    let notificationDelivered: Bool
     enum CodingKeys: String, CodingKey {
         case phase, identity, binding, terminal, receipt
         case latestWorkerObservation = "latest_worker_observation"
         case runStatus = "run_status"
-        case notificationDelivered = "notification_delivered"
     }
 }
 
@@ -235,16 +229,13 @@ nonisolated struct AppleAutomationExecutionCommand: Encodable {
     var afterOccurrenceID: String? = nil
     var limit: Int? = nil
     var reconciledAtMs: Int64? = nil
-    var notificationID: String? = nil
-    var deliveredAtMs: Int64? = nil
     var lease: AppleAutomationExecutionLease? = nil
     var observation: AppleAutomationWorkerObservation? = nil
     var observedAtMs: Int64? = nil
     enum CodingKeys: String, CodingKey {
         case type, limit, lease, observation
         case occurrenceID = "occurrence_id", afterOccurrenceID = "after_occurrence_id"
-        case reconciledAtMs = "reconciled_at_ms", notificationID = "notification_id"
-        case deliveredAtMs = "delivered_at_ms", observedAtMs = "observed_at_ms"
+        case reconciledAtMs = "reconciled_at_ms", observedAtMs = "observed_at_ms"
     }
 }
 

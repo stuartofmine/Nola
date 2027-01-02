@@ -29,9 +29,6 @@ extension ServiceContainer {
         // A newer authorization or toggle may have taken effect during the status query.
         guard healthDataSource === h, !healthDataSourceEnabled else { return }
         if requested {
-            if !dataSources.contains(where: { ($0 as AnyObject) === h }) {
-                dataSources.append(h)
-            }
             healthDataSourceEnabled = true
             h.startObserverQueries()
         } else {
@@ -58,9 +55,6 @@ extension ServiceContainer {
                 h = HealthDataSource()
                 healthDataSource = h
             }
-            if !dataSources.contains(where: { ($0 as AnyObject) === (h as AnyObject) }) {
-                dataSources.append(h)
-            }
             Task { @MainActor [weak self, weak h] in
                 guard let self, let h, self.healthDataSource === h, self.healthDataSourceEnabled else { return }
                 if await h.hasRequestedReadAuthorization() {
@@ -71,9 +65,6 @@ extension ServiceContainer {
         } else {
             if let h = healthDataSource {
                 h.stopObserverQueries()
-                dataSources.removeAll { ds in
-                    return (ds as AnyObject) === (h as AnyObject)
-                }
                 healthDataSource = nil
                 logger.log(.info, "ServiceContainer", NSLocalizedString("autogen.ServiceContainer.e2d798d4", comment: "AUTOGEN"))
             }
@@ -89,9 +80,6 @@ extension ServiceContainer {
             let granted = try await h.requestAuthorization()
             if granted {
                 healthDataSourceEnabled = true
-                if !dataSources.contains(where: { ($0 as AnyObject) === (h as AnyObject) }) {
-                    dataSources.append(h)
-                }
                 h.startObserverQueries()
                 logger.log(.info, "ServiceContainer", NSLocalizedString("autogen.ServiceContainer.8a634bbd", comment: "AUTOGEN"))
                 return true

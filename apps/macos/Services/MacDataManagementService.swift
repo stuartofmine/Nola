@@ -4,23 +4,9 @@
 
 import Foundation
 import Observation
-import UserNotifications
 
 extension Notification.Name {
     nonisolated static let nolaMacPersistentDataDidChange = Notification.Name("nola.mac.persistentDataDidChange")
-}
-
-nonisolated struct MacBackupSetting: Codable, Sendable {
-    enum ValueType: String, Codable, Sendable {
-        case string
-        case integer
-        case boolean
-        case data
-    }
-
-    let key: String
-    let type: ValueType
-    let value: String
 }
 
 nonisolated struct MacBackupConversation: Codable, Sendable {
@@ -41,34 +27,8 @@ nonisolated struct MacDataBackup: Codable, Sendable {
     let conversations: [MacBackupConversation]
     let activity: [MacActivityEntry]
     let automations: [MacAutomation]
-    let settings: [MacBackupSetting]
     let productSettings: [MacCanonicalProductSetting]
     let webSources: [MacWebSource]
-    let notifications: [MacNotificationInboxItem]
-
-    init(
-        format: String,
-        version: Int,
-        exportedAt: Date,
-        conversations: [MacBackupConversation],
-        activity: [MacActivityEntry],
-        automations: [MacAutomation],
-        settings: [MacBackupSetting],
-        productSettings: [MacCanonicalProductSetting],
-        webSources: [MacWebSource],
-        notifications: [MacNotificationInboxItem]
-    ) {
-        self.format = format
-        self.version = version
-        self.exportedAt = exportedAt
-        self.conversations = conversations
-        self.activity = activity
-        self.automations = automations
-        self.settings = settings
-        self.productSettings = productSettings
-        self.webSources = webSources
-        self.notifications = notifications
-    }
 }
 
 nonisolated struct MacDataBackupPreview: Sendable {
@@ -76,7 +36,6 @@ nonisolated struct MacDataBackupPreview: Sendable {
     let conversationCount: Int
     let activityCount: Int
     let automationCount: Int
-    let notificationCount: Int
     let webSourceCount: Int
 }
 
@@ -358,7 +317,6 @@ final class MacDataManagementService {
     var conversationCount = 0
     var activityCount = 0
     var automationCount = 0
-    var notificationCount = 0
     var webSourceCount = 0
     var dataSize: Int64 = 0
     var isWorking = false
@@ -371,10 +329,6 @@ final class MacDataManagementService {
     private let applicationPort = MacApplicationPort.shared
     private let fileManager = FileManager.default
 
-    private let exportedSettings: [(String, MacBackupSetting.ValueType)] = [
-        (MacRunNotificationPreferenceKeys.agentCompletion, .boolean),
-    ]
-
     func refresh() async {
         do {
             conversationCount = try canonicalRepository.conversationIDs().count
@@ -383,7 +337,6 @@ final class MacDataManagementService {
         }
         activityCount = activityStore.entries.count
         automationCount = automationStore.automations.count
-        notificationCount = await MacNotificationHistoryRepository.shared.items().count
         webSourceCount = MacWebSourceStore.shared.sources.count
         dataSize = await calculateDataSize()
     }
@@ -449,15 +402,12 @@ final class MacDataManagementService {
             try await writer.append(MacDataBackupCodec.encodeValue(activityStore.entries))
             try await writer.append(",\"automations\":")
             try await writer.append(MacDataBackupCodec.encodeValue(automationStore.automations))
-            try await writer.append(",\"settings\":")
-            try await writer.append(MacDataBackupCodec.encodeValue(exportSettings()))
+            // Older versions of Nola do not open a backup without these two lists.
+            try await writer.append(",\"settings\":[],\"notifications\":[]")
             try await writer.append(",\"productSettings\":")
             try await writer.append(MacDataBackupCodec.encodeValue(try exportProductSettings()))
             try await writer.append(",\"webSources\":")
             try await writer.append(MacDataBackupCodec.encodeValue(MacWebSourceStore.shared.sources))
-            try await writer.append(",\"notifications\":")
-            let notifications = await MacNotificationHistoryRepository.shared.items()
-            try await writer.append(MacDataBackupCodec.encodeValue(notifications))
             try await writer.append("}")
             try await writer.finish()
             try Task.checkCancellation()
@@ -486,7 +436,6 @@ final class MacDataManagementService {
             conversationCount: backup.conversations.count,
             activityCount: backup.activity.count,
             automationCount: backup.automations.count,
-            notificationCount: backup.notifications.count,
             webSourceCount: backup.webSources.count
         )
     }
@@ -510,10 +459,8 @@ final class MacDataManagementService {
             )
             try activityStore.restoreThrowing(backup.activity)
             try automationStore.replaceAllThrowing(backup.automations)
-            restoreSettings(backup.settings)
             try restoreProductSettings(backup.productSettings)
             try MacWebSourceStore.shared.replaceAllThrowing(backup.webSources)
-            await MacNotificationHistoryRepository.shared.replaceAll(backup.notifications)
             NotificationCenter.default.post(name: .nolaMacPersistentDataDidChange, object: nil)
             NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
             statusMessage = NSLocalizedString("mac.data.status.restored", value: "Backup restored", comment: "Backup restored status")
@@ -539,18 +486,12 @@ final class MacDataManagementService {
             activityStore.clear()
             try automationStore.replaceAllThrowing([])
             try MacWebSourceStore.shared.replaceAllThrowing([])
-            await MacNotificationHistoryRepository.shared.clear()
-            let notificationCenter = UNUserNotificationCenter.current()
-            notificationCenter.removeAllDeliveredNotifications()
-            notificationCenter.removeAllPendingNotificationRequests()
+            try await AppleNotices.shared.clear()
             try await MacModelConnectionService(application: applicationPort).clearAllConnectionsAndAccounts()
             try MacAppleChatConfigurationStore.shared.save(baseURL: "", apiKey: "", model: "")
             try MacRemoteHostConfigurationStore.shared.save(url: "", token: "")
             for key in MacProductSettingKeys.backedUpKeys {
                 try applicationPort.deleteProductSetting(key: key)
-            }
-            for (key, _) in exportedSettings {
-                UserDefaults.standard.removeObject(forKey: key)
             }
             MacDebugLoggingConfiguration.reset()
             MacWorkspaceFolders.shared.forgetAll()
@@ -567,44 +508,9 @@ final class MacDataManagementService {
         await refresh()
     }
 
-    private func exportSettings() -> [MacBackupSetting] {
-        let defaults = UserDefaults.standard
-        return exportedSettings.compactMap { key, type in
-            guard let object = defaults.object(forKey: key) else { return nil }
-            let value: String
-            switch type {
-            case .string: value = object as? String ?? String(describing: object)
-            case .integer: value = String((object as? NSNumber)?.intValue ?? 0)
-            case .boolean: value = String((object as? NSNumber)?.boolValue ?? false)
-            case .data:
-                guard let data = object as? Data else { return nil }
-                value = data.base64EncodedString()
-            }
-            return MacBackupSetting(key: key, type: type, value: value)
-        }
-    }
-
     private func exportProductSettings() throws -> [MacCanonicalProductSetting] {
         try MacProductSettingKeys.backedUpKeys.compactMap { key in
             try applicationPort.productSetting(key: key)
-        }
-    }
-
-    private func restoreSettings(_ settings: [MacBackupSetting]) {
-        let allowed = Dictionary(uniqueKeysWithValues: exportedSettings.map { ($0.0, $0.1) })
-        let defaults = UserDefaults.standard
-        for setting in settings {
-            let expectedType = allowed[setting.key]
-            guard expectedType == setting.type else { continue }
-            switch setting.type {
-            case .string: defaults.set(setting.value, forKey: setting.key)
-            case .integer: defaults.set(Int(setting.value) ?? 0, forKey: setting.key)
-            case .boolean: defaults.set(setting.value == "true", forKey: setting.key)
-            case .data:
-                if let data = Data(base64Encoded: setting.value) {
-                    defaults.set(data, forKey: setting.key)
-                }
-            }
         }
     }
 

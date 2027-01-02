@@ -1016,7 +1016,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     @ObservationIgnored private var activeRunStartedAt: Date?
     @ObservationIgnored private var notifiedRunIDsByConversation: [String: Set<String>] = [:]
     @ObservationIgnored private let activityStore: MacActivityStore
-    @ObservationIgnored private let completionNotifier: @MainActor (String, String, MacRunCompletionStatus) async -> Void
     @ObservationIgnored private var activeRunExecutionLocation: MacExecutionLocation?
     private(set) var remoteRunRecovery: MacRemoteRunRecovery?
     private(set) var remoteRecoveryError: String?
@@ -1120,10 +1119,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         remoteHost: any MacRemoteAgentRunning, modelApplication: MacApplicationPort = .shared,
         workspaceFolders: MacWorkspaceFolders? = nil,
         activityStore: MacActivityStore? = nil,
-        completionNotifier: @escaping @MainActor (String, String, MacRunCompletionStatus) async -> Void = { title, conversationID, status in
-            await MacRunNotificationService.shared.notifyAgentCompletion(
-                conversationTitle: title, conversationID: conversationID, status: status)
-        },
         contextPreparation: (@MainActor (MacRunSubmissionSnapshot) async throws -> [MacCoreContextComponent])? = nil,
         readinessIssue: @escaping @MainActor (MacExecutionLocation) -> MacReadinessIssue? = { location in
             MacReadinessService.blocksSending(for: location) ? MacReadinessService.blockingIssue(for: location) : nil
@@ -1134,7 +1129,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         self.modelApplication = modelApplication
         self.workspaceFolders = workspaceFolders ?? .shared
         self.activityStore = activityStore ?? .shared
-        self.completionNotifier = completionNotifier
         self.readinessIssue = readinessIssue
         self.contextPreparation = contextPreparation
         self.remoteTaskObservationCoordinator = MacRemoteTaskObservationCoordinator(
@@ -5816,7 +5810,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             let disposition = await finishAssistantStream(response: &response, assembler: &assembler,
                 conversationID: conversationID, messageID: assistantMessageID)
             if succeeded && disposition == .completed, generationID == activeGenerationID {
-                await notifyCompletionIfNeeded(conversationID: conversationID,
+                recordEndedRun(conversationID: conversationID,
                     assistantMessageID: assistantMessageID, execution: .thisMac, generationID: generationID)
             }
             runCoordinator.releaseTask(generationID: generationID)
@@ -6314,7 +6308,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 // Only a confirmed, finalized Run can record an outcome.
                 // The stream and observer may race; notification is idempotent.
                 runCoordinator.releaseTask(generationID: generation)
-                await notifyCompletionIfNeeded(conversationID: conversationID,
+                recordEndedRun(conversationID: conversationID,
                     assistantMessageID: identity.assistantMessageID,
                     execution: execution ?? .thisMac, generationID: generation)
                 if terminal.result.value.kind == .answered || terminal.result.value.kind == .actionCompleted {
@@ -6415,7 +6409,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             conversationID: conversationID, messageID: assistantMessageID)
         guard finishDisposition == .completed || finishDisposition == .alreadyCompleted,
               generationID == activeGenerationID else { return }
-        await notifyCompletionIfNeeded(conversationID: conversationID, assistantMessageID: assistantMessageID,
+        recordEndedRun(conversationID: conversationID, assistantMessageID: assistantMessageID,
             execution: .connectedHost, generationID: generationID)
         guard generationID == activeGenerationID else { return }
         isRunning = false
@@ -6424,9 +6418,9 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         runCoordinator.releaseTask(generationID: generationID)
     }
 
-    private func notifyCompletionIfNeeded(conversationID: String, assistantMessageID: UUID, execution: MacExecutionLocation,
+    private func recordEndedRun(conversationID: String, assistantMessageID: UUID, execution: MacExecutionLocation,
         generationID: UInt64
-    ) async {
+    ) {
         guard generationID == activeGenerationID, runCoordinator.isFinalized(generationID: generationID),
               let identity = runCoordinator.identity, identity.conversationID == conversationID,
               identity.assistantMessageID == assistantMessageID, let runID = identity.runID,
@@ -6438,8 +6432,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         activityStore.recordConversationRun(title: title, conversationID: conversationID, execution: execution,
             status: status, startedAt: activeRunStartedAt ?? .now, output: output)
         activeRunStartedAt = nil
-        guard !NSApp.isActive else { return }
-        await completionNotifier(title, conversationID, status)
     }
 
     private func assistantText(conversationID: String, messageID: UUID) -> String {

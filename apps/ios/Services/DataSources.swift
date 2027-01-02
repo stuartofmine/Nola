@@ -25,11 +25,6 @@ import Contacts
 import EventKit
 import HealthKit
 
-/// Unified data source interface.
-public protocol DataSource {
-    func fetchEvents(in range: DateInterval) async throws -> [RawEvent]
-}
-
 /// Generic readable-source interface for chat context and scheduled operations.
 /// Event-based sources can still expose `RawEvent`, but arbitrary documents,
 /// folders, search results, and APIs can provide plain readable items.
@@ -94,7 +89,7 @@ nonisolated public enum EventSource: String, Codable, Hashable, Sendable {
 
 // MARK: - ContactsDataSource
 
-public final class ContactsDataSource: DataSource, @unchecked Sendable {
+public final class ContactsDataSource: @unchecked Sendable {
     private nonisolated(unsafe) let store = CNContactStore()
     
     public init() {}
@@ -166,7 +161,7 @@ public final class ContactsDataSource: DataSource, @unchecked Sendable {
 
 // MARK: - CalendarsDataSource
 
-public final class CalendarsDataSource: DataSource, @unchecked Sendable {
+public final class CalendarsDataSource: @unchecked Sendable {
     public init() {}
     
     @MainActor
@@ -198,7 +193,7 @@ public final class CalendarsDataSource: DataSource, @unchecked Sendable {
 
 // MARK: - RemindersDataSource
 
-public final class RemindersDataSource: DataSource, @unchecked Sendable {
+public final class RemindersDataSource: @unchecked Sendable {
     public init() {}
     
     @MainActor
@@ -239,238 +234,6 @@ public final class RemindersDataSource: DataSource, @unchecked Sendable {
                 
                 continuation.resume(returning: events)
             }
-        }
-    }
-}
-
-// MARK: - Preprocessing
-
-/// Preprocessor: dedupe, score, timeline sort, PII minimization.
-public final class EventPreprocessor {
-    public init() {}
-    
-    public func process(_ events: [RawEvent], config: PreprocessConfig = .default) -> [ProcessedEvent] {
-        var deduplicated = deduplicate(events)
-        deduplicated = deduplicated.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
-        
-        let scored = deduplicated.map { raw -> ProcessedEvent in
-            let score = computeScore(raw, config: config)
-            let sanitizedTitle = sanitize(raw.title)
-
-            // Preserve a meaningful sourceId when possible (especially for URL sources).
-            // - For URL events: prefer URLDataSource.id from metadata["sourceId"]
-            // - Otherwise: fall back to raw.id
-            let sourceId: String = {
-                if let sid = raw.metadata["sourceId"], !sid.isEmpty { return sid }
-                return raw.id
-            }()
-
-            // Stable dedupeKey used across storage/notifications/navigation.
-            let dedupe = DedupeKeyGenerator.generate(
-                source: raw.source.rawValue,
-                title: sanitizedTitle,
-                date: raw.date,
-                sourceId: sourceId
-            )
-
-            // Map EventSource to SourceType
-            let srcType: ProcessedEvent.SourceType = {
-                switch raw.source {
-                case .calendar: return .calendar
-                case .reminder: return .reminder
-                case .contact: return .manual
-                case .health: return .health
-                case .url: return .url
-                }
-            }()
-
-            // Provide a deterministic hash for UI/debug (do not use Swift hashValue).
-            let stableHash: Int = {
-                // 64-bit FNV-1a reduced to Int
-                var h: UInt64 = 0xcbf29ce484222325
-                let p: UInt64 = 0x00000100000001B3
-                for b in dedupe.utf8 {
-                    h ^= UInt64(b)
-                    h &*= p
-                }
-                return Int(truncatingIfNeeded: h)
-            }()
-
-            return ProcessedEvent(
-                id: raw.id,
-                source: raw.source,
-                sourceType: srcType,
-                sourceId: sourceId,
-                title: sanitizedTitle,
-                date: raw.date,
-                start: nil,
-                due: nil,
-                priority: score,
-                tags: nil,
-                dedupeKey: dedupe,
-                provenance: [:] as [String: JSONValue]?,
-                metadata: minimizePII(raw.metadata),
-                notes: raw.notes,
-                hash: stableHash
-            )
-        }
-        
-        return scored.filter { $0.priority >= config.minScore }
-    }
-    
-    private func deduplicate(_ events: [RawEvent]) -> [RawEvent] {
-        var seen = Set<String>()
-        return events.filter { event in
-            let title = sanitize(event.title)
-            let sourceId: String = {
-                if let sid = event.metadata["sourceId"], !sid.isEmpty { return sid }
-                return event.id
-            }()
-            let key = DedupeKeyGenerator.generate(source: event.source.rawValue, title: title, date: event.date, sourceId: sourceId)
-            if seen.contains(key) { return false }
-            seen.insert(key)
-            return true
-        }
-    }
-    
-    private func computeScore(_ event: RawEvent, config: PreprocessConfig) -> Double {
-        var score = 0.5 // Base
-        
-        // Time sensitivity: closer dates = higher score
-        if let date = event.date {
-            let days = Calendar.current.dateComponents([.day], from: Date(), to: date).day ?? 0
-            if days >= 0 && days <= 3 { score += 0.3 }
-            else if days > 3 && days <= 7 { score += 0.2 }
-        }
-        
-        // Relation tag boost
-        if event.metadata["relation"] == "family" { score += 0.2 }
-        
-        // Priority (for reminders)
-        if let prio = event.metadata["priority"], let p = Int(prio), p <= 3 {
-            score += 0.1
-        }
-        
-        // Message category boost
-        if let category = event.metadata["category"] {
-            switch category {
-            case "urgent": score += 0.3
-            case "bill": score += 0.25
-            case "appointment": score += 0.2
-            case "delivery": score += 0.15
-            default: break
-            }
-        }
-        
-        return min(score, 1.0)
-    }
-    
-    private func sanitize(_ text: String) -> String {
-        // Remove excess whitespace, limit length
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return String(trimmed.prefix(100))
-    }
-    
-    private func minimizePII(_ metadata: [String: String]) -> [String: String] {
-        // Only keep safe tags
-        // Keep URL/link fields for user-facing actions (e.g. open original content) and
-        // lightweight context fields that are not typically PII.
-        let allowed = Set([
-            "relation",
-            "priority",
-            "completed",
-            "category",
-            "keywords",
-            "url",
-            "link",
-            "sourceName",
-            "location",
-            "tags",
-            "type"
-        ])
-        return metadata.filter { allowed.contains($0.key) }
-    }
-}
-
-public struct PreprocessConfig {
-    public var minScore: Double
-    public static let `default` = PreprocessConfig(minScore: 0.4)
-}
-
-/// Processed event with score and hash.
-nonisolated public struct ProcessedEvent: Identifiable, Codable, Sendable {
-    public let id: String
-    // Concrete source category used by platform preprocessing and presentation.
-    public let source: EventSource
-    // Canonical source type for cross-service contracts
-    public let sourceType: SourceType
-    // Original source identifier (e.g., ekIdentifier, urlSourceId, manualId)
-    public let sourceId: String
-    public let title: String
-    // Optional date fields (kept both as Date and ISO string in other layers)
-    public let date: Date?
-    public let start: String?
-    public let due: String?
-    public let priority: Double
-    public let tags: [String]?
-    // Dedupe key used across notification & storage layers
-    public let dedupeKey: String
-    // Arbitrary provenance info (LLM output, fetch metadata)
-    public let provenance: [String: JSONValue]?
-    // Source metadata exposed to context consumers.
-    public let metadata: [String: String]
-    public let notes: String?
-    public let hash: Int
-
-    public enum SourceType: String, Codable, Sendable {
-        case calendar
-        case reminder
-        case url
-        case manual
-        case health
-    }
-    
-    /// Full memberwise initializer
-    public init(id: String, source: EventSource, sourceType: SourceType, sourceId: String, title: String, date: Date?, start: String?, due: String?, priority: Double, tags: [String]?, dedupeKey: String, provenance: [String: JSONValue]?, metadata: [String: String], notes: String?, hash: Int) {
-        self.id = id
-        self.source = source
-        self.sourceType = sourceType
-        self.sourceId = sourceId
-        self.title = title
-        self.date = date
-        self.start = start
-        self.due = due
-        self.priority = priority
-        self.tags = tags
-        self.dedupeKey = dedupeKey
-        self.provenance = provenance
-        self.metadata = metadata
-        self.notes = notes
-        self.hash = hash
-    }
-}
-// Default Codable synthesis should be fine; if format needs control
-// (e.g. ISO8601), add custom CodingKeys/encoder later.
-
-// MARK: - URLFetcherDataSource Adapter
-
-public final class URLFetcherDataSource: DataSource {
-    private let fetcher: URLFetcherService
-    
-    public init(fetcher: URLFetcherService) {
-        self.fetcher = fetcher
-    }
-    
-    public func fetchEvents(in range: DateInterval) async throws -> [RawEvent] {
-        do {
-            let allURLEvents = try await fetcher.fetchAllEvents()
-
-            return allURLEvents.filter { ev in
-                guard let d = ev.date else { return true }
-                return range.contains(d)
-            }
-        } catch {
-            throw DataSourceError.unknown(error)
         }
     }
 }

@@ -374,8 +374,6 @@
 "settings.enable_notifications" = "启用通知";
 "settings.enable_step_reminders" = "启用步数提醒";
 "settings.calendar_notifications.aggregate.title" = "整合周期内日历事项推送";
-"notification.calendar.aggregate.title_format" = "提醒周期内有 %d 个日历事项";
-"notification.calendar.aggregate.body_format" = "包括：%@";
 
 /* Missing keys (added by audit) */
 "home.dashboard.partial_sources_failed.title" = "部分数据源异常";
@@ -478,14 +476,6 @@
 "urlsources.url_field" = "网址";
 
 /* AUTOGEN: UI hardcoded → localized */
-"autogen.NotificationDetailView.28ff5ffe" = "健康";
-"autogen.NotificationDetailView.1a26edf9" = "其他";
-"autogen.NotificationDetailView.640e8fc4" = "定时动作（URL）";
-"autogen.NotificationDetailView.2a4a4de8" = "手动";
-"autogen.NotificationDetailView.81944e48" = "提醒";
-"autogen.NotificationDetailView.b6f9b4bd" = "欠款/借款";
-"autogen.NotificationDetailView.25999591" = "生日提醒";
-"autogen.NotificationDetailView.ec7b537e" = "自定义任务";
 "autogen.ModelDownloadView.e0dab22b" = "下载失败";
 "autogen.ModelDownloadView.238c0cc1" = "删除模型失败";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource 已启用";
@@ -527,44 +517,12 @@
 "autogen.NolaError.3a1e2e0f" = "无可用数据";
 "autogen.NolaError.7799860c" = "数据解析失败";
 "autogen.DataSources.33b55947" = "数据源统计";
-"autogen.HealthDataSource.5609f5e3" = "您的日均步数偏低。建议增加日常活动量，每天至少走7000-10000步以保持健康。可以尝试：饭后散步、爬楼梯代替电梯、远处停车等方式增加步数。";
-"autogen.HealthDataSource.f4335811" = "步数：平均每日 %d 步";
-"autogen.HealthDataSource.6c1f3d50" = "您的日均步数基本达标，但仍有提升空间。建议保持并适当增加活动量。";
-"autogen.HealthDataSource.b4cd805d" = "很好！您的日均步数已经接近健康标准。保持这个活动水平有助于维持心血管健康。";
-"autogen.HealthDataSource.7eaff2a0" = "excellent！您的日均步数超过推荐标准，活动量很充足。继续保持！";
-"autogen.HealthDataSource.06fb0a82" = "平均心率：%d 次/分钟";
-"autogen.HealthDataSource.9856f308" = "您的平均心率偏低。如果您是运动员或经常锻炼，这可能是正常的。否则建议咨询医生。";
-"autogen.HealthDataSource.fe09efe7" = "您的平均心率偏高。建议关注是否有压力、焦虑或其他健康问题，必要时请咨询医生。";
-"autogen.HealthDataSource.eba7d4ca" = "您的平均心率处于健康范围内，心血管状态良好。";
-"autogen.HealthDataSource.7ab5bb3c" = "睡眠：平均每日 %.1f 小时";
-"autogen.HealthDataSource.71634d69" = "您的平均睡眠时间严重不足。长期睡眠不足会影响免疫力、记忆力和情绪。建议调整作息，确保每晚至少7小时睡眠。";
-"autogen.HealthDataSource.ad7e29fa" = "您的平均睡眠时间略显不足。建议适当增加睡眠时间，成人每晚7-9小时睡眠最为理想。";
-"autogen.HealthDataSource.1bdf2fda" = "很好！您的睡眠时间充足，这对健康非常重要。保持规律的睡眠习惯。";
-"autogen.HealthDataSource.769d2c90" = "您的睡眠时间较长。如果感觉疲劳或嗜睡，建议咨询医生排除潜在健康问题。";
-"autogen.HealthDataSource.c72bfab1" = "最近锻炼：%@ %d 分钟";
-"autogen.HealthDataSource.1afa6cc5" = "很好！保持规律的运动习惯对健康非常有益。建议每周至少运动3-5次，每次30分钟以上。";
-"autogen.HealthDataSource.0be8f3b7" = "不错的开始！建议逐步增加锻炼时长，每次至少30分钟效果更佳。";
 "autogen.HealthDataSource.8eb2fcd6" = "跑步";
 "autogen.HealthDataSource.191f5b40" = "步行";
 "autogen.HealthDataSource.596c5a92" = "骑行";
 "autogen.HealthDataSource.9e5ab613" = "瑜伽";
 "autogen.HealthDataSource.b66f447b" = "游泳";
 "autogen.HealthDataSource.a3350811" = "锻炼";
-"autogen.NotificationService.f93b1b1c" = "跳过重复通知";
-"autogen.NotificationService.78d2e66d" = "已达每日通知上限";
-"autogen.NotificationService.7d112e59" = "通知已发送";
-"autogen.NotificationService.337bdb4b" = "跳过重复定时通知";
-"autogen.NotificationService.ac4ec9aa" = "通知已取消";
-"autogen.NotificationService.cbd8dc66" = "通知类别已设置";
-"autogen.NotificationService.24221727" = "🚨 Nola 重要提醒";
-"autogen.NotificationService.b92a5a6b" = "💡 Nola 提醒";
-"autogen.NotificationService.cd639880" = "📋 Nola 通知";
-"autogen.NotificationService.2a8dbcfb" = "打开日历";
-"autogen.NotificationService.d84129b8" = "忽略";
-"autogen.NotificationService.766ccd69" = "打开提醒事项";
-"autogen.NotificationService.ed2cc287" = "添加到日历";
-"autogen.NotificationService.c69a9153" = "稍后提醒";
-"autogen.NotificationService.cb63c62e" = "知道了";
 "autogen.ScheduledTimeParser.2d4817f7" = "08：30";
 "autogen.ScheduledTimeParser.e05453c8" = "下午11:31";
 "autogen.ScheduledTimeParser.b9ccd93e" = "上午 9:05";
@@ -637,7 +595,6 @@
 "autogen.Scheduler.3f737a0e" = "后台任务启动";
 "autogen.Scheduler.6709783d" = "后台任务时间不足，提前终止";
 "autogen.Scheduler.176d4835" = "任务已过期，跳过执行";
-"autogen.Scheduler.d5152143" = "后台任务准备执行";
 "autogen.Scheduler.c9e93c9b" = "后台任务完成";
 "autogen.Scheduler.3a8e3c6a" = "后台任务失败";
 "autogen.Scheduler.ed22106a" = "后台处理任务启动";
@@ -646,15 +603,11 @@
 "autogen.Scheduler.7704a080" = "处理任务触发过早，等待到点再执行";
 "autogen.Scheduler.1c5c5747" = "后台处理任务准备执行 scheduled URL actions";
 "autogen.Scheduler.1c099943" = "后台处理任务完成";
-"autogen.Scheduler.7cb0753d" = "保存 ProcessedEvent 失败";
-"autogen.Scheduler.410abcf5" = "处于静默时段：仅抓取定时 URL 源，不生成报告通知";
 "autogen.Scheduler.9f973728" = "抓取定时 URL 源失败";
 "autogen.Scheduler.1118cd82" = "定时 URL 源无事件，跳过报告";
 "autogen.Scheduler.43565123" = "定时动作结果已保存为 Journal";
 "autogen.Scheduler.7db6318f" = "保存 Journal 失败";
 "autogen.Scheduler.04a28c8c" = "(无可用摘要)";
-"autogen.Scheduler.f7c89d47" = "定时 URL 报告已在节流窗口内发送，跳过";
-"autogen.Scheduler.b6c248fa" = "保存定时动作报告事件失败";
 "autogen.Scheduler.9046455a" = "已发送定时 URL 报告通知";
 "autogen.Scheduler.1876ea54" = "生成定时 URL 报告失败";
 
@@ -773,10 +726,8 @@
 "scheduled_actions.run_reason.server_processing" = "服务器处理中：任务已开始执行";
 "url_sources.local_source.folder_desc" = "本地文件夹：%@";
 "url_sources.local_source.file_desc" = "本地文件：%@";
-"notification.detail.source.calendar" = "日历";
 
 /* Added for direct Swift localization references */
-"autogen.NotificationService.scheduled" = "已计划";
 "chars" = "字符";
 "chat.bubble.archived_to_session" = "已归入会话记忆";
 "chat.host_tool.args" = "参数";
@@ -796,9 +747,7 @@
 "chat.host_tool.status.succeeded" = "完成";
 "common.frequency.daily" = "每天";
 "common.frequency.weekly" = "每周";
-"common.no.zh" = "否";
 "common.retry" = "重试";
-"common.yes.zh" = "是";
 "data_source.capability.chat_context" = "可加入对话上下文";
 "data_source.capability.local_only" = "本地优先";
 "data_source.capability.notification" = "可通知结果";
@@ -844,27 +793,6 @@
 "model.parameters.output" = "输出控制";
 "model.parameters.presence_penalty" = "存在惩罚";
 "model.parameters.repetition_penalty" = "重复惩罚";
-"notification.detail.field.created_at" = "创建时间";
-"notification.detail.field.dedupe_key" = "去重键";
-"notification.detail.field.delivered_at" = "送达时间";
-"notification.detail.field.read" = "已读";
-"notification.detail.field.request_id" = "请求ID";
-"notification.detail.field.retry_count" = "重试次数";
-"notification.detail.field.sent_at" = "发送时间";
-"notification.detail.field.source" = "来源";
-"notification.detail.field.status" = "状态";
-"notification.detail.field.user_action" = "用户操作";
-"notification.detail.record.title" = "通知记录";
-"notification.detail.run.field.action" = "动作";
-"notification.detail.run.field.details" = "执行细节";
-"notification.detail.run.field.error" = "错误";
-"notification.detail.run.field.events_count" = "事件数";
-"notification.detail.run.field.failure_reason" = "失败原因";
-"notification.detail.run.field.finished_at" = "结束";
-"notification.detail.run.field.reason" = "原因码";
-"notification.detail.run.field.result" = "结果";
-"notification.detail.run.field.started_at" = "开始";
-"notification.detail.run.title" = "关联执行记录";
 "privacy.disclosure.intro" = "Nola 是开源且本地优先的。数据默认存储在这台设备上。";
 "privacy.disclosure.nav.title" = "隐私";
 "privacy.disclosure.principle.1" = "聊天历史和设置默认保留在本地。";
@@ -1131,14 +1059,7 @@
 "Cached Content" = "缓存内容";
 "Refreshing" = "正在刷新";
 "Enable %@" = "启用 %@";
-"settings.notifications.status.updating" = "正在检查权限…";
-"settings.notifications.status.disabled" = "已在 Nola 中关闭";
-"settings.notifications.status.ready" = "iOS 已允许";
-"settings.notifications.status.denied" = "已被 iOS 设置阻止";
-"settings.notifications.status.not_determined" = "尚未请求权限";
-"settings.notifications.status.unavailable" = "权限状态不可用";
 "settings.notifications.permission_denied" = "通知已被 iOS 阻止。你可以稍后在系统设置中允许。";
-"settings.notifications.permission_failed" = "无法更新通知权限：%@";
 "scheduled.filter.empty.title" = "没有匹配的自动化任务";
 "scheduled.filter.empty.detail" = "尝试其它名称或状态筛选。";
 "scheduled.filter.reset" = "重置筛选";
@@ -1208,12 +1129,6 @@
 "scheduled.runs.filter.results" = "%d/%d";
 "scheduled.run_detail.overview.title" = "运行概览";
 "scheduled.run_detail.technical.title" = "技术详情";
-"notifications.source.calendar" = "日历";
-"notifications.source.reminder" = "提醒事项";
-"notifications.source.web" = "网页";
-"notifications.source.health" = "健康";
-"notifications.source.contact" = "联系人";
-"notifications.source.system" = "系统";
 "scheduled.actions.toggle.accessibility" = "启用%@";
 "scheduled_actions.journal.storage_unavailable" = "本地结果存储暂时不可用。";
 "scheduled_actions.journal.not_found" = "此执行结果已不存在。";
@@ -1269,13 +1184,6 @@
 "Skills and MCP" = "技能与 MCP";
 "Diagnostics" = "诊断";
 "Conversations" = "对话";
-"notifications.load_failed.title" = "无法加载通知";
-"notifications.empty.all.title" = "暂无通知";
-"notifications.empty.unread.title" = "没有未读通知";
-"notifications.empty.unread.message" = "你已经处理了所有通知。";
-"notifications.empty.search.title" = "没有匹配的通知";
-"notifications.empty.search.message" = "尝试其他关键词，或清除当前搜索。";
-"notifications.empty.search.clear" = "清除搜索";
 
 /* Conversation execution, permissions, model editing, and learning feedback */
 "Fast, compact, and suitable for lightweight conversations." = "快速轻量，适合日常简短对话。";
@@ -1302,7 +1210,6 @@
 "model.parameters.repetition_penalty.hint" = "控制本地推理中的重复。";
 "scheduled.runs.load_failed" = "运行历史暂时不可用";
 "scheduled.runs.loading" = "正在加载运行历史…";
-"settings.notifications.frequency" = "通知频率";
 
 "model.download.context_format" = "%@ 上下文";
 "model.download.runtime_memory_format" = "64K 时约 %@";
@@ -1768,20 +1675,15 @@
 
 "activity.source" = "来源";
 "activity.all" = "全部";
-"activity.agent" = "智能体";
-"activity.plan" = "计划";
 "activity.loadMore" = "加载更多";
 "activity.reviewSource" = "前往来源会话处理";
 "activity.openSource" = "打开来源会话";
 "activity.unavailable" = "此运行记录已不可用。";
 "activity.status.answered" = "已回答";
-"activity.status.completed" = "已完成";
 "activity.status.action_completed" = "操作完成";
 "activity.status.delegation_accepted" = "已委派";
 "activity.status.incomplete" = "未完成";
 "activity.status.blocked" = "受阻";
-"activity.status.cancelled" = "已取消";
-"activity.status.failed" = "失败";
 "activity.status.queued" = "排队中";
 "activity.status.running" = "运行中";
 "activity.status.waiting_input" = "等待你的回答";
@@ -2450,7 +2352,6 @@
 "model.parameters.compact_threshold_placeholder" = "自动 (85%)";
 "model.parameters.optional" = "可选";
 "tab.chat" = "对话";
-"memory.title" = "记忆";
 "Icon" = "图标";
 "Update service unavailable" = "更新服务不可用";
 "%@, icon could not be rendered" = "%@，无法渲染图标";
@@ -2464,7 +2365,6 @@
 "context.field.document_named" = "文档：%@";
 "permission.error.denied" = "%@ 权限被拒绝";
 "permission.error.request_failed" = "%@ 权限请求失败：%@";
-"health.workout.inactivity_reminder" = "您已经 %d 天没有锻炼了。建议每周进行至少 150 分钟中等强度的有氧运动，保持身体活力。";
 "agent.permission.child_task_rationale" = "子任务 %@ 请求审批\n%@";
 "model.downloader.insufficient_disk_space" = "磁盘空间不足，需要至少 %@";
 "cloud.credential.error.unavailable" = "已保存的云端凭据不可用，请重新配置此模型。";

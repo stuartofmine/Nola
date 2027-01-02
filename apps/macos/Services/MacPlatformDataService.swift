@@ -61,7 +61,6 @@ struct MacPlatformDataContext: Identifiable, Sendable {
 struct MacPlatformContextSelection: Sendable {
     let conversationID: String?
     let kinds: Set<MacDataSourceSnapshot.Kind>
-    let stepGuidance: Bool
     /// The name Core knows the reading model by.
     var model: String?
 }
@@ -233,7 +232,6 @@ final class MacPlatformDataService {
             kinds: Set([MacDataSourceSnapshot.Kind.contacts, .calendar, .reminders, .health].filter { kind in
                 enabled.contains(sourceID(for: kind))
             }),
-            stepGuidance: preferences.object(forKey: MacRunNotificationPreferenceKeys.stepGuidance) as? Bool ?? true,
             model: model
         )
     }
@@ -277,12 +275,7 @@ final class MacPlatformDataService {
             }
         }
         if canReadSelected(.health), let health = HealthSummarySync.latest() {
-            var content = "Activity date: \(health.activityDate.formatted(date: .abbreviated, time: .omitted))\nSteps: \(Int(health.steps))\nDistance: \(String(format: "%.2f", health.distanceKilometers)) km\nActive energy: \(Int(health.activeEnergyKilocalories)) kcal\nExercise: \(Int(health.exerciseMinutes)) min"
-            if selection.stepGuidance {
-                content += health.steps < 5_000
-                    ? "\nStep guidance: activity is low; consider adding a walk if appropriate."
-                    : "\nStep guidance: current activity is on track."
-            }
+            let content = "Activity date: \(health.activityDate.formatted(date: .abbreviated, time: .omitted))\nSteps: \(Int(health.steps))\nDistance: \(String(format: "%.2f", health.distanceKilometers)) km\nActive energy: \(Int(health.activeEnergyKilocalories)) kcal\nExercise: \(Int(health.exerciseMinutes)) min"
             items.append(.init(sourceID: sourceID(for: .health), title: String(localized: "Health"), content: content, observedAt: health.generatedAt, authorization: .available))
         }
         let stillEnabled = registry.enabledSourceIDs(conversationID: cid, model: selection.model)

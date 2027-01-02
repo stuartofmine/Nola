@@ -106,7 +106,6 @@ nonisolated protocol MacAutomationApplicationClient: Sendable {
     func listPendingAutomationExecutions(afterOccurrenceID: String?, limit: Int) throws -> [String]
     func reconcileAutomationExecution(occurrenceID: String, reconciledAtMs: Int64) throws -> MacAutomationExecutionReceipt?
     func observeAutomationWorker(lease: MacAutomationExecutionLease, observation: MacAutomationWorkerObservation, observedAtMs: Int64) throws -> Bool
-    func ackAutomationNotification(occurrenceID: String, notificationID: String, deliveredAtMs: Int64) throws -> Bool
     func loadAutomationRun(id: String) throws -> MacCanonicalAutomationRun?
     func listAutomationRuns(
         automationID: String?,

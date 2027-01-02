@@ -67,7 +67,6 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
             modelApplication: port,
             workspaceFolders: MacWorkspaceFolders(defaults: defaults),
             activityStore: activityStore,
-            completionNotifier: { _, _, _ in },
             readinessIssue: { _ in nil }
         )
         return (port, wm)

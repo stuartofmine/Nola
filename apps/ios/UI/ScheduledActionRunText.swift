@@ -43,9 +43,8 @@ enum ScheduledActionRunText {
         guard !code.isEmpty else { return "" }
 
         switch code {
+        // Earlier versions skipped runs at night.
         case "quiet_hours":
-            return L10n.scheduledActionRunReasonQuietHours
-        case "not_eligible_yet":
             return L10n.scheduledActionRunReasonQuietHours
         case "no_events":
             return L10n.scheduledActionRunReasonNoEvents

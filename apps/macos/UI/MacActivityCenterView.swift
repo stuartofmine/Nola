@@ -10,6 +10,7 @@ struct MacActivityCenterView: View {
     let navigationLabel: String?
     let automationOnly: Bool
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.locale) private var locale
     @Environment(\.macActivityApplicationClient) private var activityClient
     @State private var actionErrorMessage: String?
     init(navigationAction: (() -> Void)? = nil, navigationLabel: String? = nil, automationOnly: Bool = false) {
@@ -25,7 +26,11 @@ struct MacActivityCenterView: View {
                 navigationKind: .back, navigationLabel: LocalizedStringKey(resolvedNavigationLabel)) {
                 EmptyView()
             } actions: {
-                EmptyView()
+                if AppleNotices.shared.unread > 0 {
+                    Button(AppleNoticeText(locale)("readAll")) { Task { await AppleNotices.shared.readAll() } }
+                        .buttonStyle(MacActionButtonStyle())
+                        .accessibilityIdentifier("activity.readAll")
+                }
             }
             if let actionErrorMessage {
                 MacInlineNotice(

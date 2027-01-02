@@ -179,9 +179,6 @@ public final class LocalJSONStorage: @unchecked Sendable {
         public let reason: String?
         public let failureReason: String?
 
-        public let resultEventId: String?
-        public let notificationSent: Bool?
-        public let notificationError: String?
 
         public let modelUsed: String?
         public let tokensUsed: Int?
@@ -221,9 +218,6 @@ public final class LocalJSONStorage: @unchecked Sendable {
             status: Status,
             reason: String? = nil,
             failureReason: String? = nil,
-            resultEventId: String? = nil,
-            notificationSent: Bool? = nil,
-            notificationError: String? = nil,
             modelUsed: String? = nil,
             tokensUsed: Int? = nil,
             processingDurationSec: Double? = nil,
@@ -252,9 +246,6 @@ public final class LocalJSONStorage: @unchecked Sendable {
             self.status = status
             self.reason = reason
             self.failureReason = failureReason
-            self.resultEventId = resultEventId
-            self.notificationSent = notificationSent
-            self.notificationError = notificationError
             self.modelUsed = modelUsed
             self.tokensUsed = tokensUsed
             self.processingDurationSec = processingDurationSec
@@ -383,9 +374,6 @@ public final class LocalJSONStorage: @unchecked Sendable {
                     status: status,
                     reason: meta?.reason,
                     failureReason: meta?.failureReason,
-                    resultEventId: meta?.resultEventId,
-                    notificationSent: run.notificationDelivered == true ? true : meta?.notificationSent,
-                    notificationError: meta?.notificationError,
                     modelUsed: meta?.modelUsed,
                     tokensUsed: meta?.tokensUsed,
                     processingDurationSec: meta?.processingDurationSec,

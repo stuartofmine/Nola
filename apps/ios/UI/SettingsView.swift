@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import PhotosUI
 import SwiftUI
-import UserNotifications
 import UIKit
 
 struct SettingsView: View {
@@ -11,15 +10,6 @@ struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
-    @State private var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
-    @State private var isUpdatingNotificationAuthorization = false
-    @State private var shouldEnableNotificationsAfterSettings = false
-    @State private var notificationError: String?
-
-    @AppStorage("enableNotifications") private var enableNotifications = true
-    @AppStorage("enableStepReminders") private var enableStepReminders = true
-    @AppStorage("aggregateCalendarNotifications") private var aggregateCalendarNotifications = true
-    @AppStorage("notificationFrequency") private var notificationFrequency = "daily"
     @State private var archiveSaveFailed = false
     @State private var compactionSaveFailed = false
     private var archiveDays: ApplePreferenceControl<Int> { container.archiveDaysControl }
@@ -43,17 +33,14 @@ struct SettingsView: View {
         }
         .task { await refreshConversationControls() }
         .onCoreChange([.settings]) { Task { await refreshConversationControls() } }
-        .task { await refreshNotificationAuthorization() }
-        .onChange(of: enableNotifications) { _, enabled in Task { await updateNotificationPreference(enabled: enabled) } }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             Task { await refreshConversationControls() }
-            Task { await refreshNotificationAuthorization(returningToApp: true) }
         }
     }
 
     private enum Category: String, CaseIterable {
-        case general, bots, agents, agent, permissionsAndData, about
+        case general, notifications, bots, agents, agent, permissionsAndData, about
         var titleKey: String {
             switch self {
             case .bots: "Bots"
@@ -65,6 +52,7 @@ struct SettingsView: View {
         var concept: NolaConcept {
             switch self {
             case .general: .settings
+            case .notifications: .notifications
             case .bots: .bots
             case .agents: .experts
             case .agent: .capabilities
@@ -74,7 +62,7 @@ struct SettingsView: View {
         }
     }
 
-    private var categoryGroups: [[Category]] { [[.general], [.bots, .agents, .agent], [.permissionsAndData, .about]] }
+    private var categoryGroups: [[Category]] { [[.general, .notifications], [.bots, .agents, .agent], [.permissionsAndData, .about]] }
 
     private var content: some View {
         settingsPage(title: L10n.settings, showsHeading: false, topInset: ownsNavigationStack ? 4 : DesignTokens.spacing_lg) {
@@ -156,14 +144,12 @@ struct SettingsView: View {
                     .buttonStyle(NolaPressableButtonStyle())
                     .accessibilityIdentifier("settings.general.language")
                 }
-                settingsSectionTitle(NSLocalizedString("settings.navigation.notifications", comment: "Notifications section"))
-                notificationControls
-                if let notificationError {
-                    NolaSettingsStatusBanner(message: notificationError, isError: true) { self.notificationError = nil }
-                }
                 IOSSubagentRoutingSection(runtime: container.applicationRuntime, models: ModelSelectionManager.getAvailableModels())
             }
             .navigationTitle(LocalizedStringKey(category.titleKey)).navigationBarTitleDisplayMode(.inline)
+        case .notifications:
+            settingsPage(title: NSLocalizedString(category.titleKey, comment: "Notifications settings"), showsHeading: false) { IOSNoticeSettings() }
+                .navigationTitle(LocalizedStringKey(category.titleKey)).navigationBarTitleDisplayMode(.inline)
         case .bots: IOSBotsSettingsView(onOpenConversation: onOpenConversation).environmentObject(container)
         case .agents: IOSAgentRoomsView(embeddedInNavigationStack: true).environmentObject(container)
         case .agent: PersonalCapabilitiesLibraryView().environmentObject(container)
@@ -322,56 +308,6 @@ struct SettingsView: View {
         .background(NolaPageBackground())
     }
 
-    private var notificationControls: some View {
-        NolaSettingsCard {
-            NolaSettingsToggleRow(icon: "bell.badge", tint: DesignTokens.actionColor, title: L10n.settingsEnableNotifications, detail: notificationStatusText, isBusy: isUpdatingNotificationAuthorization, isOn: $enableNotifications)
-            if notificationAuthorizationStatus == .denied {
-                NolaSettingsDivider()
-                Button { openApplicationSettings() } label: {
-                    NolaSettingsLinkLabel(
-                        icon: "gearshape.fill", tint: DesignTokens.dangerColor,
-                        title: NSLocalizedString("permission.go_to_settings", value: "Open Settings", comment: "Open system settings"),
-                        detail: NSLocalizedString("settings.notifications.status.denied", value: "Blocked in iOS Settings", comment: "Notifications denied")
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-            Group {
-                NolaSettingsDivider()
-                NolaSettingsToggleRow(icon: "figure.walk", tint: DesignTokens.actionColor, title: L10n.settingsEnableStepReminders, isOn: $enableStepReminders)
-                NolaSettingsDivider()
-                NolaSettingsToggleRow(icon: "calendar", tint: DesignTokens.actionColor, title: L10n.settingsCalendarAggregateNotificationsTitle, isOn: $aggregateCalendarNotifications)
-                NolaSettingsDivider()
-                NolaSettingsPickerRow(icon: "clock", tint: DesignTokens.actionColor, title: NSLocalizedString("settings.notifications.frequency", value: "Notification Frequency", comment: "Notification frequency setting"), selection: $notificationFrequency)
-            }
-            .disabled(!notificationsAreUsable)
-            .opacity(notificationsAreUsable ? 1 : 0.64)
-        }
-        .animation(.easeInOut(duration: 0.2), value: notificationsAreUsable)
-    }
-
-    private var notificationsAreUsable: Bool {
-        enableNotifications && [.authorized, .provisional, .ephemeral].contains(notificationAuthorizationStatus)
-    }
-
-    private var notificationStatusText: String {
-        if isUpdatingNotificationAuthorization {
-            return NSLocalizedString("settings.notifications.status.updating", value: "Checking permission…", comment: "Notification permission update state")
-        }
-        if notificationAuthorizationStatus == .denied {
-            return NSLocalizedString("settings.notifications.status.denied", value: "Blocked in iOS Settings", comment: "Notifications denied")
-        }
-        guard enableNotifications else {
-            return NSLocalizedString("settings.notifications.status.disabled", value: "Off in Nola", comment: "Notifications disabled in app")
-        }
-        switch notificationAuthorizationStatus {
-        case .authorized, .provisional, .ephemeral: return NSLocalizedString("settings.notifications.status.ready", value: "Allowed by iOS", comment: "Notifications authorized")
-        case .denied: return NSLocalizedString("settings.notifications.status.denied", value: "Blocked in iOS Settings", comment: "Notifications denied")
-        case .notDetermined: return NSLocalizedString("settings.notifications.status.not_determined", value: "Permission not requested", comment: "Notification permission not determined")
-        @unknown default: return NSLocalizedString("settings.notifications.status.unavailable", value: "Permission unavailable", comment: "Notification permission unavailable")
-        }
-    }
-
     private var appVersionLabel: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         if let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, !build.isEmpty, build != short { return "\(short) (\(build))" }
@@ -381,41 +317,6 @@ struct SettingsView: View {
     private func settingsSectionTitle(_ title: String, compactSpacing: Bool = false) -> some View {
         IOSHubSectionHeader(title: title)
             .padding(.bottom, compactSpacing ? 0 : -10)
-    }
-
-    @MainActor
-    private func refreshNotificationAuthorization(returningToApp: Bool = false) async {
-        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        notificationAuthorizationStatus = status
-        let requested = shouldEnableNotificationsAfterSettings && returningToApp
-        if returningToApp { shouldEnableNotificationsAfterSettings = false }
-        enableNotifications = SettingsNotificationPresentation.refreshedPreference(current: enableNotifications, requestedFromSettings: requested, authorizationStatus: status)
-        if notificationsAreUsable { notificationError = nil }
-    }
-
-    @MainActor
-    private func updateNotificationPreference(enabled: Bool) async {
-        guard enabled else { UNUserNotificationCenter.current().removeAllPendingNotificationRequests(); return }
-        guard !isUpdatingNotificationAuthorization, !notificationsAreUsable else { return }
-        notificationError = nil
-        if SettingsNotificationPresentation.requiresSystemSettings(requestedEnabled: enabled, authorizationStatus: notificationAuthorizationStatus) {
-            enableNotifications = false
-            openApplicationSettings()
-            return
-        }
-        isUpdatingNotificationAuthorization = true
-        defer { isUpdatingNotificationAuthorization = false }
-        do {
-            let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])
-            await refreshNotificationAuthorization()
-            if !granted {
-                enableNotifications = false
-                notificationError = NSLocalizedString("settings.notifications.permission_denied", value: "Notifications are blocked by iOS. You can allow them later in Settings.", comment: "Notification permission denied guidance")
-            }
-        } catch {
-            enableNotifications = false
-            notificationError = String(format: NSLocalizedString("settings.notifications.permission_failed", value: "Could not update notification permission: %@", comment: "Notification permission update failed"), error.localizedDescription)
-        }
     }
 
     @MainActor @discardableResult
@@ -512,10 +413,8 @@ struct SettingsView: View {
             }
             if !fetcher.sources.isEmpty { completelyCleared = false }
         }
-        if let notificationManager = container.notificationManager {
-            do { try notificationManager.clearAll() }
-            catch { completelyCleared = false; container.logger.log(.warn, "SettingsView", "Failed to clear notifications", metadata: ["error": error.localizedDescription]) }
-        }
+        do { try await AppleNotices.shared.clear() }
+        catch { completelyCleared = false; container.logger.log(.warn, "SettingsView", "Failed to clear notifications", metadata: ["error": error.localizedDescription]) }
         for localModel in Array(container.modelDownloader.downloadedModels) {
             do { try await container.modelDownloader.deleteModelAsync(localModel) }
             catch { completelyCleared = false; container.logger.log(.warn, "SettingsView", "Failed to delete local model", metadata: ["error": error.localizedDescription]) }
@@ -539,25 +438,6 @@ struct SettingsView: View {
         return completelyCleared
     }
 
-    private func openApplicationSettings() {
-        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-        shouldEnableNotificationsAfterSettings = true
-        UIApplication.shared.open(url) { opened in if !opened { shouldEnableNotificationsAfterSettings = false } }
-    }
-}
-
-enum SettingsNotificationPresentation {
-    static func refreshedPreference(current: Bool, requestedFromSettings: Bool, authorizationStatus: UNAuthorizationStatus) -> Bool {
-        switch authorizationStatus {
-        case .denied, .notDetermined: false
-        case .authorized, .provisional, .ephemeral: current || requestedFromSettings
-        @unknown default: current
-        }
-    }
-
-    static func requiresSystemSettings(requestedEnabled: Bool, authorizationStatus: UNAuthorizationStatus) -> Bool {
-        requestedEnabled && authorizationStatus == .denied
-    }
 }
 
 private struct NolaSettingsStatusBanner: View {
@@ -594,135 +474,6 @@ struct NolaSettingsCard<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipShape(shape)
             .hubGlass(in: shape, accentBorder: tint?.opacity(0.34), showShadow: true)
-    }
-}
-
-private struct NolaSettingsIconTile: View {
-    let icon: String
-    let tint: Color
-
-    var body: some View {
-        Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
-            .frame(width: 34, height: 34)
-            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
-    }
-}
-
-struct NolaSettingsLinkLabel: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let icon: String
-    let tint: Color
-    let title: String
-    var detail: String? = nil
-    var trailingIcon: String? = nil
-    var isBusy = false
-
-    var body: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
-            if isBusy {
-                ProgressView().controlSize(.small).frame(width: 34, height: 34)
-                    .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
-                    .accessibilityLabel(title)
-            } else {
-                NolaSettingsIconTile(icon: icon, tint: tint)
-            }
-            VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
-                Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2).fixedSize(horizontal: false, vertical: true)
-                if let detail, !detail.isEmpty {
-                    Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
-            if let trailingIcon, !dynamicTypeSize.isAccessibilitySize {
-                Image(systemName: trailingIcon).font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-        .padding(.horizontal, 14).padding(.vertical, 8).contentShape(Rectangle())
-    }
-}
-
-struct NolaSettingsToggleRow: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let icon: String
-    let tint: Color
-    let title: String
-    var detail: String? = nil
-    var isBusy = false
-    @Binding var isOn: Bool
-
-    private var rowLabel: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
-            NolaSettingsIconTile(icon: icon, tint: tint)
-            VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
-                Text(title).font(.body.weight(.medium))
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-            }
-            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
-        }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-    }
-
-    var body: some View {
-        Group {
-            if isBusy {
-                HStack(spacing: 12) {
-                    rowLabel
-                    ProgressView().controlSize(.small).frame(width: 51).accessibilityLabel(detail ?? title)
-                }
-            } else if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 12) {
-                    Button { isOn.toggle() } label: { rowLabel }.buttonStyle(NolaPressableButtonStyle()).accessibilityHidden(true)
-                    Toggle(title, isOn: $isOn).labelsHidden().accessibilityLabel(title).frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-                }
-            } else {
-                Toggle(isOn: $isOn) { rowLabel }
-            }
-        }
-        .frame(minHeight: detail == nil ? 58 : 66).padding(.horizontal, 14).padding(.vertical, 8)
-    }
-}
-
-private struct NolaSettingsPickerRow: View {
-    let icon: String
-    let tint: Color
-    let title: String
-    @Binding var selection: String
-
-    var body: some View {
-        Menu {
-            Picker(title, selection: $selection) {
-                Text(L10n.settingsNotificationDaily).tag("daily")
-                Text(L10n.settingsNotificationWeekly).tag("weekly")
-                Text(L10n.settingsNotificationImmediate).tag("immediate")
-            }
-        } label: {
-            HStack(spacing: 12) {
-                NolaSettingsIconTile(icon: icon, tint: tint)
-                Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
-                Spacer(minLength: 8)
-                Text(["daily": L10n.settingsNotificationDaily, "weekly": L10n.settingsNotificationWeekly, "immediate": L10n.settingsNotificationImmediate][selection] ?? selection)
-                    .foregroundStyle(.secondary)
-                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.tertiary)
-            }
-            .frame(maxWidth: .infinity, minHeight: 58).padding(.horizontal, 14).padding(.vertical, 8).contentShape(Rectangle())
-        }
-        .buttonStyle(NolaPressableButtonStyle())
-        .accessibilityLabel(title)
-    }
-}
-
-private struct NolaSettingsDivider: View {
-    @Environment(\.colorScheme) private var colorScheme
-    var body: some View {
-        Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5).padding(.leading, 60).accessibilityHidden(true)
     }
 }
 

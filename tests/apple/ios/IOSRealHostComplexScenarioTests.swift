@@ -2915,38 +2915,17 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let draftRepo = FileConversationDraftRepository(root: tempDir.appendingPathComponent("drafts", isDirectory: true))
-        let unified = try FileBasedUnifiedStorage(storageFileName: "e2e_unified_\(UUID().uuidString).json")
         try await withThrowingTaskGroup(of: Void.self) { group in
-            for idx in 0..<8 {
+            for _ in 0..<8 {
                 group.addTask {
-                    _ = try await Task.detached(priority: .utility) {
+                    try await Task.detached(priority: .utility) {
                         let owner = try draftRepo.pendingOwner()
                         _ = try draftRepo.load(.unsent(owner))
-                        let ev = ProcessedEvent(
-                            id: "ev-\(idx)",
-                            source: .reminder,
-                            sourceType: .manual,
-                            sourceId: "src-\(idx)",
-                            title: "Concurrent \(idx)",
-                            date: nil,
-                            start: nil,
-                            due: nil,
-                            priority: Double(idx),
-                            tags: nil,
-                            dedupeKey: "dedupe-\(idx)",
-                            provenance: nil,
-                            metadata: [:],
-                            notes: nil,
-                            hash: idx
-                        )
-                        try unified.saveProcessedEvent(ev)
-                        return try unified.fetchProcessedEvents(limit: 4).count
                     }.value
                 }
             }
             try await group.waitForAll()
         }
-        XCTAssertEqual(try unified.fetchProcessedEvents(limit: nil).count, 8)
     }
 
     @MainActor

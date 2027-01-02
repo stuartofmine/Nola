@@ -471,7 +471,6 @@ extension View {
     func macPanel(cornerRadius: CGFloat = MacDesignTokens.Radius.card) -> some View { modifier(MacPanelModifier(cornerRadius: cornerRadius)) }
     func macToolbarIcon(isActive: Bool = false, fixedWidth: Bool = true) -> some View { modifier(MacToolbarIconModifier(isActive: isActive, fixedWidth: fixedWidth)) }
     func macPlainTitlebarIcon(isActive: Bool = false) -> some View { modifier(MacPlainTitlebarIconModifier(isActive: isActive)) }
-    func macSelectableListRow(isSelected: Bool) -> some View { modifier(MacSelectableListRowModifier(isSelected: isSelected)) }
     func macComposerPill(isActive: Bool = false, tint: Color = MacDesignColor.brand) -> some View { modifier(MacComposerPillModifier(isActive: isActive, tint: tint)) }
 }
 
@@ -487,16 +486,6 @@ private struct MacSelectionHighlightModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous).fill(fillColor)
             }
         }.accessibilityAddTraits(isSelected ? .isSelected : []).animation(MacDesignTokens.Motion.responsive, value: isSelected)
-    }
-}
-
-private struct MacSelectableListRowModifier: ViewModifier {
-    let isSelected: Bool
-    func body(content: Content) -> some View {
-        content.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, MacDesignTokens.Spacing.sm)
-            .macSelectionHighlight(isSelected: isSelected).contentShape(Rectangle())
-            .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4)).listRowBackground(Color.clear)
-            .animation(MacDesignTokens.Motion.responsive, value: isSelected)
     }
 }
 

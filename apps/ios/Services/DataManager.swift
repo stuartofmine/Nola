@@ -83,16 +83,6 @@ public final class DataManager {
         settings["lookAheadDays"] = defaults.integer(forKey: "lookAheadDays")
         settings["hasCompletedOnboarding"] = defaults.bool(forKey: "hasCompletedOnboarding")
         
-        // New notification and reminder settings
-        settings["quietHoursStart"] = defaults.integer(forKey: "quietHoursStart")
-        settings["quietHoursEnd"] = defaults.integer(forKey: "quietHoursEnd")
-        settings["birthdayLeadDays"] = defaults.integer(forKey: "birthdayLeadDays")
-        settings["reminderLeadDays"] = defaults.integer(forKey: "reminderLeadDays")
-        settings["notificationFrequency"] = defaults.string(forKey: "notificationFrequency") ?? "daily"
-        settings["enableNotifications"] = defaults.bool(forKey: "enableNotifications")
-        settings["enableStepReminders"] = defaults.object(forKey: "enableStepReminders") as? Bool ?? true
-        settings["aggregateCalendarNotifications"] = defaults.object(forKey: "aggregateCalendarNotifications") as? Bool ?? true
-        
         exportData["settings"] = settings
         
         // Export canonical data sources, conversations, memories, templates, skills, and MCP servers (excluding secrets)
@@ -259,9 +249,6 @@ public final class DataManager {
                 if let v = r.actionUrl { dict["actionUrl"] = v }
                 if let v = r.dedupeKey { dict["dedupeKey"] = v }
                 if let v = r.reason { dict["reason"] = v }
-                if let v = r.resultEventId { dict["resultEventId"] = v }
-                if let v = r.notificationSent { dict["notificationSent"] = v }
-                if let v = r.notificationError { dict["notificationError"] = v }
                 if let v = r.modelUsed { dict["modelUsed"] = v }
                 if let v = r.tokensUsed { dict["tokensUsed"] = v }
                 if let v = r.processingDurationSec { dict["processingDurationSec"] = v }
@@ -280,13 +267,6 @@ public final class DataManager {
         exportData["exportReport"] = ["partial": !issues.isEmpty, "errors": issues,
                                       "totals": totals, "exported": counts] as [String: Any]
 
-        // Export notification settings
-        var notificationSettings: [String: Any] = [:]
-        if let lastScheduled = defaults.object(forKey: "lastScheduledTime") as? Date {
-            notificationSettings["lastScheduledTime"] = ISO8601DateFormatter().string(from: lastScheduled)
-        }
-        exportData["notificationSettings"] = notificationSettings
-        
         // Export health data aggregation settings (note: raw HealthKit samples are not exported per privacy policy)
         // Only export user-configured health data settings and aggregation preferences
         var healthSettings: [String: Any] = [:]
@@ -351,11 +331,6 @@ public final class DataManager {
             
             // Advanced features
             "urlDataSources",
-            
-            // Notification settings
-            "lastScheduledTime",
-            "enableStepReminders",
-            "aggregateCalendarNotifications",
             
             // Logger
             "logger.minLevel",

@@ -109,7 +109,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             modelApplication: port,
             workspaceFolders: MacWorkspaceFolders(defaults: defaults),
             activityStore: resolvedActivity,
-            completionNotifier: { _, _, _ in },
             readinessIssue: { _ in nil }
         )
     }
@@ -620,7 +619,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: env,
             activityStore: activityStore,
-            completionNotifier: { _, _ in },
             dataSourceRegistry: registry,
             webSourceStore: webStore,
             automationClient: port,
@@ -3231,16 +3229,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             outputPreview: "Restored assistant answer A",
             logPath: nil
         )
-        let backupNotification = MacNotificationInboxItem(
-            identifier: "notif-backup-1",
-            title: "Run Complete",
-            body: "Daily check finished.",
-            date: .now,
-            deliveryState: .history,
-            conversationID: convA,
-            isRead: false
-        )
-
         let canonicalA = try XCTUnwrap(try sourcePort.loadConversation(convA))
         let canonicalB = try XCTUnwrap(try sourcePort.loadConversation(convB))
         let backedUpProductSettings = try MacProductSettingKeys.backedUpKeys.compactMap {
@@ -3253,12 +3241,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             conversations: [MacBackupConversation(canonicalA), MacBackupConversation(canonicalB)],
             activity: [backupActivity],
             automations: [backupAuto],
-            settings: [
-                MacBackupSetting(key: MacRunNotificationPreferenceKeys.agentCompletion, type: .boolean, value: "true")
-            ],
             productSettings: backedUpProductSettings,
-            webSources: [backupWebSource],
-            notifications: [backupNotification]
+            webSources: [backupWebSource]
         )
 
         // Encode -> Decode + invalid format/version rejection checks
@@ -3268,8 +3252,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(decoded.automations.count, 1)
         XCTAssertEqual(decoded.activity.count, 1)
         XCTAssertEqual(decoded.webSources.count, 1)
-        XCTAssertEqual(decoded.settings.count, 1)
-        XCTAssertEqual(decoded.notifications.count, 1)
         XCTAssertEqual(decoded.productSettings.count, backedUpProductSettings.count)
         let savedOrder = try XCTUnwrap(decoded.productSettings.first { $0.key == orderKey.key })
         XCTAssertEqual(try JSONDecoder().decode([String].self, from: Data(savedOrder.valueJSON.utf8)), paths)
@@ -3281,10 +3263,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             conversations: [],
             activity: [],
             automations: [],
-            settings: [],
             productSettings: [],
-            webSources: [],
-            notifications: []
+            webSources: []
         )
         XCTAssertThrowsError(try MacDataBackupCodec.decode(try MacDataBackupCodec.encode(badFormatBackup)))
 
@@ -3295,10 +3275,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             conversations: [],
             activity: [],
             automations: [],
-            settings: [],
             productSettings: [],
-            webSources: [],
-            notifications: []
+            webSources: []
         )
         XCTAssertThrowsError(try MacDataBackupCodec.decode(try MacDataBackupCodec.encode(badVersionBackup)))
 
@@ -3345,18 +3323,12 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             baseDirectory: restoredRoot.appendingPathComponent("Automations"),
             appEnvironment: restoredEnv,
             activityStore: restoredActivityStore,
-            completionNotifier: { _, _ in },
             dataSourceRegistry: restoredRegistry,
             webSourceStore: restoredWebStore,
             automationClient: restoredPort,
             skillCatalogClient: restoredPort
         )
         try restoredAutomationStore.replaceAllThrowing(decoded.automations)
-
-        let restoredNotifRepo = MacNotificationHistoryRepository(supportRoot: restoredRoot.appendingPathComponent("Support"))
-        for notif in decoded.notifications {
-            try await restoredNotifRepo.recordCommitted(notif)
-        }
 
         // Cold reopen restored.db & verify 100% survival of ALL entities
         let verifyPort = try MacApplicationPort(databaseURL: restoredDB)
@@ -6052,36 +6024,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertFalse(store.automations.contains(where: { $0.id == coreID }))
         store.reloadFromStore()
         XCTAssertFalse(store.automations.contains(where: { $0.id == coreID }))
-
-        // Verify MacNotificationCenterStore merges Core notifications and syncs markRead / markAllRead.
-        let markedReadIDs = OSAllocatedUnfairLock(initialState: [String?]())
-        let syntheticCoreItem = MacNotificationInboxItem(
-            identifier: "core-notif-e2e-notif-1",
-            title: "Automation completed",
-            body: "Core One-Shot E2E finished",
-            date: now,
-            deliveryState: .history,
-            conversationID: "auto_e2e_1",
-            isRead: false
-        )
-        let notifStore = MacNotificationCenterStore(
-            coreNotificationsLoader: {
-                _ = try port.listCoreNotifications(unreadOnly: false, locale: "en")
-                return [syntheticCoreItem]
-            },
-            coreNotificationReadMarker: { id in
-                markedReadIDs.withLock { $0.append(id) }
-                try port.markCoreNotificationRead(id: id)
-            }
-        )
-        await notifStore.refresh()
-        let mergedItem = try XCTUnwrap(notifStore.items.first(where: { $0.identifier == "core-notif-e2e-notif-1" }))
-        XCTAssertFalse(mergedItem.isRead)
-        await notifStore.markRead(mergedItem)
-        XCTAssertEqual(markedReadIDs.withLock { $0.first ?? nil }, "e2e-notif-1")
-        XCTAssertEqual(notifStore.items.first(where: { $0.identifier == "core-notif-e2e-notif-1" })?.isRead, true)
-        await notifStore.markAllRead()
-        XCTAssertTrue(markedReadIDs.withLock { $0.contains(where: { $0 == nil }) })
     }
 
     func testBotCreateStartConversationAndComposerDraftInput() async throws {
@@ -6631,7 +6573,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: env,
             activityStore: activity,
-            completionNotifier: { _, _ in },
             dataSourceRegistry: registry,
             webSourceStore: webSources,
             automationClient: port,

@@ -13,6 +13,7 @@ nonisolated private struct AppleSharedText: Sendable {
     static let permissions = load("permissions")
     static let modelChoice = load("model-choice")
     static let answering = load("answering")
+    static let notices = load("notices")
 
     private static func load(_ name: String) -> Catalog {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json"),
@@ -136,6 +137,13 @@ nonisolated struct AppleAnsweringText: Sendable {
     private let text: AppleSharedText
     init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.answering) }
     func callAsFunction(_ name: String) -> String { text.value("answering." + name, [:]) }
+}
+
+/// What may interrupt the person.
+nonisolated struct AppleNoticeText: Sendable {
+    private let text: AppleSharedText
+    init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.notices) }
+    func callAsFunction(_ name: String) -> String { text.value("notice." + name, [:]) }
 }
 
 nonisolated struct AppleContinuityText: Sendable {

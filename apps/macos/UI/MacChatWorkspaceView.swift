@@ -269,6 +269,7 @@ struct MacChatWorkspaceView: View {
     private let inspectorDependencies: MacInspectorDependencies
     private let previewRepository: MacCanonicalConversationRepository
     @Environment(\.macActivityApplicationClient) private var activityClient
+    @Environment(\.controlActiveState) private var controlActiveState
     @StateObject private var modelOwner: MacWorkspaceModelOwner
     @StateObject private var roomWorkspace: MacAgentRoomWorkspace
     @State private var expertChildPresentation: MacExpertChildPresentation?
@@ -778,8 +779,14 @@ struct MacChatWorkspaceView: View {
         }
     }
 
+    /// The chat that the person has in front of them.
+    private var chatInFront: String? {
+        selectedSection == .chat && activePeerTab == nil && controlActiveState == .key ? model.selectedConversationID : nil
+    }
+
     private var connectedWorkspace: some View {
         presentedWorkspace
+        .showsChat(chatInFront)
         // Mounting loads the initial selection. Subsequent selections are
         // loaded by MacWorkspaceModel.selectedConversationID's observer;
         // keying this task by the same ID duplicated recovery/storage work.
@@ -796,8 +803,7 @@ struct MacChatWorkspaceView: View {
         }
         .task {
             if isMainChatWindow {
-                let pendingNotificationID = MacNotificationRouter.shared.consumePendingConversationID()
-                openPendingMainChatSessionIfNeeded(fallback: pendingNotificationID)
+                openPendingMainChatSessionIfNeeded()
                 consumePendingPeerRequest()
                 if let pendingSectionRaw = MacMainChatNavigationHandoff.pendingWorkspaceSection,
                    let section = MacWorkspaceSection(rawValue: pendingSectionRaw) {
@@ -810,12 +816,6 @@ struct MacChatWorkspaceView: View {
             if !executionBackendCatalog.hasExternalBackends {
                 await executionBackendCatalog.refresh(forceRefresh: false, withUsage: false)
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .nolaMacOpenConversation)) { notification in
-            guard isMainChatWindow else { return }
-            guard let conversationID = notification.userInfo?["conversation_id"] as? String else { return }
-            _ = MacNotificationRouter.shared.consumePendingConversationID()
-            openPendingMainChatSessionIfNeeded(fallback: conversationID)
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NolaMacOpenConversationInMainChat"))) { notification in
             guard isMainChatWindow else { return }

@@ -48,8 +48,6 @@ enum IOSWorkspaceDestination: String, CaseIterable, Identifiable, Hashable {
 struct IOSWorkspaceManagementContent: View {
     let destination: IOSWorkspaceDestination
     var initialDirectory: [IOSConversationDirectoryEntry]? = nil
-    var notificationKey: String? = nil
-    var notificationRequestID: UUID? = nil
     var onModelConfigured: ((ModelInfo) -> Void)? = nil
 
     var body: some View {
@@ -59,12 +57,7 @@ struct IOSWorkspaceManagementContent: View {
             case .sources: DataSourcesView()
             case .memory: PersonalIntelligenceDashboardView(embedded: true)
             case .plans: ScheduledActionsView(embedded: true)
-            case .records:
-                if notificationKey != nil || notificationRequestID != nil {
-                    NotificationCenterView(initialDeepLinkKey: notificationKey, ownsNavigationStack: false, deepLinkRequestID: notificationRequestID)
-                } else {
-                    IOSConversationActivityView()
-                }
+            case .records: IOSConversationActivityView()
             case .models: ModelsView(ownsNavigationStack: false, onConfigured: onModelConfigured)
             case .settings: SettingsView(ownsNavigationStack: false)
             }
@@ -77,7 +70,6 @@ struct IOSWorkspaceManagementContent: View {
 struct IOSWorkspaceManagementSheet: View {
     let destination: IOSWorkspaceDestination
     var initialModelSection: IOSModelSetupSection = .service
-    let notificationKey: String?
     var onModelConfigured: ((ModelInfo) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
@@ -87,7 +79,7 @@ struct IOSWorkspaceManagementSheet: View {
                 ModelsView(initialSection: initialModelSection, onConfigured: onModelConfigured)
             } else {
                 NavigationStack {
-                    IOSWorkspaceManagementContent(destination: destination, notificationKey: notificationKey, onModelConfigured: onModelConfigured)
+                    IOSWorkspaceManagementContent(destination: destination, onModelConfigured: onModelConfigured)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button(L10n.close) { dismiss() }.frame(minHeight: 44).accessibilityIdentifier("workspace.management.close")
@@ -98,12 +90,6 @@ struct IOSWorkspaceManagementSheet: View {
         }
         .presentationDragIndicator(.visible)
     }
-}
-
-struct IOSInformationNavigationRequest: Identifiable, Equatable {
-    let id = UUID()
-    let destination: IOSWorkspaceDestination
-    var notificationKey: String? = nil
 }
 
 // MARK: - Monochrome Obsidian / Porcelain Hub Design Helpers
@@ -390,9 +376,8 @@ struct IOSInformationView: View {
     @State private var directoryError: String?
     @State private var searchText = ""
     @Binding var path: [IOSWorkspaceDestination]
-    @Binding var pendingRequests: [IOSInformationNavigationRequest]
+    @Binding var pendingRequests: [IOSWorkspaceDestination]
     var workspacePage: Binding<IOSWorkspacePage>? = nil
-    @State private var activeRequest: IOSInformationNavigationRequest?
     private var pageInset: CGFloat { horizontalSizeClass == .regular ? 24 : 20 }
 
     private var trimmedQuery: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -455,7 +440,7 @@ struct IOSInformationView: View {
                         unifiedSearchResults
                     } else {
                         if summary.attentionSourceCount > 0 {
-                            Button { activeRequest = nil; path.append(.sources) } label: {
+                            Button { path.append(.sources) } label: {
                                 HStack(spacing: 10) {
                                     Circle().fill(DesignTokens.warningColor).frame(width: 7, height: 7)
                                     Text(String(format: String(localized: "information.hero.attentionSources"), summary.attentionSourceCount))
@@ -504,9 +489,7 @@ struct IOSInformationView: View {
             .navigationDestination(for: IOSWorkspaceDestination.self) { item in
                 IOSWorkspaceManagementContent(
                     destination: item,
-                    initialDirectory: directoryLoadedAt == nil ? nil : directory,
-                    notificationKey: item == .records ? activeRequest?.notificationKey : nil,
-                    notificationRequestID: item == .records ? activeRequest?.id : nil
+                    initialDirectory: directoryLoadedAt == nil ? nil : directory
                 )
             }
         }
@@ -524,19 +507,17 @@ struct IOSInformationView: View {
             consumePendingRequest()
         }
         .onChange(of: pendingRequests) { _, _ in consumePendingRequest() }
-        .onChange(of: path) { _, next in if next.isEmpty { activeRequest = nil; consumePendingRequest() } }
+        .onChange(of: path) { _, next in if next.isEmpty { consumePendingRequest() } }
     }
 
     private var quickAddMenuButton: some View {
         Menu {
             Button {
-                activeRequest = nil
                 path.append(.sources)
             } label: {
                 Label(IOSHubL10n.addDataSource, systemImage: "folder.badge.plus")
             }
             Button {
-                activeRequest = nil
                 path.append(.memory)
             } label: {
                 Label(IOSHubL10n.openMemory, systemImage: "person.text.rectangle")
@@ -558,7 +539,7 @@ struct IOSInformationView: View {
         let totalConnected = summary.connectedSourceCount
         let displayedSources = Array(sources.prefix(4))
         return VStack(alignment: .leading, spacing: 0) {
-            Button { activeRequest = nil; path.append(.sources) } label: {
+            Button { path.append(.sources) } label: {
                 HStack(spacing: 10) {
                     Image("nola-link").renderingMode(.template).resizable().scaledToFit()
                         .frame(width: 18, height: 18)
@@ -587,7 +568,6 @@ struct IOSInformationView: View {
 
             Divider().padding(.leading, 34)
             Button {
-                activeRequest = nil
                 NotificationCenter.default.post(name: .nolaOpenModelTab, object: IOSModelSetupSection.host,
                                                 userInfo: ["connectionsTab": true])
             } label: {
@@ -622,7 +602,7 @@ struct IOSInformationView: View {
             Divider().padding(.leading, 34)
             VStack(spacing: 0) {
                 if displayedSources.isEmpty {
-                    Button { activeRequest = nil; path.append(.sources) } label: {
+                    Button { path.append(.sources) } label: {
                         HStack(spacing: 10) {
                             Image("nola-plus").renderingMode(.template).resizable().scaledToFit()
                                 .frame(width: 18, height: 18)
@@ -644,7 +624,7 @@ struct IOSInformationView: View {
                     .buttonStyle(NolaPressableButtonStyle())
                 } else {
                     ForEach(displayedSources) { source in
-                        Button { activeRequest = nil; path.append(.sources) } label: {
+                        Button { path.append(.sources) } label: {
                             HStack(spacing: 10) {
                                 Circle()
                                     .fill(sourceDotColor(for: source))
@@ -702,7 +682,7 @@ struct IOSInformationView: View {
 
     private func statCard(destination: IOSWorkspaceDestination, count: Int, identifier: String, inline: Bool) -> some View {
         let layout = inline ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-        return Button { activeRequest = nil; path.append(destination) } label: {
+        return Button { path.append(destination) } label: {
             layout {
                 HStack(spacing: 7) {
                     destination.concept.image
@@ -745,7 +725,6 @@ struct IOSInformationView: View {
                     .foregroundStyle(DesignTokens.secondaryContentColor)
                 Spacer()
                 Button {
-                    activeRequest = nil
                     path.append(highlight.kind.destination)
                 } label: {
                     HStack(spacing: 3) {
@@ -765,7 +744,6 @@ struct IOSInformationView: View {
                 if let canonicalID = highlight.conversationCanonicalID {
                     NotificationCenter.default.post(name: .nolaOpenChatTab, object: canonicalID)
                 } else {
-                    activeRequest = nil
                     path.append(highlight.kind.destination)
                 }
             } label: {
@@ -811,7 +789,7 @@ struct IOSInformationView: View {
                 if !matchedSources.isEmpty {
                     searchGroupSection(title: IOSWorkspaceDestination.sources.informationTitle) {
                         ForEach(matchedSources) { source in
-                            Button { activeRequest = nil; path.append(.sources) } label: {
+                            Button { path.append(.sources) } label: {
                                 HStack(spacing: 10) {
                                     Circle().fill(sourceDotColor(for: source)).frame(width: 7, height: 7)
                                     Text(source.name).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
@@ -831,7 +809,7 @@ struct IOSInformationView: View {
                 if !matchedMemories.isEmpty {
                     searchGroupSection(title: IOSWorkspaceDestination.memory.informationTitle) {
                         ForEach(matchedMemories.prefix(8)) { item in
-                            Button { activeRequest = nil; path.append(.memory) } label: {
+                            Button { path.append(.memory) } label: {
                                 HStack(spacing: 10) {
                                     Text(IOSHubL10n.tagMemory)
                                         .font(.caption2.weight(.medium))
@@ -1027,10 +1005,8 @@ struct IOSInformationView: View {
     }
 
     private func consumePendingRequest() {
-        guard path.isEmpty, let request = pendingRequests.first else { return }
-        activeRequest = request
-        path.append(request.destination)
-        pendingRequests.removeFirst()
+        guard path.isEmpty, !pendingRequests.isEmpty else { return }
+        path.append(pendingRequests.removeFirst())
     }
 }
 
@@ -1287,6 +1263,7 @@ struct IOSConversationActivityView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var container: ServiceContainer
+    @Environment(\.locale) private var locale
     @State private var selectedSegment: IOSActivityHubSegment = .all
     private var visibleSegment: IOSActivityHubSegment? {
         workspacePage?.wrappedValue == .information ? nil : selectedSegment
@@ -1460,11 +1437,29 @@ struct IOSConversationActivityView: View {
             guard visibleSegment != nil else { return }
             await reloadAll(force: false)
         }
+        .onCoreChange([.activity, .automations, .goals, .notifications]) {
+            // A reader who paged further keeps their list.
+            if entries.count <= 40, !isLoadingMore { Task { await reloadAll(force: true) } }
+        }
         .onDisappear { loadRevision &+= 1; isLoading = false; isLoadingMore = false }
     }
 
     private var topBarActionButtons: some View {
         HStack(spacing: 2) {
+            if AppleNotices.shared.unread > 0 {
+                Button { Task { await AppleNotices.shared.readAll() } } label: {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(width: 34, height: 34)
+                        .hubGlass(in: Circle(), showShadow: false)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: AppleNoticeText(locale)("readAll")))
+                .accessibilityIdentifier("activity.readAll")
+            }
+
             Button { showScheduledActions = true } label: {
                 Image(systemName: "calendar")
                     .font(.system(size: 15, weight: .medium))
