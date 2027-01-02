@@ -130,7 +130,6 @@ object NolaConcepts {
     val Capabilities: ImageVector get() = NolaIcons.Puzzle
     val Mcp: ImageVector get() = NolaIcons.Link
     val Automations: ImageVector get() = NolaIcons.Automation
-    val Schedule: ImageVector get() = NolaIcons.Calendar
     val Memory: ImageVector get() = NolaIcons.Brain
     val Sources: ImageVector get() = NolaIcons.Data
     val Knowledge: ImageVector get() = NolaIcons.File

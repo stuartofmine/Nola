@@ -284,7 +284,7 @@
         <section class="act-empty" aria-label={t($locale, 'chatInspector.list.activity')}>
             <InformationEmpty icon={searching ? 'search' : conceptIcons.activity} title={t($locale, titleKey)} detail={filtered ? undefined : t($locale, 'activity.guide.detail')}>
                 {#if !searching && activeTab !== 'attention'}
-                    <PageAction primary labelled icon={conceptIcons.schedule} href="/automations" onclick={openAutomations} label={t($locale, 'activity.guide.automations')} />
+                    <PageAction primary labelled icon={conceptIcons.automations} href="/automations" onclick={openAutomations} label={t($locale, 'activity.guide.automations')} />
                 {/if}
                 {#if filtered}<button type="button" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button>{/if}
             </InformationEmpty>

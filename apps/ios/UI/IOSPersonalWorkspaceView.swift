@@ -37,7 +37,7 @@ enum IOSWorkspaceDestination: String, CaseIterable, Identifiable, Hashable {
         case .knowledge: .knowledge
         case .sources: .sources
         case .memory: .memory
-        case .plans: .schedule
+        case .plans: .automations
         case .records: .activity
         case .models: .models
         case .settings: .settings

@@ -74,7 +74,7 @@ export function pluginPageIcon(name = '') {
     if (has('terminal', 'chart', 'pulse', 'progress')) return conceptIcons.tasks;
     if (has('folder', 'book', 'archive')) return conceptIcons.workspace;
     if (has('gear', 'setting', 'wrench')) return conceptIcons.settings;
-    if (has('calendar')) return conceptIcons.schedule;
+    if (has('calendar')) return 'calendar';
     if (has('clock', 'timer')) return conceptIcons.activity;
     if (has('doc', 'file', 'note')) return conceptIcons.knowledge;
     if (has('chat', 'message')) return conceptIcons.chats;
