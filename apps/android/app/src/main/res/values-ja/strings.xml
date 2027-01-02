@@ -11,7 +11,6 @@
     <string name="canonical_details">詳細</string>
     <string name="canonical_hide_details">詳細を閉じる</string>
     <string name="canonical_sealed">実行が終了しました</string>
-    <string name="chat_task_sealed">実行が終了しました</string>
     <string name="models_execution_capabilities">モデルの機能</string>
     <string name="models_execution_capabilities_hint">インポート時はツール呼び出しが既定で有効です。プロバイダーの宣言と明示的な設定が優先されます。</string>
     <string name="models_execution_tools">ネイティブツール呼び出し</string>
@@ -48,13 +47,7 @@
     <string name="chat_ask_placeholder">何でも聞いてください...</string>
     <string name="chat_empty_title">どこから始めましょうか？</string>
     <string name="chat_empty_has_models">送信前に、追加済みのモデルを選んでください。</string>
-    <string name="chat_answer_source_file">ファイル</string>
     <string name="chat_answer_source_memory">個人メモリ</string>
-    <string name="chat_answer_source_knowledge">ナレッジ</string>
-    <string name="chat_answer_source_skills">スキル</string>
-    <string name="chat_answer_source_tools">ツール結果</string>
-    <string name="chat_answer_basis_detail">この回答で実際に使用したソースのみ表示します。</string>
-    <string name="chat_answer_memory_updates">%1$d 件のメモリ更新</string>
     <string name="models_tailcat_verify_failed">Tailcat がホストに接続できません。ホストの Tailcat を確認してから、もう一度接続を確認してください。</string>
     <string name="models_tailcat_error_dns">Tailcat がホストアドレスを解決できませんでした。ネットワークの DNS 設定を確認して再試行してください。</string>
     <string name="models_tailcat_error_timeout">Tailcat のホスト接続がタイムアウトしました。ホストがオンラインであることを確認して再試行してください。</string>
@@ -284,7 +277,6 @@
     <string name="data_sources_status_not_tested">未テスト</string>
     <string name="tab_intelligence">インテリジェンス</string>
     <string name="intelligence_subtitle">Nola が理解し、今後も利用する情報です。</string>
-    <string name="intelligence_learning_body">長く覚える価値のある設定や事実を保存すると、回答に更新が表示され、ここに追加されます。</string>
     <string name="intelligence_preferences_title">ユーザー設定</string>
     <string name="intelligence_preferences_empty">長期設定はまだありません。直接追加するか、自然に学習させられます。</string>
     <string name="intelligence_capability_empty_title">スキルがありません</string>
@@ -546,15 +538,7 @@
     <string name="chat_host_mcp_resources">リソース</string>
     <string name="chat_host_mcp_templates">リソーステンプレート</string>
     <string name="chat_host_mcp_prompts">プロンプト</string>
-    <string name="chat_task_control_unavailable">ローカルエージェントの実行中にタスクを操作できます。</string>
     <string name="chat_task_agent">エージェントタスク</string>
-    <string name="chat_task_tool">ツールタスク</string>
-    <string name="chat_task_skill">スキルタスク</string>
-    <string name="chat_task_data_refresh">データ更新</string>
-    <string name="chat_task_guidance_pending">指示を送信中</string>
-    <string name="chat_task_guidance_placeholder">このタスクに指示する</string>
-    <string name="chat_task_guidance_send">指示を送信</string>
-    <string name="chat_task_cancel">タスクをキャンセル</string>
     <string name="models_web_host_setup_title">アドレスとトークンを入力</string>
     <string name="models_web_host_checking">パソコンを確認中…</string>
     <string name="models_save_and_verify">確認して接続</string>
@@ -591,7 +575,6 @@
     <string name="canonical_permission_record">承認記録（読み取り専用）</string>
     <string name="canonical_started">開始時刻</string>
     <string name="canonical_finished">終了時刻</string>
-    <string name="canonical_retained_output">保持された出力の所有者（ダウンロードリンクではありません）</string>
     <string name="canonical_identity">ユーザー情報</string>
     <string name="models_inference_test">モデルをテスト</string>
     <string name="models_inference_test_hint">このモデルの保存済みパラメータで独立したプロンプトを1回実行します。現在のチャットモデルや会話は変更されません。</string>
@@ -608,11 +591,7 @@
     <string name="scheduled_task_instruction_optional">空欄のままにすると、ソースの内容を短く要約します。</string>
     <string name="permission_valid_choice">この操作、またはこの会話内の一致する操作</string>
     <string name="permission_guidance_recorded">指示を記録しました。ツールの引数は変更されていません。引き続き明示的な承認が必要です。</string>
-    <string name="compaction_source_action">元のコンテキストを表示（%1$d件）</string>
-    <string name="compaction_source_loading">元のコンテキストを読み込み中…</string>
-    <string name="compaction_source_unavailable">この会話では元のコンテキストを利用できなくなりました。</string>
     <string name="compaction_source_failed">元のコンテキストを読み込めませんでした。</string>
-    <string name="model_attempt_failed">モデルへのリクエストに失敗しました</string>
 
     <!-- Japanese translations for conversation, model connection, and room UI. -->
     <string name="chat_ui_action_not_executed">このフォーム操作は実行されませんでした。新しい操作を送信する前に、キューから削除してください。</string>
@@ -673,7 +652,6 @@
     <string name="chat_loading_conversation">会話を読み込み中…</string>
     <string name="chat_message_copied">コピーしました</string>
     <string name="chat_save_resend">保存して再送信</string>
-    <string name="chat_task_details_back">会話に戻る</string>
     <string name="chat_task_details_earlier">以前のメッセージを読み込む</string>
     <string name="chat_task_return_parent">親の会話に戻る</string>
     <string name="expert_color_blue">青</string>
@@ -691,13 +669,9 @@
     <string name="goal_pause">一時停止</string>
     <string name="goal_resume">再開</string>
     <string name="goal_start">目標を開始</string>
-    <string name="model_attempt_cancelled">応答を停止しました</string>
-    <string name="model_attempt_details">技術情報</string>
     <string name="chat_copy_manually">テキストを選択してコピー</string>
     <string name="chat_edit_preserves_original">このメッセージ以降を同じ会話内で置き換えて再送信します。入力中の下書きは保持されます。</string>
     <string name="chat_previous_turn_settling">前のリクエストを終了処理中です。入力は保持されています。完了後にもう一度送信してください。</string>
-    <string name="chat_task_details">タスクの詳細 · 読み取り専用</string>
-    <string name="chat_task_details_open">タスクの詳細を表示</string>
     <string name="expert_actions">%1$sの操作</string>
     <string name="expert_archive">アーカイブ</string>
     <string name="expert_archived">アーカイブ済み</string>
@@ -711,15 +685,6 @@
     <string name="expert_template_unavailable">利用できないテンプレート：%1$s</string>
     <string name="goal_operation_pending">目標の操作が確認されていません。元のリクエストは保存されています。</string>
     <string name="goal_operation_retry">元のリクエストを確認して再試行</string>
-    <string name="model_attempt_completed">モデルへのリクエストが完了</string>
-    <string name="model_attempt_next_model">次のモデル：%1$s</string>
-    <string name="model_attempt_next_provider_field">後続のプロバイダーフィールド：%1$s</string>
-    <string name="model_attempt_pending">モデルへのリクエストが保留中</string>
-    <string name="model_attempt_provider_field">プロバイダーフィールド：%1$s</string>
-    <string name="model_attempt_restarted">リクエストを再開済み</string>
-    <string name="model_attempt_route_changed">モデルのルートを変更済み</string>
-    <string name="model_attempt_running">モデルへのリクエストを実行中</string>
-    <string name="model_attempt_waiting">モデルへのリクエストが待機中</string>
 
     <!-- Execution ownership and context scope -->
     <string name="activity_execution_host">実行ホスト</string>
@@ -768,9 +733,6 @@
     <string name="startup_data_recovery">ストレージの空き容量と、現在の Nola がこのデータに対応しているかを確認してから、もう一度お試しください。</string>
     <string name="onboarding_guide_action_later">今はスキップ</string>
     <string name="settings_general">一般</string>
-    <string name="chat_sources_title">出典</string>
-    <string name="chat_sources_all">すべての出典を表示</string>
-    <string name="chat_sources_fewer">出典を折りたたむ</string>
     <string name="models_host_token_keep">空欄にすると、このパソコン用に保存したトークンを使います。</string>
     <string name="models_host_token_new">手動で接続する場合は、パソコンに表示されたアクセストークンを入力してください。</string>
     <string name="permission_settings_title">権限がブロックされています</string>
@@ -816,7 +778,6 @@
     <string name="goal_constraints_hint">1行に1つ、またはカンマ区切りで入力</string>
     <string name="goal_next_wake_format">次回確認：%1$s</string>
     <string name="expert_conflict_refresh">エキスパートが変更されました。更新してから再試行してください。</string>
-    <string name="task_detail_unavailable">タスクの詳細を利用できません</string>
     <string name="chat_ui_host_submission_rejected">ホストが送信を拒否しました。フォームを更新して再試行してください。</string>
     <string name="chat_ui_host_submission_unknown">ホストへの送信結果がまだ確認されていません。</string>
     <string name="chat_ui_submission_rejected">送信が拒否されました。</string>
@@ -832,7 +793,6 @@
     <string name="harness_device_note">プラグインを実行しているコンピュータに接続すると、ここで利用できます。</string>
     <string name="harness_connect">パソコンを接続</string>
     <string name="harness_changed">Host が変更されました。管理画面を開き直してください。</string>
-    <string name="chat_role_user">あなた</string>
     <string name="chat_ui_entry_unavailable">インタラクティブ入力は利用できません。</string>
     <string name="expert_editor_selected_model_unavailable">選択したモデルは利用できません。</string>
     <string name="expert_editor_selected_template_unreadable">選択したテンプレートを読み込めなくなりました。</string>
@@ -861,20 +821,12 @@
     <string name="models_execution_output_standard">標準上限（一般的なプロバイダー）</string>
     <string name="models_execution_output_completion">補完上限（新しい推論モデル）</string>
     <string name="models_parameters_reset">デフォルトに戻す</string>
-    <string name="chat_role_system">システム</string>
     <string name="activity_technical_details">技術的な詳細</string>
     <string name="knowledge_search_hint">タイトル、要点、Wiki を検索</string>
     <string name="knowledge_search_empty">一致するナレッジが見つかりません</string>
     <string name="expert_empty_title">エキスパートはまだありません</string>
     <string name="expert_empty_message">エキスパートを作成すると、指示・モデル・ツールを再利用できます。</string>
-    <string name="chat_task_stall_warning">停滞警告</string>
-    <string name="chat_task_stall_timeout">停滞 · タイムアウト</string>
     <string name="chat_task_status_queued">待機中</string>
-    <string name="chat_task_status_running">実行中</string>
-    <string name="chat_task_status_waiting">待機中</string>
-    <string name="chat_task_status_suspended">一時停止中</string>
-    <string name="chat_task_status_retrying">再試行中</string>
-    <string name="chat_task_status_cancelling">キャンセル中</string>
     <string name="permission_from_subagent">サブエージェント: %1$s</string>
     <string name="permission_queue_pending">%1$d 件中 1 件保留中</string>
     <string name="chat_response_failed_empty">応答に失敗しました。</string>
@@ -894,19 +846,12 @@
     <string name="chat_v2_edit_resend_failed">メッセージを編集して再送信できませんでした</string>
     <string name="chat_missing_host_history">ペアリング済みのホストにこの会話が見つかりません。ホストで元の会話を開くか、ここで新しい会話を開始してください。</string>
     <string name="chat_edit_source_changed">会話が更新されました。会話を開き直してから、このメッセージを編集してください。</string>
-    <string name="inspector_focus_subagent">現在のフォーカス · サブエージェント</string>
-    <string name="inspector_focus_plan_step">現在のフォーカス · 計画ステップ</string>
-    <string name="inspector_focus_main_session">現在のフォーカス · メインセッション</string>
     <string name="dispatch_title">委任したタスク</string>
     <string name="dispatch_continue_hint">次に何をしますか？</string>
     <string name="dispatch_action_failed">操作できませんでした。更新して Git の状態を確認してください。</string>
-    <string name="inspector_delegation_title">メインセッションと委任関係</string>
+    <string name="inspector_delegation_title">タスク</string>
     <string name="inspector_delegation_running_total">%1$d 件実行中 · 計 %2$d</string>
     <string name="inspector_delegation_total">計 %1$d</string>
-    <string name="inspector_main_session_nola">メインセッション · Nola</string>
-    <string name="inspector_status_coordinating">調整中</string>
-    <string name="inspector_status_ready">準備完了</string>
-    <string name="inspector_delegated_from_main">メインセッションから委任</string>
     <string name="expert_subagent_callable_title">サブエージェントとして呼び出し可能</string>
     <string name="models_device_fit_best">この端末に最適</string>
     <string name="models_device_fit_light">軽量・高速</string>
@@ -1332,6 +1277,9 @@
     <string name="activity_guide_detail">タスクが始まると、ここで進捗や結果を確認し、リクエストに対応できます。</string>
     <string name="activity_guide_background">バックグラウンドやスケジュール実行の履歴はまだありません</string>
     <string name="activity_guide_attention">対応が必要なリクエストはありません</string>
+    <string name="task_conversation_read_only">タスクの会話 · 読み取り専用</string>
+    <string name="task_conversation_empty">まだメッセージがありません</string>
+    <string name="task_conversation_failed">このタスクのメッセージを読み込めませんでした</string>
     <string name="activity_run_read_only">自動化の実行履歴 · 読み取り専用</string>
     <string name="activity_run_empty">今回の実行にはまだメッセージがありません</string>
     <string name="activity_run_failed">今回の実行のメッセージを読み込めませんでした</string>

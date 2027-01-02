@@ -4,13 +4,6 @@
 
 import Foundation
 
-nonisolated struct MacAssistantCompactionReference: Codable, Hashable, Identifiable, Sendable {
-    let id: String
-    let summary: String
-    let sourceItemIDs: [String]
-    let sourceFingerprint: String
-}
-
 /// Public canonical display facts, not an executable permission challenge.
 /// Summary, preview and structured result remain separate even when empty/null.
 nonisolated struct MacAssistantToolMetadata: Codable, Hashable, Sendable {
@@ -21,7 +14,6 @@ nonisolated struct MacAssistantToolMetadata: Codable, Hashable, Sendable {
     let summary: String?
     let outputPreview: String?
     let output: MacCanonicalJSONValue?
-    let fullOutput: MacCanonicalToolFullOutput?
     let artifacts: [MacCorePartArtifact]
     let startedAtMs: UInt64?
     let finishedAtMs: UInt64?
@@ -34,10 +26,6 @@ nonisolated struct MacAssistantPresentation: Codable, Hashable, Sendable {
     var textNodes: [MacAssistantTextNode] = []
     var mutableTextNode: MacAssistantTextNode?
     var traceItems: [MacAssistantTrace] = []
-    var sourceReferences: [MacAssistantSourceReference]?
-    var taskHandles: [AgentCoreTaskHandle]?
-    var taskGuidance: [String: AgentCoreTaskGuidanceQueue]?
-    var compactionReferences: [MacAssistantCompactionReference]?
     var lastCommittedID: UUID?
     var isComplete = false
 
@@ -53,47 +41,9 @@ nonisolated struct MacAssistantPresentation: Codable, Hashable, Sendable {
         return textNodes + [mutableTextNode]
     }
 
-    var renderedSourceReferences: [MacAssistantSourceReference] {
-        sourceReferences ?? []
-    }
-
-    var renderedTaskHandles: [AgentCoreTaskHandle] { taskHandles ?? [] }
-    var renderedTaskGuidance: [String: AgentCoreTaskGuidanceQueue] { taskGuidance ?? [:] }
-    var renderedCompactionReferences: [MacAssistantCompactionReference] {
-        compactionReferences ?? []
-    }
-
     var hasVisibleContent: Bool {
         !renderedTextNodes.isEmpty
             || !traceItems.isEmpty
-            || !renderedSourceReferences.isEmpty
-            || !renderedTaskHandles.isEmpty
-            || !renderedCompactionReferences.isEmpty
-    }
-
-    mutating func replaceTaskProjection(
-        _ tasks: [AgentCoreTaskHandle],
-        guidance: [String: AgentCoreTaskGuidanceQueue]
-    ) {
-        guard taskHandles != tasks || taskGuidance != guidance else { return }
-        taskHandles = tasks
-        taskGuidance = guidance
-    }
-
-    mutating func replaceSourceReferences(_ references: [MacAssistantSourceReference]) {
-        guard sourceReferences != references else { return }
-        sourceReferences = references
-    }
-
-    mutating func upsertCompactionReference(_ reference: MacAssistantCompactionReference) {
-        var references = compactionReferences ?? []
-        if let index = references.firstIndex(where: { $0.id == reference.id }) {
-            guard references[index] != reference else { return }
-            references[index] = reference
-        } else {
-            references.append(reference)
-        }
-        compactionReferences = references
     }
 
     var lastStableIdentity: String {

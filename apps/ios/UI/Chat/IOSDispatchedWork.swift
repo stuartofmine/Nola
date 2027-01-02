@@ -211,6 +211,62 @@ struct IOSDispatchedWork: View {
     }
 }
 
+/// The conversation of a task, as the action "open" of Core names it.
+struct IOSTaskConversation: Hashable, Identifiable {
+    let parent, child, task: String
+    var id: String { child }
+}
+
+/// A task that the agent handed out itself. It reads like work handed to other agents.
+struct IOSDelegatedTask: View {
+    let task: AppleInspectorTaskList.Item
+    let model: IOSDispatchModel
+    let choose: @MainActor (AppleCoreAction) -> Void
+    @Environment(\.locale) private var locale
+
+    private var title: String {
+        for candidate in [task.displayTitle(locale: locale), task.lineage?.title, task.current_step] {
+            if let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
+        }
+        return NSLocalizedString("chat.task.agent", value: "Background agent", comment: "Core task kind")
+    }
+
+    var body: some View {
+        let title = title, tone = dispatchTone(task.tone ?? "")
+        let facts = [task.displayedExpertName, task.routingPillText].compactMap { $0 }.filter { !$0.isEmpty && $0 != title }.joined(separator: " · ")
+        HStack(alignment: .top, spacing: 10) {
+            Circle().fill(tone).frame(width: 7, height: 7).padding(.top, 7).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: title).font(.body).lineLimit(2)
+                    Spacer(minLength: 4)
+                    Text(verbatim: task.status_text ?? task.state).font(.footnote.weight(.medium)).foregroundStyle(tone)
+                }
+                if !facts.isEmpty {
+                    Text(verbatim: facts).font(.caption).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(1).truncationMode(.middle)
+                }
+                AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
+                if task.waiting_for_coordinator == true {
+                    Text(AppleWorkerText(locale)("coordinatorHint")).font(.footnote).foregroundStyle(DesignTokens.contentColor)
+                } else if let step = task.current_step, !step.isEmpty, step != title {
+                    Text(verbatim: step).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(4)
+                }
+                if let actions = task.actions, !actions.isEmpty {
+                    AppleBadgeFlowLayout(spacing: 8) {
+                        ForEach(actions) { action in Button(action.label) { choose(action) }.buttonStyle(NolaSecondaryButtonStyle()) }
+                    }
+                    .font(.subheadline.weight(.medium)).controlSize(.small).disabled(model.busyID != nil).padding(.top, 4)
+                }
+                if let failure = model.failure, failure.id == task.id {
+                    Text(verbatim: failure.text).font(.footnote).foregroundStyle(DesignTokens.dangerColor).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("inspector.task.\(task.id)")
+    }
+}
+
 /// A patch by file. Long lines scroll, so that the columns of code stay readable on a phone.
 private struct IOSDispatchChanges: View {
     let title: String
@@ -323,7 +379,7 @@ struct IOSDispatchHint: View {
             }
         }
         .onReceive(observation.$latestEvent) { event in
-            let next = event?.conversationId == conversationID ? event?.items?.lazy.compactMap(\.view).first(where: \.isOpen)?.run : nil
+            let next = event?.conversationId == conversationID ? event?.items.lazy.compactMap(\.view).first(where: \.isOpen)?.run : nil
             if run != next { run = next }
         }
     }

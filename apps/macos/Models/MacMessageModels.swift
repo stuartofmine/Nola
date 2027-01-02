@@ -19,12 +19,6 @@ nonisolated struct MacJournalOwnerKey: Hashable, Sendable {
     let identity: MacAssistantJournalIdentity
 }
 
-nonisolated struct MacDeferredMessageContent: Hashable, Codable, Sendable {
-    let conversationID: String
-    let messageID: String
-    let parts: [MacCanonicalConversationWindow.DeferredTextPart]
-}
-
 /// Ephemeral canonical reading value. Equality observes all typed Parts; hashing
 /// uses the canonical revision/identity, never UI UUIDs or an encoded archive.
 nonisolated struct MacCanonicalPresentationSource: Hashable, Sendable {
@@ -56,13 +50,6 @@ nonisolated struct MacCanonicalMessagePresentation: Hashable, Sendable {
 }
 
 nonisolated struct MacChatMessage: Identifiable, Hashable, Codable, Sendable {
-    var expertMentions: AppleExpertMentions? {
-        for case .historical(let part) in canonicalPresentation?.message.parts ?? [] where part.projection.canonicalKind == "text" {
-            if let mentions = part.projection.expertMentions, mentions.runs(in: text) != nil { return mentions }
-        }
-        return nil
-    }
-
     enum Role: String, Hashable, Codable, Sendable {
         case user
         case assistant
@@ -86,24 +73,23 @@ nonisolated struct MacChatMessage: Identifiable, Hashable, Codable, Sendable {
     var attachmentPartIDs: [String]? = nil
     var presentation: MacAssistantPresentation?
     var deliveryState: DeliveryState? = nil
-    var deferredContent: MacDeferredMessageContent? = nil
-    var historicalDetails: [MacHistoricalPartSelection]? = nil
     var canonicalItemIDs: Set<String>? = nil
     // Exact Core message identity for presentation joins; never archive or
     // persist it through this UI model's explicit CodingKeys.
     var canonicalMessageID: String? = nil
     var canonicalPresentation: MacCanonicalMessagePresentation? = nil
     var uiSurfaceParts: [AppleUISurfacePart] = []
-    var uiHistoryReferences: [AppleUISurfaceReference] = []
     var journalReference: MacJournalMessageReference? = nil
     var scopedJournalText: String? = nil
     var replyAttribution: AppleReplyAttribution? = nil
+    /// The experts that a question names, as Core found them in its words.
+    var expertMentions: AppleExpertMentions? = nil
 
     // Store location is supplied by the live repository, never by an imported
     // message/archive. Journal display bindings are ephemeral read handles.
     private enum CodingKeys: String, CodingKey {
         case id, role, text, createdAt, attachmentNames, attachmentURLs, attachmentMetadata
-        case presentation, deliveryState, deferredContent, historicalDetails, canonicalItemIDs
+        case presentation, deliveryState, canonicalItemIDs
         case replyAttribution
     }
 
@@ -122,8 +108,8 @@ nonisolated struct MacChatMessage: Identifiable, Hashable, Codable, Sendable {
         canonicalMessageID: String? = nil,
         canonicalPresentation: MacCanonicalMessagePresentation? = nil,
         uiSurfaceParts: [AppleUISurfacePart] = [],
-        uiHistoryReferences: [AppleUISurfaceReference] = [],
-        replyAttribution: AppleReplyAttribution? = nil
+        replyAttribution: AppleReplyAttribution? = nil,
+        expertMentions: AppleExpertMentions? = nil
     ) {
         self.id = id
         self.role = role
@@ -139,8 +125,8 @@ nonisolated struct MacChatMessage: Identifiable, Hashable, Codable, Sendable {
         self.canonicalMessageID = canonicalMessageID
         self.canonicalPresentation = canonicalPresentation
         self.uiSurfaceParts = uiSurfaceParts
-        self.uiHistoryReferences = uiHistoryReferences
         self.replyAttribution = replyAttribution
+        self.expertMentions = expertMentions.flatMap { $0.runs(in: text) == nil ? nil : $0 }
     }
 }
 

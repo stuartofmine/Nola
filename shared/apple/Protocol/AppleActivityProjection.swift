@@ -59,6 +59,8 @@ nonisolated struct AppleCoreAction: Decodable, Identifiable, Hashable, Sendable 
     let command: [String: String]?
     /// Asked first, when work would be lost.
     let confirm: Confirmation?
+    /// The conversation that "open" leads to.
+    var conversation_id: String? = nil
 }
 nonisolated struct AppleActivityPage: Decodable, Sendable {
     let entries: [AppleActivityEntry]

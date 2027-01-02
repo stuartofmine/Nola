@@ -18,7 +18,7 @@ pub(crate) fn background_tasks(
         .into_iter()
         .filter(|j| epochs.get(j.run_id.as_str()) == Some(&j.epoch))
         .map(|j| BackgroundTaskSummary {
-            view: None,
+            actions: Vec::new(), view: None,
             id: j.job_id,
             title: j.subtask_id,
             role: format!("{}:{}", j.target_os, j.target_cap),

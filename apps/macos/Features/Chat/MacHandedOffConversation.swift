@@ -239,8 +239,7 @@ private struct MacHandedOffTranscriptHost: View {
                     ForEach(session.transcriptRows(live: live)) { message in
                         MacMessageView(conversationID: rowID, message: message,
                             transcriptWidth: MacChatBubbleLayout.transcriptWidth(availableWidth: proxy.size.width - 40),
-                            isStreaming: message.id == live?.id, liveActivities: [], isSearchMatch: false,
-                            onSendTaskGuidance: { _, _ in }, onRequestTaskCancellation: { _ in }, canControlTasks: false)
+                            isStreaming: message.id == live?.id, liveActivities: [], isSearchMatch: false)
                     }
                     if live == nil && session.busy && session.pending == nil {
                         ProgressView().controlSize(.small)

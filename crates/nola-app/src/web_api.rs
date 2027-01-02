@@ -776,6 +776,10 @@ fn session_header_json_inner(
         map.insert("bot_permission_profile".into(), json!(bot.permission_profile));
         map.insert("botExecutionBackend".into(), json!(bot.execution_backend));
         map.insert("bot_execution_backend".into(), json!(bot.execution_backend));
+        // The conversation of a task belongs to the one that handed it out. A person reads it there and does not write into it.
+        if let Some(task) = s.id.strip_prefix("sub_").and_then(|id| store.get_module_record::<Value>("durable_task", id).ok().flatten()) {
+            map.insert("taskOf".into(), task["parent_session_id"].clone());
+        }
         map.insert("botEnabled".into(), json!(bot.enabled.unwrap_or(true)));
         map.insert("bot_enabled".into(), json!(bot.enabled.unwrap_or(true)));
     }

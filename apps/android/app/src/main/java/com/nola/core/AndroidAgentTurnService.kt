@@ -73,8 +73,7 @@ class AndroidAgentTurnService @Inject constructor(
     private fun localMainContext(id: String): Boolean {
         val record = applicationRuntime.loadConversationHeader(id) ?: return false
         return applicationRuntime.conversationSourceOwner(id) == ConversationSourceOwner.Local &&
-            record.settingsJson?.let { NolaJson.Default.parseToJsonElement(it).jsonObject["agentRoomOwner"] } !is JsonObject &&
-            applicationRuntime.loadConversationProjectionWindowV1(id, limit = 1).projection.taskChildOwner == null
+            record.settingsJson?.let { NolaJson.Default.parseToJsonElement(it).jsonObject["agentRoomOwner"] } !is JsonObject
     }
 
     suspend fun start(request: AndroidAgentTurnRequest): AndroidAgentTurnHandle {

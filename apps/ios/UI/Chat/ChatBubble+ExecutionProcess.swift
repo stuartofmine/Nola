@@ -1,193 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
-// - Purpose: Canonical execution process container, core task projection, thinking disclosure, and skill summary views for ChatBubble.
+// - Purpose: The steps of a reply: its calls, its thoughts, and how it ended.
 //
 import SwiftUI
 import UIKit
-
-struct IOSCoordinatorWaitStatus: View {
-    @Environment(\.locale) private var locale
-    var showsHint = true
-
-    var body: some View {
-        let text = AppleWorkerText(locale)
-        VStack(alignment: .leading, spacing: 4) {
-            Label(text("job.waitingForCoordinator"), systemImage: "bubble.left.and.bubble.right")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(DesignTokens.actionColor)
-            if showsHint {
-                Text(text("coordinatorHint")).font(.subheadline).foregroundStyle(DesignTokens.contentColor)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-struct ChatCoreTaskProjectionView: View {
-    let projection: AgentCoreTaskProjection
-    let parentConversationID: String?
-    var showsSummary = true
-    let controls: [IOSConversationProjectionV1.TaskControlPart]
-    let onOpenResult: (AppleTaskChildDestination) -> Void
-    let onCancel: (String) -> Void
-    let onSendGuidance: (String, String) -> Void
-    @Environment(\.locale) private var locale
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var guidanceDrafts: [String: String] = [:]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(projection.orderedTasks) { task in
-                let waiting = task.waitingForCoordinator && !task.state.isTerminal
-                VStack(alignment: .leading, spacing: 7) {
-                    if showsSummary {
-                        HStack(spacing: 8) {
-                            Image(systemName: icon(for: task)).foregroundStyle(color(for: task))
-                            Text(title(for: task)).font(.subheadline.weight(.semibold))
-                            Spacer(minLength: 8)
-                            if !waiting {
-                                Text(status(for: task.state)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                            }
-                        }
-                        AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
-                        if let routingPill = task.routingPillText {
-                            Text(routingPill)
-                                .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                                .lineLimit(1).truncationMode(.middle)
-                                .padding(.horizontal, 6).padding(.vertical, 1.5)
-                                .background(DesignTokens.choiceFillColor, in: Capsule())
-                                .overlay(Capsule().strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5))
-                                .accessibilityIdentifier("ios-task-card-routing-" + task.id)
-                        }
-                        if waiting {
-                            IOSCoordinatorWaitStatus()
-                        } else if let stallKind = ChatTaskStallPresentation.kind(for: task), !task.state.isTerminal {
-                            Label(stallKind.displayMessage(statusMessage: task.trimmedStatusMessage), systemImage: stallKind.iconName)
-                                .font(.caption.weight(.medium)).foregroundStyle(stallKind.tint).fixedSize(horizontal: false, vertical: true)
-                        } else if let line = (task.currentStep ?? task.trimmedStatusMessage), !task.state.isTerminal {
-                            Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        if let progress = task.progress, !task.state.isTerminal, !waiting {
-                            ProgressView(value: progress).tint(color(for: task))
-                        }
-                    }
-                    if let pending = projection.guidanceQueue(for: task.id)?.pending.last {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(NSLocalizedString("chat.task.guidance.pending", value: "Guidance pending", comment: "Queued task guidance status"))
-                                .font(.caption2.weight(.semibold)).foregroundStyle(.tint)
-                            Text(pending.content).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                        }
-                    }
-                    if controls.contains(where: { $0.taskID == task.id && $0.supportsGuidance && $0.parentRunID?.isEmpty == false }),
-                       task.kind == .agent, !task.state.isTerminal, !task.cancelRequested {
-                        HStack(spacing: 8) {
-                            TextField(NSLocalizedString("chat.task.guidance.placeholder", value: "Guide this task", comment: "Task guidance input placeholder"),
-                                      text: Binding(get: { guidanceDrafts[task.id] ?? "" }, set: { guidanceDrafts[task.id] = $0 }))
-                                .font(.caption).nolaInputFieldSurface().submitLabel(.send).onSubmit { sendGuidance(task.id) }
-                            Button { sendGuidance(task.id) } label: {
-                                Image(systemName: "arrow.up.circle.fill").nolaTouchTarget()
-                            }
-                            .buttonStyle(.borderless).disabled(guidanceText(for: task.id).isEmpty)
-                            .accessibilityLabel(NSLocalizedString("chat.task.guidance.send", value: "Send guidance", comment: "Send task guidance"))
-                        }
-                    }
-                    HStack(spacing: 12) {
-                        if task.kind == .agent, let child = task.lineage?.childSessionID, !child.isEmpty, let parentConversationID,
-                           let parentRunID = controls.first(where: { $0.taskID == task.id })?.parentRunID, !parentRunID.isEmpty {
-                            Button {
-                                onOpenResult(AppleTaskChildDestination(parentConversationID: parentConversationID,
-                                    parentRunID: parentRunID, taskID: task.id, childConversationID: child))
-                            } label: {
-                                Label(NSLocalizedString("chat.task.open_result", value: "Open result", comment: "Open Core task result"),
-                                      systemImage: "arrow.up.right.square")
-                                    .nolaTouchTarget()
-                            }
-                            .font(.caption.weight(.medium)).accessibilityIdentifier("chat.task.openResult.\(task.id)")
-                        }
-                        Spacer(minLength: 0)
-                        if controls.contains(where: { $0.taskID == task.id && $0.supportsCancellation && $0.parentRunID?.isEmpty == false }),
-                           !task.state.isTerminal && !task.cancelRequested {
-                            Button { onCancel(task.id) } label: {
-                                Text(NSLocalizedString("chat.task.cancel", value: "Cancel", comment: "Cancel Core task"))
-                                    .nolaTouchTarget()
-                            }
-                            .font(.caption.weight(.medium)).buttonStyle(.borderless)
-                        }
-                    }
-                }
-                .padding(11)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("chat.task.\(task.id)")
-            }
-        }
-    }
-
-    private func title(for task: AgentCoreTaskHandle) -> String {
-        if let check = task.verificationTitle(locale: locale) { return check }
-        if let custom = task.lineage?.title?.nonEmpty { return custom }
-        switch task.kind {
-        case .agent: return NSLocalizedString("chat.task.agent", value: "Background agent", comment: "Core task kind")
-        case .tool: return NSLocalizedString("chat.task.tool", value: "Background tool", comment: "Core task kind")
-        case .skill: return NSLocalizedString("chat.task.skill", value: "Skill task", comment: "Core task kind")
-        case .dataRefresh: return NSLocalizedString("chat.task.data_refresh", value: "Data refresh", comment: "Core task kind")
-        }
-    }
-
-    private func status(for state: AgentCoreTaskState) -> String {
-        switch state {
-        case .queued: String(localized: "chat.task.state.queued")
-        case .running: String(localized: "chat.task.state.running")
-        case .waiting: String(localized: "chat.task.state.waiting")
-        case .suspended: String(localized: "chat.task.state.suspended")
-        case .retryWaiting: String(localized: "chat.task.state.retry_waiting")
-        case .completed: String(localized: "chat.task.state.completed")
-        case .sealed: String(localized: "chat.task.state.sealed")
-        case .failed: String(localized: "chat.task.state.failed")
-        case .cancelled: String(localized: "chat.task.state.cancelled")
-        }
-    }
-
-    private func icon(for task: AgentCoreTaskHandle) -> String {
-        if let stallKind = ChatTaskStallPresentation.kind(for: task), !task.state.isTerminal { return stallKind.iconName }
-        switch task.state {
-        case .sealed: return "archivebox"
-        case .completed: return "checkmark.circle.fill"
-        case .failed, .cancelled: return "xmark.circle.fill"
-        default:
-            switch task.kind {
-            case .agent: return "person.crop.circle.badge.clock"
-            case .tool: return "gearshape.2"
-            case .skill: return "wand.and.stars"
-            case .dataRefresh: return "arrow.clockwise"
-            }
-        }
-    }
-
-    private func color(for task: AgentCoreTaskHandle) -> Color {
-        if let stallKind = ChatTaskStallPresentation.kind(for: task), !task.state.isTerminal { return stallKind.tint }
-        switch task.state {
-        case .sealed, .cancelled: return .secondary
-        case .completed: return .green
-        case .failed: return .red
-        case .suspended, .retryWaiting: return .orange
-        case .queued, .running, .waiting: return .accentColor
-        }
-    }
-
-    private func guidanceText(for taskId: String) -> String {
-        (guidanceDrafts[taskId] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func sendGuidance(_ taskId: String) {
-        let content = guidanceText(for: taskId)
-        guard !content.isEmpty, controls.contains(where: { $0.taskID == taskId && $0.supportsGuidance }),
-              let task = projection.tasks[taskId], !task.state.isTerminal, !task.cancelRequested else { return }
-        guidanceDrafts[taskId] = ""
-        onSendGuidance(taskId, content)
-    }
-}
 
 nonisolated struct IOSMessagePartReadingKey: Hashable {
     let source, conversation, message, part: String
@@ -268,10 +84,6 @@ enum ChatExecutionProcessPolicy {
         return value == missing ? nil : value
     }) -> String {
         localize(displayKey) ?? localize("chat.step.failed") ?? "This step failed"
-    }
-
-    static func taskControlShowsSummary(taskID: String, parts: [IOSConversationProjectionV1.Part]) -> Bool {
-        !parts.contains { if case .task(_, _, let existingID, _, _, _, _, _, _) = $0 { return existingID == taskID }; return false }
     }
 
     static func segments(_ parts: [IOSConversationProjectionV1.Part], progressIDs: Set<String> = [],
@@ -494,9 +306,6 @@ enum ChatResponseStatusPolicy {
     }
 
     private static func directFailureDetail(for message: ChatMessage) -> String? {
-        for part in message.canonicalParts.reversed() {
-            if case .modelAttempt(let attempt) = part, let text = attempt.failure.message.nonEmpty { return text }
-        }
         for key in ["nola.failureMessage", "nola.error", "error"] {
             if let text = message.metadata[key]?.nonEmpty { return text }
         }
@@ -506,9 +315,6 @@ enum ChatResponseStatusPolicy {
                 if !localized.isEmpty { return localized }
                 if let trimmedCode = code.nonEmpty { return trimmedCode }
             }
-        }
-        for part in message.canonicalParts.reversed() {
-            if case .journalDetail(_, _, _, _, let content) = part, let text = content.nonEmpty { return text }
         }
         return nil
     }
@@ -556,50 +362,6 @@ struct IOSActivityDetail<Content: View>: View {
             .onChange(of: contentHeight) { _, _ in
                 if followsStreaming && followsBottom && !dragging { proxy.scrollTo("detail", anchor: .bottom) }
             }
-        }
-    }
-}
-
-struct IOSSkillSummary: View {
-    let skillID, name: String
-    let state: IOSConversationProjectionV1.ActivityState
-    let live: Bool
-    let turns, tools: UInt32
-    let millis: UInt64
-    let failure: String?
-    @State private var showsDetails = false
-
-    private var title: String {
-        if skillID == "conduct-deep-research", name.isEmpty || name == skillID {
-            return NSLocalizedString("chat.skill.deep_research", value: "Deep research", comment: "Built-in skill")
-        }
-        return name.isEmpty ? skillID : name
-    }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Label(title, systemImage: "wand.and.stars").font(.callout.weight(.medium))
-            Spacer(minLength: 4)
-            Text(state == .running && !live ? NSLocalizedString("activity.status.incomplete", value: "Incomplete", comment: "Skill has no terminal result") : ChatExecutionProcessPolicy.activityTitle(state))
-                .font(.caption).foregroundStyle(DesignTokens.secondaryContentColor)
-            Button { showsDetails = true } label: { Image(systemName: "info.circle").nolaTouchTarget() }
-                .buttonStyle(.plain).foregroundStyle(DesignTokens.secondaryContentColor).accessibilityLabel(Text("chat.request.diagnostic_details"))
-        }
-        .sheet(isPresented: $showsDetails) {
-            NavigationStack {
-                Form {
-                    Group {
-                        LabeledContent("chat.part.diagnostic.model_turns", value: String(turns))
-                        LabeledContent("chat.part.diagnostic.tool_calls", value: String(tools))
-                        Text(Duration.seconds(Double(millis) / 1000).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated)))
-                        if let failure, !failure.isEmpty { Text(failure).foregroundStyle(DesignTokens.secondaryContentColor) }
-                    }
-                    .listRowBackground(DesignTokens.cardBackgroundColor).listRowSeparatorTint(DesignTokens.borderColor)
-                }
-                .nolaGroupedSurface().navigationTitle(title)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("common.done") { showsDetails = false } } }
-            }
-            .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
     }
 }

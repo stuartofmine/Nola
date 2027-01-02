@@ -83,6 +83,8 @@ struct MacInspectorProgressView: View {
     @State private var isScheduleExpanded = false
     @State private var controlPending = false
     @State private var dispatch = MacDispatchModel()
+    @State private var stoppingTaskID: String?
+    @State private var taskFailure: TaskFailure?
     @Environment(\.macActivityApplicationClient) private var activityClient
     @Environment(\.scenePhase) private var scenePhase
     var draftStore: MacInspectorGoalDraftStore? = nil
@@ -130,7 +132,8 @@ struct MacInspectorProgressView: View {
                             todos: mode == .goal ? [] : todos, tasks: mode == .goal ? [] : ownTasks,
                             showsEmptyState: dispatch.runs.isEmpty,
                             mainSessionTitle: model.selectedConversationDisplayTitle,
-                            mainSessionRunning: model.inspectorSelectedConversationIsRunning
+                            mainSessionRunning: model.inspectorSelectedConversationIsRunning,
+                            stoppingTaskID: stoppingTaskID, taskFailure: taskFailure, onTaskAction: perform
                         ).equatable().id(refresh.owner)
                     }
                     if mode != .progress && snapshot?.active == nil {
@@ -166,6 +169,24 @@ struct MacInspectorProgressView: View {
     /// Work handed to other agents has its own list with the next steps. A chat on another computer has only the rows below.
     private var ownTasks: [MacInspectorProgressSnapshot.Tasks.Item] {
         dispatch.runs.isEmpty ? tasks : tasks.filter { $0.view == nil }
+    }
+
+    nonisolated struct TaskFailure: Equatable { let id, text: String }
+
+    private func perform(_ action: AppleCoreAction, _ task: MacInspectorProgressSnapshot.Tasks.Item) {
+        guard let owner = model.selectedConversationID else { return }
+        if let child = action.conversation_id {
+            MacMainChatNavigationHandoff.openTaskConversation(.init(id: task.id, conversationID: child, parentID: owner, title: task.title ?? ""))
+            return
+        }
+        guard action.id == "cancel", stoppingTaskID == nil else { return }
+        (stoppingTaskID, taskFailure) = (task.id, nil)
+        Task { @MainActor in
+            do { try await model.stopTask(task.id, conversationID: owner) }
+            catch { taskFailure = .init(id: task.id, text: error.localizedDescription) }
+            stoppingTaskID = nil
+            retry += 1
+        }
     }
 
     private func loadDispatch() async {
@@ -385,6 +406,9 @@ struct MacInspectorProgressContent: View, Equatable {
     var showsEmptyState = true
     var mainSessionTitle: String = "Nola"
     var mainSessionRunning: Bool = false
+    var stoppingTaskID: String? = nil
+    var taskFailure: MacInspectorProgressView.TaskFailure? = nil
+    var onTaskAction: (AppleCoreAction, MacInspectorProgressSnapshot.Tasks.Item) -> Void = { _, _ in }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -400,6 +424,7 @@ struct MacInspectorProgressContent: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.snapshot == rhs.snapshot && lhs.todos == rhs.todos && lhs.tasks == rhs.tasks
             && lhs.showsEmptyState == rhs.showsEmptyState
+            && lhs.stoppingTaskID == rhs.stoppingTaskID && lhs.taskFailure == rhs.taskFailure
             && lhs.mainSessionTitle == rhs.mainSessionTitle && lhs.mainSessionRunning == rhs.mainSessionRunning
     }
 
@@ -604,64 +629,77 @@ struct MacInspectorProgressContent: View, Equatable {
     private func delegatedSubagentNode(_ task: MacInspectorProgressSnapshot.Tasks.Item) -> some View {
         let isExpanded = expandedTaskIDs.contains(task.id), isFocused = focusedTask?.id == task.id
         let title = taskDisplayTitle(task)
+        return VStack(alignment: .leading, spacing: 7) {
+            Button {
+                selectedFocusTaskID = task.id
+                if isExpanded { expandedTaskIDs.remove(task.id) } else { expandedTaskIDs.insert(task.id) }
+            } label: {
+                taskFacts(task, title: title, isExpanded: isExpanded)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("mac-inspector-subagent-" + task.id)
+            if let actions = task.actions, !actions.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(actions) { action in
+                        Button(action.label) { onTaskAction(action, task) }.buttonStyle(MacActionButtonStyle())
+                            .disabled(action.conversation_id == nil && stoppingTaskID != nil)
+                            .accessibilityIdentifier("mac-inspector-task-\(action.id)")
+                    }
+                    if stoppingTaskID == task.id { ProgressView().controlSize(.mini) }
+                }
+                .controlSize(.small).font(.system(size: 11))
+            }
+            if let taskFailure, taskFailure.id == task.id {
+                Text(taskFailure.text).font(.caption).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isFocused ? MacDesignColor.selected : .clear, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel, style: .continuous))
+    }
+
+    private func taskFacts(_ task: MacInspectorProgressSnapshot.Tasks.Item, title: String, isExpanded: Bool) -> some View {
         let expertName = task.displayedExpertName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let stepText = (task.view?.notice?.text ?? task.current_step)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let primaryInk = colorScheme == .dark ? Color.white : Color.primary
         let secondaryInk = colorScheme == .dark ? Color.white.opacity(0.70) : Color.secondary
         let badgeInk = colorScheme == .dark ? Color.white.opacity(0.80) : Color.secondary
-        return Button {
-            selectedFocusTaskID = task.id
-            if isExpanded { expandedTaskIDs.remove(task.id) } else { expandedTaskIDs.insert(task.id) }
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .center, spacing: 6) {
-                    Image(systemName: Self.symbol(task.state)).font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(task.isActive ? MacDesignColor.brand : secondaryInk)
-                    Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(primaryInk).lineLimit(isExpanded ? 4 : 1)
-                    Spacer(minLength: 4)
-                    if let view = task.view {
-                        Text(verbatim: view.status).font(.caption.weight(.medium)).foregroundStyle(dispatchTone(view.tone))
-                    } else if task.waiting_for_coordinator != true { status(task.state) }
-                }
-                AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
-                if task.waiting_for_coordinator == true {
-                    Label(AppleWorkerText(locale)("job.waitingForCoordinator"), systemImage: "bubble.left.and.bubble.right")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(primaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                let showsExpertBadge = expertName.map { !$0.isEmpty && $0 != title } ?? false
-                let routingPill = task.routingPillText
-                if showsExpertBadge, let expertName, let routingPill {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            subagentMetadataPill("@\(expertName)", ink: badgeInk).fixedSize(horizontal: true, vertical: false)
-                            subagentMetadataPill(routingPill, ink: badgeInk).fixedSize(horizontal: true, vertical: false)
-                                .accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            subagentMetadataPill("@\(expertName)", ink: badgeInk)
-                            subagentMetadataPill(routingPill, ink: badgeInk).accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
-                        }
-                    }
-                } else if showsExpertBadge, let expertName {
-                    subagentMetadataPill("@\(expertName)", ink: badgeInk)
-                } else if let routingPill {
-                    subagentMetadataPill(routingPill, ink: badgeInk).accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
-                }
-                if let stepText, !stepText.isEmpty, stepText != title {
-                    Text(stepText).font(.caption).foregroundStyle(secondaryInk).lineLimit(isExpanded ? 8 : 2).fixedSize(horizontal: false, vertical: true)
-                }
-                if task.isActive, let rawProgress = task.progress {
-                    ProgressView(value: min(max(rawProgress, 0.0), 1.0)).progressViewStyle(.linear).controlSize(.small).tint(MacDesignColor.brand)
-                }
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 6) {
+                Image(systemName: Self.symbol(task.state)).font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(task.isActive ? MacDesignColor.brand : secondaryInk)
+                Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(primaryInk).lineLimit(isExpanded ? 4 : 1)
+                Spacer(minLength: 4)
+                taskStatus(task)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isFocused ? MacDesignColor.selected : .clear, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel, style: .continuous))
-            .contentShape(Rectangle())
+            AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
+            let showsExpertBadge = expertName.map { !$0.isEmpty && $0 != title } ?? false
+            let routingPill = task.routingPillText
+            if showsExpertBadge, let expertName, let routingPill {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        subagentMetadataPill("@\(expertName)", ink: badgeInk).fixedSize(horizontal: true, vertical: false)
+                        subagentMetadataPill(routingPill, ink: badgeInk).fixedSize(horizontal: true, vertical: false)
+                            .accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        subagentMetadataPill("@\(expertName)", ink: badgeInk)
+                        subagentMetadataPill(routingPill, ink: badgeInk).accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
+                    }
+                }
+            } else if showsExpertBadge, let expertName {
+                subagentMetadataPill("@\(expertName)", ink: badgeInk)
+            } else if let routingPill {
+                subagentMetadataPill(routingPill, ink: badgeInk).accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
+            }
+            if let stepText, !stepText.isEmpty, stepText != title {
+                Text(stepText).font(.caption).foregroundStyle(secondaryInk).lineLimit(isExpanded ? 8 : 2).fixedSize(horizontal: false, vertical: true)
+            }
+            if task.isActive, let rawProgress = task.progress {
+                ProgressView(value: min(max(rawProgress, 0.0), 1.0)).progressViewStyle(.linear).controlSize(.small).tint(MacDesignColor.brand)
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("mac-inspector-subagent-" + task.id)
     }
 
     private func subagentMetadataPill(_ text: String, ink: Color) -> some View {
@@ -717,11 +755,13 @@ struct MacInspectorProgressContent: View, Equatable {
     }
 
     @ViewBuilder private func focusStatus(_ value: String) -> some View {
-        if focusedTask?.waiting_for_coordinator == true {
-            Text(AppleWorkerText(locale)("job.waitingForCoordinator")).font(.subheadline.weight(.medium))
-        } else {
-            status(value)
-        }
+        if let task = focusedTask { taskStatus(task) } else { status(value) }
+    }
+
+    /// Core names the state of a task, here and in every other app.
+    private func taskStatus(_ task: MacInspectorProgressSnapshot.Tasks.Item) -> some View {
+        Text(verbatim: task.view?.status ?? task.status_text ?? task.state)
+            .font(.caption.weight(.medium)).foregroundStyle(dispatchTone(task.view?.tone ?? task.tone ?? ""))
     }
 
     private func status(_ value: String) -> some View { MacProgressStatus(value: value) }

@@ -727,8 +727,6 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         let text = projected.parts.compactMap { part -> String? in
             switch part {
             case .text(let value): return value.isDisclosed ? value.markdown : nil
-            case .uiAction(let value): return value.summary
-            case .historical(_, _, let projection): return projection.timelineText
             default: return nil
             }
         }.joined(separator: "\n\n")

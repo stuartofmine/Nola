@@ -25,8 +25,6 @@ extension ChatManager {
             return
         }
         agentTraceReducer = AgentTraceReducer()
-        webAgentTaskProjectionReducer = AgentCoreTaskProjectionReducer()
-        agentTaskProjection = AgentCoreTaskProjection()
         agentTraceContext = AgentTraceContext(
             conversationId: conversationIdentity,
             messageId: messageIdentity
@@ -225,11 +223,6 @@ extension ChatManager {
         if thinking != reasoning { thinking = reasoning }
         let tools = content.parts.compactMap(IOSConversationProjectionPresenter.toolEvent)
         if hostToolEvents != tools { hostToolEvents = tools }
-        let sources = IOSConversationProjectionPresenter.sourceReferences(from: content.parts)
-        if sourceReferences != sources {
-            sourceReferences = sources
-            NotificationCenter.default.post(name: .chatAgentSourceReferencesDidChange, object: sources)
-        }
         let finished = !thinking.isEmpty && content.parts.allSatisfy {
             if case .reasoning(let part) = $0 { return part.state == .completed || part.state == .sealed || part.state == .cancelled || part.state == .failed }
             return true

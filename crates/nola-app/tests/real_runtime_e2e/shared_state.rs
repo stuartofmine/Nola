@@ -1370,6 +1370,95 @@ fn real_a_question_keeps_the_experts_it_names_e2e() {
     assert_eq!(asked("phone-chat")["expert_mentions"], Value::Null);
 }
 
+/// The main agent hands out a task that goes on for long. Every app sees it in the same list, can read what it
+/// says, and stops it for good, also when another process runs it.
+#[test]
+fn real_a_running_task_is_read_and_stopped_from_any_app_e2e() {
+    use std::{io::{BufRead, BufReader, Read, Write}, sync::{atomic::{AtomicUsize, Ordering}, Arc}, time::{Duration, Instant}};
+    let app = App::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    let said = Arc::new(AtomicUsize::new(0));
+    let counted = said.clone();
+    std::thread::spawn(move || for stream in listener.incoming() {
+        let (Ok(mut stream), said) = (stream, counted.clone()) else { return };
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut length, mut line) = (0, String::new());
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") { length = value.trim().parse().unwrap(); }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let rows = body["messages"].as_array().cloned().unwrap_or_default();
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+            let mut part = |delta: Value, end: Value| {
+                write!(stream, "data: {}\n\n", json!({"choices": [{"index": 0, "delta": delta, "finish_reason": end}]})).is_ok() && stream.flush().is_ok()
+            };
+            if rows.iter().any(|row| row["role"] == "user" && row["content"].to_string().contains("Count the pebbles")) {
+                for word in 0..1_500 {
+                    if !part(json!({"content": format!("pebble{word} ")}), Value::Null) { return; }
+                    said.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                part(json!({}), json!("stop"));
+            } else if rows.last().is_some_and(|row| row["role"] == "user") {
+                part(json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "spawn_agent",
+                    "arguments": json!({"role": "Counter", "prompt": "Count the pebbles", "background": true}).to_string()}}]}), json!("tool_calls"));
+            } else {
+                part(json!({"content": "It is being counted."}), json!("stop"));
+            }
+        });
+    });
+    app.models_at(&address, [64_000, 64_000]);
+    let id = app.web(Method::POST, "/api/chat/conversations", json!({"title": "Beach", "permissionProfile": "allow_all"}))["conversationId"].as_str().unwrap().to_owned();
+    let root = format!("/api/chat/conversations/{id}");
+    let reply = app.http.post(format!("{}{root}/messages", app.base)).header("Origin", &app.base)
+        .header("Accept", "text/event-stream").json(&json!({"content": "How many?", "stream": true})).send().unwrap().text().unwrap();
+
+    let until = Instant::now() + Duration::from_secs(20);
+    while said.load(Ordering::SeqCst) < 20 {
+        assert!(Instant::now() < until, "{reply}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let listed = || app.native("load_session_projection", json!({"conversation_id": id, "view": "progress", "include_tasks": true, "locale": "de"}))["task_projection"].clone();
+    let task = |list: &Value| list["tasks"][list["order"][0].as_str().unwrap_or_default()].clone();
+    let running = task(&listed());
+    assert_eq!((&running["state"], &running["status_text"], &running["tone"]), (&json!("running"), &json!("Läuft"), &json!("active")), "{running}");
+    let task_id = running["id"].as_str().unwrap().to_owned();
+    let child = format!("sub_{task_id}");
+    assert_eq!(running["actions"], json!([
+        {"id": "open", "label": "Unterhaltung öffnen", "confirm": null, "conversation_id": child},
+        {"id": "cancel", "label": "Stoppen", "confirm": null},
+    ]), "{running}");
+    let on_web = app.web(Method::GET, &format!("{root}/tasks?locale=de"), Value::Null);
+    for word in ["actions", "status_text", "tone"] { assert_eq!(on_web["tasks"][0][word], running[word], "{on_web}"); }
+
+    // What it was asked is there for a phone at the computer and for an app on it.
+    let host = app.store.get_kv("host_id").unwrap().unwrap();
+    for window in [
+        app.native("load_conversation_projection_window_v1", json!({"conversation_id": child, "limit": 8, "locale": "de"})),
+        app.web(Method::POST, &format!("/api/chat/conversations/{child}/messages"), json!({"operation": "window", "expected_host_id": host, "limit": 8}))["result"].clone(),
+    ] {
+        let first = &window["projection"]["messages"][0];
+        assert!(first["role"] == "user" && first["parts"].to_string().contains("Count the pebbles"), "{window}");
+    }
+
+    let stopped = app.native("orchestration_cancel", json!({"run_id": task_id}));
+    assert_eq!(stopped["task"]["status"], "stopped", "{stopped}");
+    std::thread::sleep(Duration::from_millis(700));
+    let silent = said.load(Ordering::SeqCst);
+    for _ in 0..10 {
+        let now = task(&listed());
+        assert_eq!((&now["state"], now["actions"].as_array().unwrap().len()), (&json!("stopped"), 1), "{now}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(said.load(Ordering::SeqCst), silent, "the task went on after it was stopped");
+    assert!(silent < 400, "{silent}");
+}
+
 /// A phone only names the model. Its address, its limits, its sampling and how much it thinks come from Core, as do the
 /// choices of the chat. The level that is set for a model is the same on every page that shows it.
 #[test]

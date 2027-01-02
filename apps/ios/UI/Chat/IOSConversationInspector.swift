@@ -51,7 +51,6 @@ struct IOSConversationInspector: View {
     var embeddedInNavigationStack: Bool = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.locale) private var locale
     @State private var facts: IOSInspectorProgressFacts?
     @State private var plan: IOSInspectorProgressFacts.Plan?
     @State private var loadedOwner: String?
@@ -83,6 +82,7 @@ struct IOSConversationInspector: View {
     @State private var goalWake = Date().addingTimeInterval(3600)
     @State private var copiedResourceID: UserUploadedContextItem.ID?
     @State private var dispatch = IOSDispatchModel()
+    @State private var openedTask: IOSTaskConversation?
 
     init(
         pane: IOSConversationInspectorPane, conversationID: String?,
@@ -232,16 +232,7 @@ struct IOSConversationInspector: View {
                         if !currentTasks.isEmpty {
                             Section(goalText("inspector.section.tasks", "Tasks")) {
                                 ForEach(currentTasks) { task in
-                                    if task.isActive, task.waiting_for_coordinator == true {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            Text(taskDisplayTitle(task)).font(.body)
-                                            AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
-                                            IOSCoordinatorWaitStatus()
-                                        }
-                                        .listRowBackground(DesignTokens.cardBackgroundColor)
-                                    } else {
-                                        inspectorStatusRow(title: taskDisplayTitle(task), state: task.state, task: task)
-                                    }
+                                    IOSDelegatedTask(task: task, model: dispatch) { choose($0, for: task) }
                                 }
                             }
                         }
@@ -260,6 +251,9 @@ struct IOSConversationInspector: View {
         }
         .nolaGroupedSurface()
         .presentsDispatch(dispatch)
+        .navigationDestination(item: $openedTask) { opened in
+            IOSTaskChildResultView(source: opened, running: facts?.task_projection?.tasks[opened.task]?.isActive == true)
+        }
         .navigationTitle(pane == .goals ? String(localized: "work.tools.goals") : pane == .progress
             ? String(localized: "inspector.progress", table: "ConversationInspector")
             : String(localized: "inspector.resources", table: "ConversationInspector"))
@@ -517,26 +511,17 @@ struct IOSConversationInspector: View {
 
     private var canStartNewGoal: Bool { facts?.goal_projection?.canStart ?? true }
 
-    private func taskDisplayTitle(_ task: AppleInspectorTaskList.Item) -> String {
-        let step = task.isActive && task.waiting_for_coordinator == true ? nil : task.current_step
-        let title = task.displayTitle(locale: locale)
-        let prefersTitle = task.assignment != nil || task.verify_check_number != nil
-        for candidate in [prefersTitle ? title : step, title, task.lineage?.title] {
-            if let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
-        }
-        switch AgentCoreTaskKind(rawValue: task.kind ?? "") ?? .tool {
-        case .agent: return NSLocalizedString("chat.task.agent", value: "Background agent", comment: "Core task kind")
-        case .tool: return NSLocalizedString("chat.task.tool", value: "Background tool", comment: "Core task kind")
-        case .skill: return NSLocalizedString("chat.task.skill", value: "Skill task", comment: "Core task kind")
-        case .dataRefresh: return NSLocalizedString("chat.task.data_refresh", value: "Data refresh", comment: "Core task kind")
-        }
+    private func choose(_ action: AppleCoreAction, for task: AppleInspectorTaskList.Item) {
+        guard let owner = conversationID else { return }
+        if let child = action.conversation_id { openedTask = .init(parent: owner, child: child, task: task.id); return }
+        Task { await dispatch.perform(action.id, id: task.id, control: { try await controlDispatch(owner, $0, $1, $2) }) { retry += 1 } }
     }
 
     private func goalText(_ key: String, _ fallback: String) -> String {
         NSLocalizedString(key, tableName: "ConversationInspector", value: fallback, comment: "Goal control")
     }
 
-    private func inspectorStatusRow(title: String, state: String, task: AppleInspectorTaskList.Item? = nil) -> some View {
+    private func inspectorStatusRow(title: String, state: String) -> some View {
         let normalized = state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isCompleted = ["completed", "done", "succeeded", "satisfied", "verified"].contains(normalized)
         let style = statusStyle(for: normalized)
@@ -544,11 +529,7 @@ struct IOSConversationInspector: View {
             Image(systemName: style.symbol).font(.body).foregroundStyle(style.tint).padding(.top, 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(title).font(.body).foregroundStyle(isCompleted ? .secondary : .primary)
-                    .strikethrough(isCompleted && task?.assignment == nil)
-                AppleTaskAssignmentLabel(detail: task?.assignmentDetail(locale: locale))
-                if task?.assignment != nil, let step = task?.current_step, !step.isEmpty, step != title {
-                    Text(verbatim: step).font(.subheadline).lineLimit(3)
-                }
+                    .strikethrough(isCompleted)
                 status(state)
             }
         }

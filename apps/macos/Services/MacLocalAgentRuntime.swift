@@ -898,17 +898,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         }
     }
 
-    private func recoverTaskGuidance(conversationID: String, run: ActiveRun) async throws {
-        let (port, runID) = (run.port, run.runID)
-        try await AppleTaskGuidanceOutbox.shared.recover(
-            hostId: "local-store:" + port.databaseURL.standardizedFileURL.path,
-            conversationId: conversationID,
-            parentRunId: runID
-        ) { path, payload in
-            try port.taskGuidanceTransport(path: path, payload: payload, conversationID: conversationID, parentRunID: runID)
-        }
-    }
-
     /// Answers to `sendGuidance` and `sendGoalControl` share the output with the events.
     private func consumeControlReply(_ line: String, conversationID: String) -> Bool {
         if line.contains("slash_command_result"),
@@ -1182,12 +1171,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                         }
                         submissionAdmitted = true
                         await request.submissionAccepted?()
-                        do { try await recoverTaskGuidance(conversationID: conversationID, run: run) }
-                        catch {
-                            continuation.yield(MacLocalAgentEvent(kind: .status,
-                                title: String(localized: "Task guidance", table: "Chat"),
-                                detail: error.localizedDescription, isError: true).bindingCanonicalRun(run.runID))
-                        }
                     case .rejected:
                         guard !submissionAdmitted, ticket?.rejectBeforeAdmission() != false else {
                             throw MacLocalAgentRuntimeError.protocolViolation("Host rejected an already admitted submission.")

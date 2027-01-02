@@ -20,8 +20,8 @@ internal fun CanonicalUiReference(
     preview: (suspend (UiPreviewInput) -> UiPreview)?,
 ) {
     GenerativeUiReference(part.reference, part.summary,
-        if (part.historical) null else snapshots.singleOrNull { it.identity == part.reference.identity },
-        readHistory, submit, accepted, restore, !part.historical, preview)
+        snapshots.singleOrNull { it.identity == part.reference.identity },
+        readHistory, submit, accepted, restore, preview)
 }
 
 /** A reader without an owning surface port cannot invent a live surface or action. */

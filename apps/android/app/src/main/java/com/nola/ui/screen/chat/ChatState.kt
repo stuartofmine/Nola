@@ -2,7 +2,6 @@ package com.nola.ui.screen.chat
 
 import androidx.compose.runtime.Immutable
 import com.nola.agent.trace.AgentTraceProjection
-import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.AndroidAgentPermissionAction
 import com.nola.core.AndroidAgentPermissionRequest
 import com.nola.core.arr
@@ -15,7 +14,6 @@ import com.nola.core.nonBlankStr
 import com.nola.core.obj
 import com.nola.core.str
 import com.nola.data.remote.dto.ExecutionBackendDto
-import com.nola.domain.model.AnswerSource
 import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ContextBreakdown
 import com.nola.domain.model.ContextUsage
@@ -106,7 +104,6 @@ enum class RestrictedSourceAction { Revoke, RestoreDefault }
 data class ChatUiState(
     val expertContextOwner: com.nola.domain.model.AgentRoomContextOwner? = null,
     val expertContextParentId: String? = null,
-    val taskChildOwner: com.nola.domain.projection.ConversationProjectionV1.TaskChildOwner? = null,
     val queuedMessages: List<com.nola.data.local.QueuedMessageItem> = emptyList(),
     @androidx.annotation.StringRes val queueErrorRes: Int? = null,
     val rejectedQueuedUiAction: com.nola.data.remote.api.RemoteSubmissionReceipt? = null,
@@ -115,9 +112,6 @@ data class ChatUiState(
     val historyBeforeOrdinal: Long? = null,
     val historyEventSequence: Long? = null,
     val hasMoreHistory: Boolean = false,
-    val compactionSourceTargetId: String? = null,
-    val compactionSourceRequest: Long = 0,
-    val compactionSourceStatus: CompactionSourceStatus = CompactionSourceStatus.Idle,
     val conversationId: String? = null,
     val processingState: ProcessingState = ProcessingState.Idle,
     val hostGoalInProgress: Boolean = false,
@@ -182,9 +176,8 @@ data class ChatUiState(
     val contextUsageDetail: com.nola.domain.model.ContextUsage? = null,
     val agentPermissionRequest: AndroidAgentPermissionRequest? = null,
     val agentPermissionAction: AndroidAgentPermissionAction? = null,
-    val answerSources: List<AnswerSource> = emptyList(),
+    /** The tasks and the plan of a chat on a paired computer, as its stream last named them. */
     val hostTaskList: com.nola.data.remote.sse.SseEvent.TaskProjection? = null,
-    val coreTaskProjection: AgentCoreTaskProjection = AgentCoreTaskProjection(),
     val traceProjection: AgentTraceProjection = AgentTraceProjection(),
     /** Why the reply waits, in the words of Core. Gone as soon as it goes on. */
     val modelRetry: String? = null,
@@ -244,15 +237,6 @@ data class ChatUiState(
         get() = processingState == ProcessingState.BuildingContext && activeResponseId == null && activeTurnId == null &&
             messages.lastOrNull()?.role != ChatRole.user
 }
-
-enum class CompactionSourceStatus { Idle, Loading, Unavailable, Failed }
-
-internal fun ChatUiState.consumeCompactionSourceTarget(request: Long): ChatUiState =
-    if (compactionSourceRequest == request && compactionSourceTargetId != null) {
-        copy(compactionSourceTargetId = null)
-    } else {
-        this
-    }
 
 private const val CONTEXT_USED_TOKENS_META_KEY = "nola.context.usedTokens"
 internal const val AGENT_CORE_TURN_ID_META_KEY = "nola.agent.turnId"
@@ -317,8 +301,6 @@ internal fun ChatUiState.beginAssistantTurn(
     userQuestionQueue = emptyList(),
     submittingUserQuestionId = null,
     v2CompactionSummary = null,
-    answerSources = emptyList(),
-    coreTaskProjection = AgentCoreTaskProjection(),
     traceProjection = AgentTraceProjection(),
     modelRetry = null,
     error = null,

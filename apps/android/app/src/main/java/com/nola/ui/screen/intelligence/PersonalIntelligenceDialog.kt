@@ -1,4 +1,4 @@
-package com.nola.ui.screen.chat
+package com.nola.ui.screen.intelligence
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.*

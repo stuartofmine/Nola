@@ -165,7 +165,6 @@
 "home.feature.health.title" = "Santé";
 "home.feature.health.subtitle" = "Pas, sommeil, fréquence cardiaque, entraînements agrégés";
 "model.status.downloading" = "Téléchargement des fichiers du modèle…";
-"history.details.title" = "Détails de l’historique";
 "common.preview" = "Aperçu";
 "common.edit" = "Modifier";
 "common.copy" = "Copier";
@@ -400,13 +399,6 @@
 "chat.context.sources.disabled" = "Désactivé";
 "chat.context.title" = "Contexte";
 "chat.empty.greeting" = "Par où commençons-nous ?";
-"chat.answer.source.file" = "Fichier";
-"chat.answer.source.memory" = "Mémoire personnelle";
-"chat.answer.source.knowledge" = "Connaissances";
-"chat.answer.source.skills" = "Compétences";
-"chat.answer.source.tools" = "Résultats des outils";
-"chat.answer.basis_detail" = "Seules les sources réellement utilisées dans cette réponse sont affichées.";
-"chat.answer.memory_updates" = "%d mises à jour de mémoire";
 "chat.history.delete.title" = "Supprimer cette conversation ?";
 "chat.history.empty.action" = "Nouvelle conversation";
 "chat.history.empty.message" = "Posez votre première question. Vous pourrez reprendre la discussion ici à tout moment.";
@@ -973,11 +965,8 @@
 
 "chat.task.agent" = "Agent en arrière-plan";
 
-"chat.task.guidance.pending" = "Instructions en attente";
 
-"chat.task.guidance.placeholder" = "Guider cette tâche";
 
-"chat.task.guidance.send" = "Envoyer les instructions";
 "model.web_host.setup" = "Saisir l’adresse et le jeton";
 "model.web_host.setup.start" = "Dans Connexions sur l’ordinateur, autorisez les autres appareils à le contrôler et générez un code QR pour mobile.";
 "model.web_host.checking" = "Vérification de l’ordinateur…";
@@ -998,16 +987,6 @@
 "chat.execution_unit.unavailable" = "Indisponible";
 "model.host.identity_changed" = "L’identité de l’hôte connecté a changé. Supprimez l’association existante avant de vous reconnecter.";
 "chat.host_tool.status.cancelled" = "Annulé";
-"chat.source.line_format" = "Ligne %d";
-"chat.source.lines_format" = "Lignes %d–%d";
-"chat.source.page_format" = "Page %d";
-"chat.source.untitled" = "Source";
-"chat.sources.title" = "Sources";
-"chat.task.cancel" = "Annuler";
-"chat.task.data_refresh" = "Actualisation des données";
-"chat.task.open_result" = "Ouvrir le résultat";
-"chat.task.skill" = "Tâche de compétence";
-"chat.task.tool" = "Outil en arrière-plan";
 "chat.tool_activity.cancelled_format" = "%d annulés";
 "Data Center" = "Centre de données";
 "Manage sources, memory, freshness, and provenance" = "Gérer les sources, la mémoire, l’actualisation et la provenance";
@@ -1050,7 +1029,6 @@
 /* Capability library read and import recovery. */
 "personal.capabilities.load_failed" = "Impossible de charger les capacités. Les résultats précédents sont conservés. Rechargez avant de modifier.";
 "personal.capabilities.retry" = "Réessayer";
-"chat.compaction.show_sources_format" = "Afficher le contexte d’origine (%d éléments)";
 "chat.style.inherit_model" = "Utiliser le réglage du modèle";
 "chat.more_settings.model_output.scoped_footer" = "Les limites de conversation ne concernent que cette conversation ; les réglages avancés s’appliquent à toutes les conversations utilisant ce modèle.";
 "chat.more_settings.conversation_model_limits" = "Limites du modèle pour cette conversation";
@@ -1075,39 +1053,12 @@
 "personal.intelligence.clear.failed" = "Impossible d’effacer les données apprises. Réessayez lorsque le stockage local sera prêt.";
 "personal.intelligence.load.failed" = "Impossible de charger les données apprises. Les résultats précédents sont conservés. Essayez d’actualiser.";
 "chat.learning.save_failed" = "Impossible d’enregistrer la correction. Votre brouillon est conservé ; réessayez.";
-"history.detail.available" = "Disponible";
-"history.detail.partial" = "Chargement partiel";
-"history.detail.not_loaded" = "Non chargé";
-"history.detail.unsupported" = "Format d’historique inconnu";
-"history.detail.content" = "Contenu";
-"history.detail.summary" = "Résumé";
-"history.detail.input" = "Entrée";
-"history.detail.output" = "Sortie";
-"history.detail.files" = "fichiers";
-"history.detail.name" = "Nom";
-"history.detail.state" = "État";
-"history.detail.preview_only" = "Ceci est un aperçu, pas le contenu original complet.";
-"history.detail.limit" = "Cet aperçu est limité à 32 Ko. Ouvrez l’enregistrement original pour lire son contenu page par page.";
-"history.detail.open_original" = "Lire l’enregistrement original";
 "history.detail.diagnostics" = "Détails techniques";
-"history.original.explanation" = "Enregistrement original en lecture seule. Chaque page contient jusqu’à 8 Ko ; la sélection ou la copie ne concerne que cette page, pas l’enregistrement complet.";
-"history.original.range" = "Octets %llu–%llu sur %llu";
-"history.original.previous" = "Page précédente";
-"history.original.next" = "Page suivante";
-"history.original.empty" = "L’enregistrement original est vide.";
-"Historical details" = "Détails de l’historique";
-"Loading historical details…" = "Chargement des détails de l’historique…";
-"Historical content is unavailable." = "Le contenu de l’historique est indisponible.";
-"Historical content changed. Reopen its details." = "Le contenu de l’historique a changé. Rouvrez ses détails.";
-"Original field not loaded" = "Champ original non chargé";
 "chat.permission.guidance" = "Consigne enregistrée. Les arguments de l’outil restent inchangés ; une autorisation explicite est toujours nécessaire.";
 "model.parameters.invalid_values" = "Vérifiez les plages de paramètres indiquées. La graine doit être un entier.";
 "chat.host.retry_observation" = "Se reconnecter à la tâche";
 "chat.host.observation_unavailable" = "Impossible de confirmer la tâche existante de l’hôte (HTTP %d). Reconnectez-vous avant d’envoyer un autre message.";
 "chat.host.cancel_submission" = "Annuler l’envoi en attente";
-"chat.compaction.source_unavailable" = "Le contexte original n’est plus disponible dans cette conversation.";
-"chat.compaction.source_load_failed" = "Impossible de charger le contexte original.";
-"chat.compaction.source_title" = "Contexte d’origine";
 "chat.host_tool.summary" = "Résumé";
 "chat.host_tool.preview" = "Aperçu";
 "chat.permission.instruction.placeholder" = "Consignes supplémentaires";
@@ -1116,13 +1067,11 @@
 "chat.context.skills.upload_file" = "Importer un fichier de compétence";
 "Done" = "Terminé";
 "Cancelled" = "annulé";
-"Answered" = "Réponse fournie";
 "Expanded" = "Développé";
 "Progress" = "Progression";
 "Blocked" = "Bloqué";
 "Collapsed" = "Réduit";
 "Reload" = "Recharger";
-"Historical content" = "Contenu historique";
 "Incomplete" = "Incomplet";
 "Retry" = "Réessayer";
 
@@ -1166,11 +1115,6 @@
 "model.connections.cancel" = "Annuler la découverte";
 "chat.history.load_failed" = "Impossible d’actualiser cette conversation";
 "chat.history.retry" = "Réessayer";
-"history.detail.open_text" = "Lire le texte original";
-"history.detail.open_reasoning" = "Lire les détails du raisonnement";
-"history.detail.open_tool" = "Lire les informations de l’outil";
-"history.detail.open_attachment" = "Lire les détails de la pièce jointe";
-"history.detail.open_record" = "Lire l’enregistrement historique";
 "chat.history.search" = "Rechercher dans les conversations";
 "chat.history.search.clear" = "Effacer la recherche";
 "chat.history.no_messages" = "Aucun message pour le moment";
@@ -1275,15 +1219,10 @@
 
 "chat.expert.ui.read_only" = "Les interfaces des experts sont en lecture seule. Leurs actions ne peuvent pas encore être poursuivies.";
 
-"chat.part.task" = "Tâche";
-"chat.task.details_unavailable" = "Détails de la tâche indisponibles";
 "chat.part.diagnostic.code" = "Code";
 "chat.part.diagnostic.display_key" = "Clé d’affichage";
 "chat.part.diagnostic.recoverable" = "Récupérable";
 "chat.part.diagnostic.mode" = "Mode";
-"chat.part.diagnostic.model_turns" = "Tours du modèle";
-"chat.part.diagnostic.tool_calls" = "Appels d’outils";
-"chat.part.diagnostic.result_reference" = "Référence du résultat";
 
 "model.connections.invalid_endpoint" = "Saisissez une adresse API HTTP ou HTTPS sans identifiant, mot de passe, paramètres ni fragment.";
 
@@ -1334,7 +1273,6 @@
 "settings.navigation.notifications" = "Notifications";
 "settings.appearance.theme" = "Thème";
 "Delegated" = "Délégué";
-"Model request failed" = "Échec de la requête au modèle";
 "Response stopped" = "Réponse interrompue";
 "activity.all" = "Tout";
 "activity.loadMore" = "Charger plus";
@@ -1349,13 +1287,7 @@
 "information.activity.detail" = "Éléments en attente et journaux d’exécution";
 "information.knowledge" = "Points clés";
 "information.memory" = "Mémoire à long terme";
-"Model request completed" = "Requête au modèle terminée";
-"Model request pending" = "Requête au modèle en attente";
-"Model request recorded" = "Requête au modèle enregistrée";
-"Model request running" = "Requête au modèle en cours";
-"Model request waiting" = "Requête au modèle en attente";
 "Model route changed" = "Le modèle ou le compte a changé. Vérifiez votre sélection et réessayez.";
-"Request restarted" = "Requête redémarrée";
 "a2ui.history.version" = "Voir le contenu";
 "activity.emptyResponse" = "Aucune réponse n’est nécessaire pour le moment";
 "activity.fullResultInSource" = "Ouvrez la conversation d’origine pour consulter le résultat complet.";
@@ -1464,9 +1396,6 @@
 "settings.group.security" = "Sécurité";
 
 // Compact bibliography and live process headings.
-"chat.sources.all" = "Afficher toutes les sources";
-"chat.sources.fewer" = "Réduire les sources";
-"chat.skill.deep_research" = "Recherche approfondie";
 
 "model.protocol.guidance" = "Pour utiliser les outils avec le raisonnement, choisis Responses si ton service le permet. Certains modèles Chat Completions exigent de désactiver explicitement le raisonnement.";
 
@@ -1521,7 +1450,6 @@
 "main.experts.sourceChanged" = "Les données de l’hôte ont changé. Actualisez son annuaire et sélectionnez à nouveau les experts. Votre message est conservé.";
 
 "run.blocked.inputBudget" = "Cette demande dépasse le budget d’entrée du modèle. Réduisez la conversation, les pièces jointes ou les outils activés, ou choisissez un modèle avec une fenêtre de contexte plus grande.";
-"chat.task.state.retry_waiting" = "En attente de nouvelle tentative";
 "chat.conversations.rename" = "Renommer la conversation";
 "chat.conversations.title_field" = "Titre";
 "a2ui.history.readOnly" = "Les formulaires historiques sont en lecture seule.";
@@ -1637,13 +1565,7 @@
 "chat.context.skills.host.enabled" = "Activée sur l’hôte";
 "chat.context.use" = "Utiliser";
 "chat.attachments.limited_extraction" = "L’extraction de texte est partielle pour %d fichiers joints.";
-"chat.task.state.queued" = "En file d’attente";
-"chat.task.state.running" = "En cours";
-"chat.task.state.waiting" = "En attente";
-"chat.task.state.suspended" = "En pause";
 "chat.task.state.completed" = "Terminée";
-"chat.task.state.failed" = "Échec";
-"chat.task.state.cancelled" = "Annulée";
 "chat.v2.question.placeholder" = "Saisissez votre réponse…";
 "chat.v2.question.submit" = "Envoyer";
 "chat.v2.question.skip" = "Ignorer";
@@ -1662,8 +1584,6 @@
 "chat.permission.subagent" = "Sous-agent";
 "chat.permission.subagent_task_format" = "Tâche du sous-agent · %@";
 "chat.response.failed_no_process" = "Échec de la réponse.";
-"chat.task.stall_warning" = "Le sous-agent semble bloqué : aucune progression récente.";
-"chat.task.stall_timeout" = "Le délai d’attente du sous-agent a expiré en raison d’une inactivité.";
 "experts.bubble_color.title" = "Couleur de bulle";
 "experts.empty.search" = "Aucun expert correspondant";
 "experts.empty.subtitle" = "Touchez une carte de rôle ci-dessus pour en créer un rapidement, ou personnalisez le modèle, les instructions et la couleur de bulle de zéro.";
@@ -1688,15 +1608,6 @@
 "experts.tools.selected_count" = "%d outils sélectionnés";
 "experts.tools.selected_short" = "%d outils";
 "experts.tools.use_all" = "Rétablir tous les outils par défaut";
-"inspector.focus.main" = "Focus actuel · Session principale";
-"inspector.focus.plan" = "Focus actuel · Étape du plan";
-"inspector.focus.subagent" = "Focus actuel · SOUS-AGENT";
-"inspector.focus_and_subagents" = "Focus actuel et délégation aux sous-agents";
-"inspector.main_session" = "Session principale · Nola";
-"inspector.main_session.coordinating" = "Coordination de %d sous-tâches";
-"inspector.main_session.ready" = "Coordinateur prêt · Peut déléguer directement aux experts configurés";
-"inspector.subagent.default_title" = "Tâche du sous-agent";
-"inspector.subagent.delegated_from_main" = "@%@ · Délégué depuis la session principale";
 "model.host.transport.relay" = "Relais chiffré";
 "model.host.transport.lan" = "Réseau local";
 "model.host.transport.direct" = "Direct";
@@ -2098,8 +2009,6 @@
 "model.subagent_routing.load_failed" = "Impossible de charger les paramètres de routage des sous-agents.";
 "model.subagent_routing.save_failed" = "Impossible d'enregistrer les paramètres de routage des sous-agents.";
 "model.subagent_routing.retry" = "Réessayer";
-"task.detail.execution_route" = "Route d'exécution";
-"task.detail.reasoning_effort" = "Effort de raisonnement";
 "settings.navigation.about" = "À propos";
 "a2ui.table.search" = "Filtrer les lignes…";
 "a2ui.table.empty" = "Aucune ligne correspondante";

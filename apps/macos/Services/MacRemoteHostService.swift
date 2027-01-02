@@ -332,29 +332,6 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
 
 }
 
-nonisolated struct MacRemoteTaskProjectionEvent: Sendable {
-    let conversationID: String; let cursor: Int64
-    let projection: AgentCoreTaskProjection?; var items: [AppleHostTaskListItem]? = nil
-
-    static func decode(_ object: [String: Any], expectedConversationID: String) throws -> Self? {
-        guard let type = object["type"] as? String, ["task_projection", "conversation_removed", "task_stream_checkpoint"].contains(type) else { return nil }
-        guard let owner = object["conversationId"] as? String ?? object["conversation_id"] as? String,
-              owner == expectedConversationID, object["conversation_id"].map({ $0 as? String == owner }) != false,
-              let rawCursor = object["cursor"] else { throw MacRemoteHostError.invalidResponse }
-        let cursor = try AppleJSONCodec.decoder.decode(Int64.self, from: JSONSerialization.data(withJSONObject: rawCursor, options: .fragmentsAllowed))
-        guard cursor >= 0 else { throw MacRemoteHostError.invalidResponse }
-        if type == "conversation_removed" { throw MacRemoteHostError.http(404, "") }
-        guard let payload = object["taskProjection"] as? [String: Any] else { return Self(conversationID: owner, cursor: cursor, projection: nil) }
-        if let items = try AppleHostTaskListItem.decode(payload, conversationID: owner) { return Self(conversationID: owner, cursor: cursor, projection: nil, items: items) }
-        let projection = try AppleJSONCodec.decoder.decode(AgentCoreTaskProjection.self, from: JSONSerialization.data(withJSONObject: payload))
-        let owners = Set(projection.tasks.values.map(\.ownerSessionId))
-        guard owners.count <= 1, Set(projection.order) == Set(projection.tasks.keys),
-              projection.order.count == projection.tasks.count, projection.tasks.allSatisfy({ $0.key == $0.value.id }),
-              payload["session_id"].map({ ($0 as? String).map { owners.isEmpty || owners.contains($0) } ?? false }) != false else { throw MacRemoteHostError.invalidResponse }
-        return Self(conversationID: owner, cursor: cursor, projection: projection)
-    }
-}
-
 nonisolated enum MacPermissionGrantScope: String, Sendable {
     case once, conversation, always
     var wireScope: String { switch self { case .once: "once"; case .conversation: "session"; case .always: "always" } }
@@ -1010,6 +987,8 @@ protocol MacRemoteAgentRunning: MacRemoteHostManaging {
         allowCreate: Bool, target: MacRemoteSubmissionTarget) async throws
 
     func conversationProgress(conversationID: String, target: MacRemoteSubmissionTarget) async throws -> MacRemoteConversationProgress
+    func conversationWindow(id: String, beforeOrdinal: Int64?, target: MacRemoteSubmissionTarget) async throws -> MacCanonicalConversationWindow
+    func stopTask(_ id: String, target: MacRemoteSubmissionTarget) async throws
     func goalControl(_ intent: AppleGoalControlIntent, target: MacRemoteSubmissionTarget) async throws -> AppleGoalControlResponse
 
     func previewUISurface(_ input: AppleUIPreviewInput<MacCanonicalJSONValue>, target: MacRemoteSubmissionTarget) async throws -> AppleUIPreviewResult<MacCanonicalJSONValue>
@@ -1039,10 +1018,7 @@ protocol MacRemoteAgentRunning: MacRemoteHostManaging {
     func v2RespondUserInput(conversationID: String, requestID: String, answer: String?) async throws
     func v2SubmitUiInteraction(conversationId: String, interactionData: Data) async throws -> Data
     func v2ListUiSurfaces(conversationId: String) async throws -> [String]
-    func sendTaskGuidance(conversationID: String, parentRunID: String, taskID: String, message: String, target: MacRemoteSubmissionTarget) async throws -> AppleTaskGuidanceReceipt
-    func requestTaskCancellation(conversationID: String, parentRunID: String, taskID: String, target: MacRemoteSubmissionTarget) async throws -> AppleTaskCancellationReceipt
     func cancelRun(identity: MacRemoteSubmissionIdentity) async throws
-    func taskEvents(conversationID: String, afterCursor: Int64) async -> AsyncThrowingStream<MacRemoteTaskProjectionEvent, Error>
     func fetchConversationRuntimeSnapshot(conversationID: String) async throws -> AppleConversationRuntimeSnapshot
     func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch) async throws -> AppleConversationRuntimeSnapshot
     func fetchExecutionBackendsUsage(backendID: String?, refresh: Bool) async throws -> [MacRemoteExecutionBackend]
@@ -1061,6 +1037,8 @@ extension MacRemoteAgentRunning {
     func expertRooms(command: MacCanonicalJSONValue, target: MacRemoteSubmissionTarget) async throws -> AppleExpertRoomHostResponse<MacCanonicalJSONValue> { throw MacRemoteHostError.invalidResponse }
     func saveConversationSelection(conversationID: String, title: String, profile: MacRemoteModelProfile?, allowCreate: Bool, target: MacRemoteSubmissionTarget) async throws { throw MacRemoteHostError.invalidResponse }
     func conversationProgress(conversationID: String, target: MacRemoteSubmissionTarget) async throws -> MacRemoteConversationProgress { throw MacRemoteHostError.invalidResponse }
+    func conversationWindow(id: String, beforeOrdinal: Int64?, target: MacRemoteSubmissionTarget) async throws -> MacCanonicalConversationWindow { throw MacRemoteHostError.invalidResponse }
+    func stopTask(_ id: String, target: MacRemoteSubmissionTarget) async throws { throw MacRemoteHostError.invalidResponse }
     func goalControl(_ intent: AppleGoalControlIntent, target: MacRemoteSubmissionTarget) async throws -> AppleGoalControlResponse { throw MacRemoteHostError.invalidResponse }
     func previewUISurface(_ input: AppleUIPreviewInput<MacCanonicalJSONValue>, target: MacRemoteSubmissionTarget) async throws -> AppleUIPreviewResult<MacCanonicalJSONValue> { throw MacRemoteHostError.invalidResponse }
     func readUISurfaceChanges(identity: AppleUISurfaceIdentity, baseRevision: UInt64?, target: MacRemoteSubmissionTarget) async throws -> AppleUISurfaceUpdate<MacCanonicalJSONValue> { throw MacRemoteHostError.invalidResponse }
@@ -2265,38 +2243,6 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         }
     }
 
-    func sendTaskGuidance(
-        conversationID: String,
-        parentRunID: String,
-        taskID: String,
-        message: String,
-        target: MacRemoteSubmissionTarget
-    ) async throws -> AppleTaskGuidanceReceipt {
-        guard let hostID = target.configuration.expectedHostID, !parentRunID.isEmpty else {
-            throw AppleTaskGuidanceOutbox.Failure.invalidOwner
-        }
-        let configuration = target.configuration
-        return try await AppleTaskGuidanceOutbox.shared.submit(hostId: hostID,
-            conversationId: conversationID, parentRunId: parentRunID, taskId: taskID, message: message) { path, data in
-                try await self.postTaskPayload(configuration: configuration, path: path, data: data)
-            }
-    }
-
-    func requestTaskCancellation(
-        conversationID: String,
-        parentRunID: String,
-        taskID: String,
-        target: MacRemoteSubmissionTarget
-    ) async throws -> AppleTaskCancellationReceipt {
-        let configuration = target.configuration
-        guard let hostID = configuration.expectedHostID else { throw MacRemoteHostError.notConfigured }
-        let intent = AppleTaskCancellationIntent(hostId: hostID, conversationId: conversationID,
-            parentRunId: parentRunID, taskId: taskID)
-        return try await AppleTaskCancellationTransport.request(intent) { path, data in
-            try await self.postTaskPayload(configuration: configuration, path: path, data: data)
-        }
-    }
-
     func cancelRun(identity: MacRemoteSubmissionIdentity) async throws {
         // Cancellation is a control request, not evidence that the Run ended.
         // Keep its permission receipt on failure and on acceptance; a delayed
@@ -2325,71 +2271,6 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             )
             _ = try await AppleRemoteHostHTTP.send(request, session: NolaTailcatTransport.session)
         }
-    }
-
-    func taskEvents(
-        conversationID: String,
-        afterCursor: Int64
-    ) async -> AsyncThrowingStream<MacRemoteTaskProjectionEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let producer = Task {
-                do {
-                    try await self.startTaskEvents(
-                        conversationID: conversationID,
-                        afterCursor: afterCursor,
-                        continuation: continuation
-                    )
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in producer.cancel() }
-        }
-    }
-
-    private func startTaskEvents(
-        conversationID: String,
-        afterCursor: Int64,
-        continuation: AsyncThrowingStream<MacRemoteTaskProjectionEvent, Error>.Continuation
-    ) async throws {
-        guard case .remote(let sourceHost, let epoch) = try configurationStore.applicationPort
-            .conversationSourceOwner(conversationID: conversationID) else {
-            throw MacRemoteHostError.invalidResponse
-        }
-        let configuration: MacRemoteHostConfiguration
-        if let observed = observedRunTargets[conversationID] {
-            guard observed.target.configuration.expectedHostID == sourceHost,
-                  observed.target.expectedSourceStoreEpoch.map({ $0 == epoch }) != false else {
-                throw MacRemoteHostError.invalidResponse
-            }
-            configuration = observed.target.configuration
-            try await AppleTaskGuidanceOutbox.shared.recover(hostId: sourceHost,
-                conversationId: conversationID, parentRunId: observed.runID) { path, data in
-                    try await self.postTaskPayload(configuration: configuration, path: path, data: data)
-                }
-        } else {
-            guard let source = configurationStore.configuration(sourceHostID: sourceHost),
-                  source.expectedHostID == sourceHost else { throw MacRemoteHostError.notConfigured }
-            configuration = source
-        }
-        let url = try AppleRemoteHostURL.taskEventsURL(baseURL: configuration.baseURL, useMobilePrefix: true,
-            conversationID: conversationID, afterCursor: UInt64(max(0, afterCursor)), hostID: sourceHost, storeEpoch: epoch)
-        let request = try AppleRemoteHostHTTP.makeRequest(
-            url: url, method: "GET", token: configuration.token,
-            clientName: "nola-macos", timeout: 35, accept: "text/event-stream"
-        )
-        let stream = try await openEventStream(for: request)
-        defer { stream.cancel() }
-        try await mapClientError {
-            try await AppleSSEFrameParser.consumeFrames(stream: stream) { frame in
-                if let object = try AppleSSEFrameParser.decodeJSONFrame(frame, token: configuration.token),
-                   let event = try MacRemoteTaskProjectionEvent.decode(object, expectedConversationID: conversationID) {
-                    continuation.yield(event)
-                }
-                return false
-            }
-        }
-        continuation.finish()
     }
 
     func saveConversationSelection(conversationID: String, title: String, profile: MacRemoteModelProfile?,
@@ -2444,6 +2325,23 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             throw MacRemoteHostError.invalidResponse
         }
         return value
+    }
+
+    /// One page of any conversation of the paired computer, such as the one of a task.
+    func conversationWindow(id: String, beforeOrdinal: Int64?, target: MacRemoteSubmissionTarget) async throws -> MacCanonicalConversationWindow {
+        nonisolated struct Answer: Decodable { let result: MacCanonicalConversationWindow }
+        guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
+        let data = try await sendMobileTaskPayload(method: "POST", configuration: target.configuration,
+            path: "chat/conversations/\(id)/messages", jsonBody: [
+                "operation": "window", "expected_host_id": host, "before_ordinal": beforeOrdinal ?? NSNull(), "limit": 30])
+        let window = try AppleJSONCodec.decoder.decode(Answer.self, from: data).result
+        guard window.projection.conversationID == id else { throw MacRemoteHostError.invalidResponse }
+        return window
+    }
+
+    func stopTask(_ id: String, target: MacRemoteSubmissionTarget) async throws {
+        _ = try await sendMobileTaskPayload(method: "POST", configuration: target.configuration,
+            path: "orchestration/runs/\(id)/cancel", jsonBody: ["locale": ComposerCommand.locale])
     }
 
     func goalControl(_ intent: AppleGoalControlIntent, target: MacRemoteSubmissionTarget) async throws -> AppleGoalControlResponse {

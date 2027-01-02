@@ -5067,7 +5067,7 @@
                                 {#each messages as msg, msgIndex (`${active?.conversationId}/${messageRenderKey(msg)}`)}
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
                                     {@const activeBotIdentity = active?.botId ? { id: active.botId, name: active.botName || 'Bot', avatarColor: active.botAvatarColor, avatarImage: active.botAvatarImage } : null}
-                                    <ChatMessageItem {msg} {msgIndex} readOnly={!!unreadableSession} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming || !!historyRequest} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} {expertColor} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
+                                    <ChatMessageItem {msg} {msgIndex} readOnly={!!unreadableSession || !!active?.taskOf} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming || !!historyRequest} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} {expertColor} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
                                 {/each}
 
                                 {#key active?.conversationId}
@@ -5108,7 +5108,14 @@
                         </div>
                     {/if}
 
-                    {#if !unavailableConversationId}
+                    {#if active?.taskOf}
+                    <footer class="composer-wrap">
+                        <div class="task-of-bar">
+                            <span>{t($locale, 'chatPage.taskReadOnly')}</span>
+                            <a class="button" href={'/chat?conversation=' + encodeURIComponent(active.taskOf)}>{t($locale, 'chatPage.closeReader')}</a>
+                        </div>
+                    </footer>
+                    {:else if !unavailableConversationId}
                     <footer class="composer-wrap" inert={externalTerminalVisible}>
                         {#if !$hostOffline && selectedExecutionBackend === 'nola' && modelIsMissing && messages.length > 0}
                             <div class="notice" role="status"><a href="/models" onclick={e => { e.preventDefault(); openManagementTab('/models'); }}>{t($locale, 'chatSession.configureModel')}</a></div>
@@ -5633,6 +5640,7 @@
     .expert-chip { border-color: var(--info); color: var(--content); }
     .chip-remove { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 2px; min-width: 0; min-height: 0; }
 
+    .task-of-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 8px 8px 8px 16px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); color: var(--content-muted); font-size: var(--text-detail); }
     .composer-wrap { max-width: calc(var(--transcript-width) + 2 * var(--transcript-inset)); width: 100%; margin: 0 auto; padding: 10px var(--transcript-inset) max(18px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 8px; contain: layout style; }
     .composer-footer { container-type: inline-size; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding-top: 2px; }
     .permission-control { display: inline-flex; align-items: center; gap: 5px; max-width: min(260px, 30vw); flex: none; }

@@ -23,8 +23,7 @@ import com.nola.ui.theme.NolaIcons
 /** Public field identity, not a file reference or authority to read another body. */
 internal enum class CanonicalPartReadField {
     ErrorIdentity, ErrorMetadata, ToolPermission, ToolInput, ToolResult, ToolPreview, ToolOrigin,
-    ToolPermissionIdentity, ToolStarted, ToolFinished, ToolOutputOwner,
-    SourceIdentity, SourceUri, SourceOrigin, SourceEvidence, SourceSupersedes,
+    ToolPermissionIdentity, ToolStarted, ToolFinished,
 }
 
 internal data class CanonicalPartTextSnapshot(

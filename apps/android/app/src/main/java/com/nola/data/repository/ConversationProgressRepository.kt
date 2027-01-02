@@ -1,7 +1,7 @@
 package com.nola.data.repository
 
-import com.nola.core.AgentCoreTaskProjection
-import com.nola.core.decodeAgentCoreTaskProjection
+import com.nola.core.DelegatedTask
+import com.nola.core.decodeDelegatedTasks
 import com.nola.data.local.AndroidApplicationRuntime
 import kotlinx.serialization.json.*
 
@@ -15,7 +15,7 @@ data class ConversationProgress(val conversationId: String, val objective: Strin
     val requirements: List<ConversationProgressItem>, val todos: List<ConversationProgressItem>,
     val goalControl: GoalControlObservation? = null, val nextWakeAtEpochMs: Long? = null,
     val constraints: List<String> = emptyList(), val latestContractRun: GoalContractRun? = null,
-    val tasks: AgentCoreTaskProjection? = null, val work: List<ConversationProgressItem> = emptyList())
+    val tasks: List<DelegatedTask> = emptyList(), val work: List<ConversationProgressItem> = emptyList())
 
 class ConversationProgressRepository(private val runtime: AndroidApplicationRuntime) {
     fun load(owner: String): ConversationProgress {
@@ -131,7 +131,7 @@ class ConversationProgressRepository(private val runtime: AndroidApplicationRunt
                 savedPlan?.get("todos")?.jsonArray?.map { item(it, "content") }.orEmpty(), control,
                 goal?.get("next_wake_at_epoch_ms")?.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull,
                 constraints = goal?.get("constraints")?.jsonArray?.map { text(it, "Goal constraint") }.orEmpty(),
-                latestContractRun = latestRun, work = work, tasks = decodeAgentCoreTaskProjection(session?.get("task_projection"), owner))
+                latestContractRun = latestRun, work = work, tasks = decodeDelegatedTasks(session?.get("task_projection")))
         }
     }
 }

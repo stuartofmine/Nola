@@ -3,7 +3,7 @@ import { isRelayTransportActive } from './relayTransport';
 import { conversationResourceUrl, parseConversationResource, MAX_CHAT_FILE_BYTES } from './chatResources';
 import { get } from 'svelte/store';
 import { t, locale } from './i18n';
-import { dispatchSummary, type DispatchSummary } from './dispatch';
+import { dispatchSummary, type DispatchAction, type DispatchSummary } from './dispatch';
 import { parseInitializationSession } from './chatInitialization';
 import { parseWorkspaceReview, type WorkspaceReview } from './workspaceReview';
 import type { ConfirmationHandle } from './confirmation';
@@ -352,11 +352,15 @@ export function parseVerifyAssignment(raw: unknown): VerifyAssignment | undefine
 export interface V2SubagentTask {
     id: string; parentId?: string; title: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'waiting';
     assignment?: VerifyAssignment; claimedByNodeId?: string; modelSource?: string;
+    /** The same state in the words of Core. */
+    statusText?: string;
     waitingForCoordinator?: boolean;
     verifyCheckNumber?: number;
     kind?: string; agent?: string; detail?: string; progress?: number; updatedAt?: string; childSessionId?: string;
     worktreePath?: string; branch?: string; activeTool?: string; steps?: number; updatedAtMs?: number;
     executionBackend?: string; resolvedModel?: string; reasoningEffort?: string;
+    /** What the reader can do with it, in the words of Core. */
+    actions: DispatchAction[];
     /** The run of dispatched work that this task belongs to, in the words of Core. */
     run?: DispatchSummary;
 }
@@ -1504,14 +1508,14 @@ function parseSubagentTask(raw: unknown, idx = 0): V2SubagentTask | null {
         claimedByNodeId: pickTrim(o, 'claimed_by_node_id'), modelSource: pickTrim(o, 'model_source'),
         verifyCheckNumber: checkNumber && Number.isSafeInteger(checkNumber) && checkNumber > 0 ? checkNumber : undefined,
         status: normalizeSubagentTaskStatus(o.status ?? o.state), kind: pickStr(o, 'kind', 'type'),
-        waitingForCoordinator: pickBool(o, 'waiting_for_coordinator', 'waitingForCoordinator'),
+        statusText: pickStr(o, 'status_text'), waitingForCoordinator: pickBool(o, 'waiting_for_coordinator', 'waitingForCoordinator'),
         agent: pickStr(o, 'agent', 'expert', 'role', 'expert_name'), detail: pickStr(o, 'detail', 'summary', 'message', 'current_step'),
         progress: pickNum(o, 'progress'), updatedAt: pickStr(o, 'updated_at', 'updatedAt') ?? (updatedAtMs !== undefined ? new Date(updatedAtMs).toLocaleTimeString() : undefined),
         childSessionId: pickNonBlank(o, 'child_session_id', 'childSessionId'), worktreePath: pickNonBlank(o, 'worktree_path', 'worktreePath'),
         branch: pickNonBlank(o, 'branch'), activeTool: pickNonBlank(o, 'active_tool', 'activeTool'), steps: pickNum(o, 'steps'),
         updatedAtMs, executionBackend: pickTrim(o, 'execution_backend', 'executionBackend'),
         resolvedModel: pickTrim(o, 'resolved_model', 'resolvedModel', 'model'), reasoningEffort: pickTrim(o, 'reasoning_effort', 'reasoningEffort'),
-        run: dispatchSummary(o.view),
+        actions: (pickArr(o, 'actions') ?? []) as DispatchAction[], run: dispatchSummary(o.view),
     };
 }
 
@@ -1575,10 +1579,6 @@ export async function subscribeV2ConversationTasks(
         const event = parseSseEvent(frame);
         if (event) applyProjection(event);
     });
-}
-
-export async function stopV2ConversationTask(conversationId: string, taskId: string, signal?: AbortSignal): Promise<void> {
-    await postJson(`${conversationUrl(conversationId)}/tasks/${encodeURIComponent(taskId)}/stop`, { task_id: taskId }, signal);
 }
 
 function parseWorktreeItem(raw: unknown): V2GitWorktree | null {

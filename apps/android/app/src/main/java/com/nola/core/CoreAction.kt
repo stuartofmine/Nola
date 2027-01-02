@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.core
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
@@ -14,6 +15,8 @@ data class CoreAction(
     val command: JsonObject? = null,
     /** Asked first, when work would be lost. */
     val confirm: Confirmation? = null,
+    /** The conversation that "open" shows. */
+    @SerialName("conversation_id") val conversationId: String? = null,
 ) {
     @Serializable
     data class Confirmation(val title: String, val text: String)

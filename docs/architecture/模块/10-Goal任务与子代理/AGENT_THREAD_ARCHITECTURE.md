@@ -281,13 +281,11 @@ Accounting 与上下文占用分离，按提供方报告的快照替换而不累
 
 Claude Code 使用原生 default 与 stdio 双向审批，先完成 initialize 再发送该轮输入，输入管道保留到本轮结果且没有已跟踪的原生子任务。can_use_tool 绑定已确认 session、tool_use_id、工具名和完整 input；原生控制请求与 assistant snapshot 不假设先后顺序，两者都已出现时必须一致；经现有 Core 的 PermissionRequested/精确 delivery 后只回写该次 allow/deny 与原 input，不写 updatedPermissions。缺失决定、重复请求或身份不符明确失败，不自动授权。`supports_permission_bridge=true` 表示该协议已接线，不代表原生权限或工程写入自动可用。当前只完成本地协议回归，真实 Claude 工程闭环仍受此前资源采样 EPERM 限制，未重试。原生远程来源恢复仍需在来源 Host 处理，本机入口不会写入远端镜像或扩大控制权限。
 
-原生只读任务检查不依赖通知投递成功。`apply_pending_task_notice` 失败时保留原待处理通知，仍可通过共享 `load_conversation_task_projection_v1` 读取已提交事实；读取成功不等于通知已消费，更不等于任务已停止。不得因父 Host 暂不可执行而隐藏已有任务检查入口。
+委派出去的任务只在一处展示：会话检查器。Core 在 `load_session_projection`（`view: progress`）和任务流里给出每一项的状态文字 `status_text`、色调 `tone`（`active`、`waiting`、`success`、`danger`、`muted`）以及可用操作 `actions`。操作 `open` 带有任务自己的会话 ID，`cancel` 通过 `orchestration_cancel` 停止该任务。各端照原样显示，不自行推断状态，也不在消息里另放任务卡片。
 
-配对 Host 通过 `GET /api/mobile/chat/conversations/{id}/tasks/events` 发布任务变化。打开订阅时返回当前任务和计划项，后续帧带会话 ID 与事件游标。`taskProjection.format = task_list_v1` 表示只读摘要数组，已发布的同结构帧可以省略 `format`。iOS 在宿主接纳提交后订阅。iOS 和 Android 检查器分别展示子任务与计划项，macOS 在任务控制操作后依据对应摘要更新活动。只有包含原父 Run 和有效所有权的执行记录才能用于控制任务。Host 明确报告会话删除后结束订阅。
+任务会话只读，与普通会话使用同一个窗口接口：本机用 `load_conversation_projection_window_v1`，配对电脑用 `POST /api/chat/conversations/{id}/messages` 的 `operation: window`。任务运行期间各端持续读取，结果出现后停止。
 
-The paired Host task stream opens with the current task and plan rows. The `task_list_v1` array and its earlier untagged form contain display summaries. An actionable task projection carries an ordered handle map with Core session ownership. The iOS and Android inspectors display these rows for their conversation. After a task control action, macOS observes the matching task’s status in Activity. Deletion ends observation, and transient connection failures resume from the last accepted cursor.
-
-Core session ID 与 Conversation ID 是独立身份。iOS 子任务导航使用当前父会话的 Conversation ID 和原 journal 的 parent Run；Android 使用该会话已验证的 task projection 的 Core session ID 校验 Task owner，原 journal 仅提供 Conversation/Run，最终由 Core 详情/恢复命令校验精确 admission 与 child binding。不得要求两个命名空间的字符串碰巧相等，也不使用“当前最新 Run”替代原父 Run。
+配对 Host 通过 `GET /api/mobile/chat/conversations/{id}/tasks/events` 发布任务变化。打开订阅时返回当前任务和计划项，后续帧带会话 ID 与事件游标。`taskProjection.format = task_list_v1` 表示摘要数组，其中 `kind: todo` 的行是计划项。Host 明确报告会话删除后结束订阅；连接中断后从最后接受的游标继续。
 
 共享执行器 brief 将工作目录表述为分配范围，而非写入授权；新轮及续接均保留 Nola 冻结策略和执行器原生权限的权威。权限拒绝或没有审批入口时，执行者应如实报告，不得重复被拒操作或宣称产物已经生成。该说明本身不授予权限；Claude 双向审批的具体接线遵循上述精确调用与 Core 决定契约。
 
@@ -296,9 +294,9 @@ Core session ID 与 Conversation ID 是独立身份。iOS 子任务导航使用�
 
 Claude 双向控制帧以 Anthropic 官方 [Agent SDK query](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/_internal/query.py) 与 [subprocess transport](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/_internal/transport/subprocess_cli.py) 的协议为依据，只实现 Nola 所需的 initialize 和精确 can_use_tool 回执，不引入 SDK、额外登录、hook 或持久权限规则。
 
-Android 的保留未知操作同样先展示确认/取消，取消不提交；确认文案明确关闭为 blocked、不重试且不代表停止。任务卡片与检查器按权威投影的 Core session 过滤，不把 Conversation ID 当成 Core session。
+Android 的保留未知操作同样先展示确认/取消，取消不提交；确认文案明确关闭为 blocked、不重试且不代表停止。
 
-Android 冷加载将已验证的活跃 journal 消息同时恢复为 journalResponse；父 Host 无法续作时不以空草稿覆盖已发布正文、工具与 task control。此为呈现保留，不重开 Run 或补写执行终态。
+Android 冷加载将已验证的活跃 journal 消息同时恢复为 journalResponse；父 Host 无法续作时不以空草稿覆盖已发布正文与工具。此为呈现保留，不重开 Run 或补写执行终态。
 
 参考实现：[Pi sandbox 扩展示例](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/examples/extensions/sandbox/index.ts)、[OpenCode worktree](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/worktree/strategies.ts)、[OpenCode 安全边界](https://github.com/anomalyco/opencode/blob/dev/SECURITY.md)。
 

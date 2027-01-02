@@ -467,7 +467,6 @@ struct HostToolEventCard: View {
                 Text(ChatToolTimestampFormatter.format(startedAtMs: started, finishedAtMs: tool.finishedAtMs))
                     .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
             }
-            // fullOutput is an owner descriptor only. No path, read or permission action.
         }
     }
 
@@ -927,26 +926,6 @@ private extension String {
     nonisolated var nonEmpty: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
-    }
-}
-
-enum ChatTaskStallPresentation {
-    enum Kind: Equatable {
-        case warning, timeout
-        var iconName: String { self == .warning ? "exclamationmark.triangle.fill" : "clock.badge.exclamationmark" }
-        var tint: Color { self == .warning ? DesignTokens.warningColor : DesignTokens.dangerColor }
-        func displayMessage(statusMessage: String?) -> String {
-            if let message = statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty { return message }
-            return self == .warning
-                ? NSLocalizedString("chat.task.stall_warning", value: "Subagent appears stalled — no recent progress.", comment: "Fallback subagent stall warning")
-                : NSLocalizedString("chat.task.stall_timeout", value: "Subagent timed out due to inactivity.", comment: "Fallback subagent stall timeout")
-        }
-    }
-    static func kind(for task: AgentCoreTaskHandle) -> Kind? { task.isStallTimeout ? .timeout : (task.isStallWarning ? .warning : nil) }
-    static func kind(forStep step: String?) -> Kind? {
-        switch step?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "stall_warning": .warning; case "stall_timeout": .timeout; default: nil
-        }
     }
 }
 

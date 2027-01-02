@@ -319,7 +319,7 @@ struct IOSExpertChildHistory: View {
             if let remoteSource {
                 guard identity.source_store_epoch == remoteSource.epoch, try container.chatManager.matchesExpertRoomSource(remoteSource),
                       remoteSource.owner == container.chatManager.currentConversationId else { throw IOSApplicationRuntimeError.invalidResponse }
-                messages.append(try await remoteSource.provider.taskChildJournalContent(at: cursor))
+                messages.append(try await remoteSource.provider.journalContent(at: cursor))
                 guard try container.chatManager.matchesExpertRoomSource(remoteSource), remoteSource.owner == container.chatManager.currentConversationId else { throw CancellationError() }
             } else { messages.append(try await IOSAssistantJournalReader(store: runtime).read(at: cursor)) }
         }

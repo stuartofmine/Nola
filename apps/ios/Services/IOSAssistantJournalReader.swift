@@ -132,7 +132,7 @@ actor IOSAssistantJournalReader {
         let field: String; let content_generation: String; let utf8_bytes: String
         let chunk_count: String; let content_root: String
     }
-    private struct Order: Codable, Sendable { let section: String; let position: String }
+    private struct Order: Codable, Sendable { let position: String }
     private struct Metadata: Codable, Sendable { let kind: String; let data: [String: AgentCoreJSONValue] }
     private struct Head: Codable, Sendable {
         let identity: IOSAssistantJournalIdentity; let part_id: String
@@ -191,7 +191,7 @@ actor IOSAssistantJournalReader {
         do {
             var parts = prior?.parts ?? [:]
             var after: String?
-            var directoryOrder: (Int, UInt64, String)?
+            var directoryOrder: (UInt64, String)?
             var directoryParts = Set<String>()
             var continuations = Set<String>()
             repeat {
@@ -225,16 +225,14 @@ actor IOSAssistantJournalReader {
                     guard head.identity == cursor.identity, head.part_id == change.part_id, head.bodies.count <= 16,
                           Set(head.bodies.map(\.field)).count == head.bodies.count else { throw invalid() }
                     _ = try number(head.revision); _ = try number(head.generation); _ = try number(head.metadata_revision); _ = try number(head.order_key.position)
-                    guard let section = ["transcript", "tasks", "skills", "model_attempts"].firstIndex(of: head.order_key.section) else { throw invalid() }
                     if prior == nil {
                         // A cold directory follows display order, not Part ID
                         // order. Only the incremental changes endpoint is keyed
                         // lexically. Keep this frontier across cold pages.
-                        let order = (section, try number(head.order_key.position), head.part_id)
+                        let order = (try number(head.order_key.position), head.part_id)
                         guard directoryOrder.map({ previous in
                             if previous.0 != order.0 { return previous.0 < order.0 }
-                            if previous.1 != order.1 { return previous.1 < order.1 }
-                            return previous.2.utf8.lexicographicallyPrecedes(order.2.utf8)
+                            return previous.1.utf8.lexicographicallyPrecedes(order.1.utf8)
                         }) ?? true else { throw invalid() }
                         directoryOrder = order
                     }
@@ -302,11 +300,7 @@ actor IOSAssistantJournalReader {
     }
 
     private func presentation(_ state: State) throws -> IOSJournalMessageContent {
-        let sections = ["transcript", "tasks", "skills", "model_attempts"]
         let ordered = state.parts.values.sorted { left, right in
-            let lhs = sections.firstIndex(of: left.head.order_key.section) ?? 4
-            let rhs = sections.firstIndex(of: right.head.order_key.section) ?? 4
-            if lhs != rhs { return lhs < rhs }
             let lpos = UInt64(left.head.order_key.position) ?? 0, rpos = UInt64(right.head.order_key.position) ?? 0
             return lpos == rpos ? left.head.part_id.utf8.lexicographicallyPrecedes(right.head.part_id.utf8) : lpos < rpos
         }
@@ -339,17 +333,9 @@ actor IOSAssistantJournalReader {
         }
         var fields = head.metadata.data
         let kind = head.metadata.kind
-        if kind == "task_control", case .object(let task)? = fields["task"] {
-            let guidance = fields["supports_guidance"]
-            let cancellation = fields["supports_cancellation"]
-            fields = task
-            fields["supports_guidance"] = guidance
-            fields["supports_cancellation"] = cancellation
-            fields["parent_run_id"] = .string(head.identity.run_id)
-        }
         fields["kind"] = .string(kind); fields["part_id"] = .string(head.part_id)
         fields["revision"] = .unsignedInteger(try number(head.revision))
-        for name in ["title", "display_name", "uri", "mime_type", "name", "operation", "summary"] {
+        for name in ["title", "uri", "mime_type", "name", "operation", "summary"] {
             if kind == "ui_surface", name == "summary" { continue }
             if let value = fields[name], value != .null { fields[name] = try text(value) }
         }
@@ -378,65 +364,13 @@ actor IOSAssistantJournalReader {
                     fields[name] = .object(object)
                 }
             }
-        case "source": fields["snippet"] = .string(body("source_snippet")); fields["evidence"] = try structured("source_evidence", "evidence")
-        case "citation":
-            if case .object(var location)? = fields["location"] {
-                if location["section"] != nil { location["section"] = try text(location["section"]) }
-                for key in ["page", "line_start", "line_end"] {
-                    if case .string(let count)? = location[key] { location[key] = .unsignedInteger(try number(count)) }
-                }
-                fields["location"] = .object(location)
-                for key in ["page", "line_start", "line_end", "section"] { fields[key] = location[key] }
-            }
-            if case .object(let range)? = fields["byte_range"] {
-                for (source, target) in [("start", "range_start"), ("end", "range_end")] {
-                    if case .string(let count)? = range[source] { fields[target] = .unsignedInteger(try number(count)) }
-                }
-            }
-        case "task", "task_control", "skill":
-            fields["current_step"] = .string(body("task_current_step")); fields["result_ref"] = .string(body("result_reference"))
-            if kind == "skill" { fields["failure"] = .string(body("failure_message")) }
-            if case .object(let progress)? = fields["progress"], case .string(let bits)? = progress["fraction_bits"] {
-                let value = Double(bitPattern: try number(bits))
-                guard value.isFinite, (0...1).contains(value) else { throw invalid() }
-                fields["progress"] = .number(value)
-            }
-        case "model_attempt":
-            guard let code = fields["failure_code"], let retryable = fields["retryable"] else { throw invalid() }
-            fields["failure"] = .object(["code": code, "retryable": retryable, "message": .string(body("failure_message"))])
         case "attachment", "error", "ui_surface": break
-        case "step", "historical":
-            // Kept as explicitly typed journal-only presentation, not forged
-            // as a tool, permission challenge or canonical text message.
-            return .journalDetail(id: head.part_id, revision: try number(head.revision), kind: kind,
-                title: head.metadata.data["title"] == nil ? "" : try text(head.metadata.data["title"]).displayText,
-                content: body(kind == "historical" ? "historical_preview" : "reasoning_summary"))
         default: throw invalid()
         }
-        for key in ["started_at_ms", "finished_at_ms", "model_turns", "tool_calls", "elapsed_millis"] {
+        for key in ["started_at_ms", "finished_at_ms"] {
             if case .string(let count)? = fields[key] { fields[key] = .unsignedInteger(try number(count)) }
         }
         let result = try JSONDecoder().decode(IOSConversationProjectionV1.Part.self, from: JSONEncoder().encode(AgentCoreJSONValue.object(fields)))
-        if case .tool(let tool) = result, let full = tool.fullOutput,
-           full.messageID != head.identity.assistant_message_id { throw invalid() }
-        // Core records a completed compaction as a builtin journal marker.
-        // Keep its place in the transcript without adding an executed tool.
-        if case .tool(let tool) = result, tool.capabilityID == "context.compacted",
-           tool.origin.kind == "builtin" || tool.origin.kind == "core",
-           tool.state == .completed, tool.permission == nil, tool.fullOutput == nil {
-            let input = tool.input.journalObject
-            let output = tool.output?.journalObject
-            func count(_ key: String) -> Int? {
-                (input?[key] ?? output?[key])?.journalInt64.flatMap { Int(exactly: $0) }
-            }
-            let after = count("tokens_after")
-            var title = AppleV2StreamEventPayload.compactionSummary(tokensBefore: count("tokens_before"), tokensAfter: after)
-            if after == nil, let raw = tool.summary ?? output?["summary"]?.journalString,
-               !raw.isEmpty, raw != tool.capabilityID {
-                title += " · " + AppleToolSummary.localized(raw, capabilityID: tool.capabilityID)
-            }
-            return .journalDetail(id: tool.partID, revision: tool.revision, kind: tool.capabilityID, title: title, content: "")
-        }
         if case .uiSurface(let value) = result {
             guard value.surface.revision > 0,
                   value.surface.identity.owner.message_id == head.identity.assistant_message_id,

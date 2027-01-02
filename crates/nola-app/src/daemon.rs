@@ -609,7 +609,7 @@ fn extract_sub_command(args: &Value) -> (&str, &Value) {
     if let Some(ty) = args.str_any(&["type"]) {
         if !matches!(
             ty,
-            "model" | "skill" | "memory" | "automation" | "mcp" | "data_source" | "agent_room" | "context" | "conversation_plan" | "runtime_task"
+            "model" | "skill" | "memory" | "automation" | "mcp" | "data_source" | "agent_room" | "context" | "conversation_plan"
         ) { return (ty, args); }
     }
     ("list", args)
@@ -957,14 +957,6 @@ fn check_conversation_revision(store: &Store, id: &str, expected: Option<i64>) -
     Ok(rev)
 }
 
-fn stored_event_role(ev: &nola_store::StoredEvent) -> &str {
-    ev.payload.str_any(&["role"]).unwrap_or(match ev.kind.as_str() {
-        "user_message" | "chat_user" | "messaging_inbound" => "user",
-        "tool_result" => "tool",
-        _ => "assistant",
-    })
-}
-
 fn to_json_val<T: serde::Serialize>(v: &T) -> Result<Value, (&'static str, String)> {
     serde_json::to_value(v).map_err(|e| ("internal_error", e.to_string()))
 }
@@ -1006,10 +998,6 @@ fn parse_json_or_val(v: &Value) -> Option<Value> {
 
 fn daemon_list_records<T: serde::de::DeserializeOwned>(suite: &ModulesSuite, kind: &str) -> Result<Vec<T>, (&'static str, String)> {
     suite.list_records(kind).storage_err()
-}
-
-fn daemon_get_record<T: serde::de::DeserializeOwned>(suite: &ModulesSuite, kind: &str, id: &str) -> Result<Option<T>, (&'static str, String)> {
-    suite.get_record(kind, id).storage_err()
 }
 
 fn daemon_upsert_record<T: serde::Serialize>(suite: &ModulesSuite, kind: &str, id: &str, rec: &T) -> Result<(), (&'static str, String)> {
@@ -1457,6 +1445,11 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         },
         "orchestration_cancel" => {
             let id = args.req_str_non_empty(&["run_id", "runId", "id"], "invalid_params", "missing run_id")?;
+            // A single task is stopped the same way as a run.
+            if store.get_module_record::<Value>("durable_task", id).storage_err()?.is_some() {
+                let task = nola_engine::subagents::stop_task(store, id).map_err(|e| ("storage_error", e))?;
+                return Ok(json!({"ok": true, "task": task}));
+            }
             crate::orchestrator::ExternalAgentOrchestrator::global().cancel_run(store, id).map_err(|e| orchestration_error(args, e))
         },
         "orchestration_diff" | "orchestration_merge" | "orchestration_discard" => {
@@ -1841,7 +1834,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 let session = crate::runtime_state::session_in_snapshot(view, raw_id)?;
                 let id = session.as_ref().map_or(raw_id, |s| s.id.as_str());
                 Ok((id.to_owned(),
-                    crate::runtime_state::project_tasks(view, raw_id, id)?,
+                    crate::runtime_state::project_tasks(view, raw_id, id, reader_locale(args))?,
                     crate::conversation_goals::snapshot(view, id)?,
                     serde_json::to_value(view.conversation_source_owner(id)?)?))
             }).storage_err()?;
@@ -2808,211 +2801,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             if found.is_null() && !conv.is_empty() && foreground_run(store, conv)?.is_none() { return receipt(); }
             Ok(found)
         },
-        "read_historical_part" => {
-            let conv_id = req_conv(args)?;
-            let part_id = args.str_any(&["part_id", "message_id"]);
-            let found_event = if let Some(seq) = args.i64_any(&["seq"]) {
-                store.read_event_range(conv_id, seq, 1).storage_err()?.into_iter().find(|e| e.seq == seq)
-            } else if let Some(q) = args.str_non_empty(&["query"]) {
-                store.search_events_fts(Some(conv_id), q, 1).storage_err()?.into_iter().next()
-            } else if let Some(pid) = part_id {
-                let matches_pid = |e: &nola_store::StoredEvent| {
-                    e.payload.str_any(&["id"]) == Some(pid) || e.payload.str_any(&["message_id"]) == Some(pid) || e.payload.str_any(&["part_id"]) == Some(pid)
-                };
-                let mut hit = pid.strip_prefix("ev-").or_else(|| pid.strip_prefix("msg-"))
-                    .and_then(|r| r.split(':').next()).and_then(|s| s.parse::<i64>().ok())
-                    .and_then(|sq| store.read_event_range(conv_id, sq, 1).ok().and_then(|v| v.into_iter().find(|e| e.seq == sq)));
-                if hit.is_none() { hit = store.search_events_fts(Some(conv_id), pid, 16).ok().and_then(|v| v.into_iter().find(matches_pid)); }
-                if hit.is_none() {
-                    let mut cursor = 1i64;
-                    while hit.is_none() {
-                        let batch = store.read_event_range(conv_id, cursor, 64).storage_err()?;
-                        if batch.is_empty() { break; }
-                        cursor = batch.last().map(|e| e.seq + 1).unwrap_or(cursor + 64);
-                        hit = batch.into_iter().find(|e| format!("ev-{}", e.seq) == pid || format!("msg-{}", e.seq) == pid || matches_pid(e));
-                    }
-                }
-                hit
-            } else { None };
-            Ok(match found_event {
-                Some(ev) => {
-                    let content = ev.payload.str_or(&["content", "text", "delta"], "").to_string();
-                    let role = stored_event_role(&ev);
-                    let resolved_id = ev.payload.str_any(&["id"]).map(str::to_owned).unwrap_or_else(|| format!("ev-{}", ev.seq));
-                    json!({
-                        "conversation_id": conv_id, "part_id": part_id.unwrap_or(&resolved_id),
-                        "seq": ev.seq, "kind": ev.kind, "content": content, "found": true,
-                        "message": {"id": resolved_id, "seq": ev.seq, "role": role, "content": content, "created_at_ms": ev.created_at_ms}
-                    })
-                }
-                None => json!({"conversation_id": conv_id, "part_id": part_id, "content": "", "found": false}),
-            })
-        },
-        "read_conversation_text_range" => {
-            let conv_id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing conversation_id")?;
-            let message_id = args.str_or(&["message_id"], "");
-            let part_id = args.str_or(&["part_id"], "");
-            let query = args.str_non_empty(&["query"]);
-            let from_seq = args.i64_any(&["from_seq", "start_seq"]);
-            let offset_bytes_arg = args.u64_any(&["offset_bytes"]);
-            let limit_bytes_arg = args.u64_any(&["limit_bytes"]).map(|v| v as usize);
-            let start_offset = args.u64_any(&["start_offset", "offset"]).unwrap_or(0) as usize;
-            let max_chars = args.u64_any(&["max_chars", "length", "limit", "limit_bytes"]).unwrap_or(8192).clamp(1, 200_000) as usize;
-
-            let format_ev = |ev: &nola_store::StoredEvent| -> Option<String> {
-                let text = ev.payload.str_or(&["content", "text", "delta"], "");
-                (!text.is_empty()).then(|| format!("[{}]\n{text}", stored_event_role(ev)))
-            };
-
-            if let Some(q) = query {
-                let hits = store.search_events_fts(Some(conv_id), q, 64).storage_err()?;
-                let matched_text = hits.iter().filter_map(format_ev).collect::<Vec<_>>().join("\n\n");
-                let chars: Vec<char> = matched_text.chars().collect();
-                let total = chars.len();
-                let (slice, start, end, offset_bytes, has_more) = if let Some(req_offset_bytes) = offset_bytes_arg {
-                    let max_bytes = limit_bytes_arg.unwrap_or(max_chars.saturating_mul(4));
-                    let mut byte_pos: u64 = 0;
-                    let mut start_idx = total;
-                    let mut end_idx = total;
-                    let mut out = String::new();
-                    let mut more = false;
-                    for (idx, ch) in chars.iter().enumerate() {
-                        let ch_len = ch.len_utf8() as u64;
-                        if byte_pos < req_offset_bytes {
-                            byte_pos += ch_len;
-                            continue;
-                        }
-                        if start_idx == total { start_idx = idx; }
-                        if out.len() + ch.len_utf8() > max_bytes {
-                            end_idx = idx;
-                            more = true;
-                            break;
-                        }
-                        out.push(*ch);
-                        byte_pos += ch_len;
-                        end_idx = idx + 1;
-                    }
-                    (out, start_idx, end_idx, req_offset_bytes, more)
-                } else {
-                    let start = start_offset.min(total);
-                    let mut end = (start + max_chars).min(total);
-                    let mut out = String::new();
-                    let mut more = end < total;
-                    for (idx, ch) in chars[start..end].iter().enumerate() {
-                        if let Some(lim) = limit_bytes_arg {
-                            if out.len() + ch.len_utf8() > lim {
-                                end = start + idx;
-                                more = true;
-                                break;
-                            }
-                        }
-                        out.push(*ch);
-                    }
-                    let prefix_bytes = chars[..start].iter().map(|c| c.len_utf8() as u64).sum::<u64>();
-                    (out, start, end, prefix_bytes, more)
-                };
-                let next_offset_bytes = offset_bytes.saturating_add(slice.len() as u64);
-                let total_utf8_bytes = if has_more {
-                    (matched_text.len() as u64).max(next_offset_bytes.saturating_add(1))
-                } else { next_offset_bytes };
-                return Ok(json!({
-                    "conversation_id": conv_id, "message_id": message_id, "part_id": part_id, "text": slice, "start_offset": start,
-                    "end_offset": end, "total_chars": total, "has_more": has_more, "match_count": hits.len(),
-                    "offset_bytes": offset_bytes, "next_offset_bytes": next_offset_bytes, "total_utf8_bytes": total_utf8_bytes,
-                    "end_of_content": !has_more
-                }));
-            }
-
-            // Stream bounded slices via `Store::read_event_range` without materializing full transcript!
-            let mut cursor_seq = from_seq.unwrap_or(1).max(1);
-            let mut collected = String::new();
-            let mut seen_chars = 0usize;
-            let mut seen_bytes: u64 = 0;
-            let mut prefix_bytes: u64 = 0;
-            let mut slice_out = String::new();
-            let mut has_more = false;
-            let target_end = start_offset.saturating_add(max_chars);
-            let max_bytes = limit_bytes_arg.unwrap_or(usize::MAX);
-
-            'outer: loop {
-                let batch = store.read_event_range(conv_id, cursor_seq, 64).storage_err()?;
-                if batch.is_empty() { break; }
-                let batch_len = batch.len();
-                cursor_seq = batch.last().map(|e| e.seq + 1).unwrap_or(cursor_seq + 64);
-                for ev in &batch {
-                    let Some(block) = format_ev(ev) else { continue; };
-                    let sep = if !collected.is_empty() {
-                        collected.clear();
-                        "\n\n"
-                    } else { "" };
-                    collected.push('x');
-                    for ch in sep.chars().chain(block.chars()) {
-                        let ch_bytes = ch.len_utf8();
-                        if let Some(req_offset_bytes) = offset_bytes_arg {
-                            if seen_bytes < req_offset_bytes {
-                                seen_bytes += ch_bytes as u64;
-                                seen_chars += 1;
-                                continue;
-                            }
-                            if slice_out.len() + ch_bytes > max_bytes {
-                                seen_bytes += ch_bytes as u64;
-                                seen_chars += 1;
-                                has_more = true;
-                                break 'outer;
-                            }
-                            slice_out.push(ch);
-                            seen_bytes += ch_bytes as u64;
-                            seen_chars += 1;
-                        } else {
-                            if seen_chars < start_offset {
-                                prefix_bytes += ch_bytes as u64;
-                            } else if seen_chars < target_end {
-                                if slice_out.len() + ch_bytes > max_bytes {
-                                    seen_bytes += ch_bytes as u64;
-                                    seen_chars += 1;
-                                    has_more = true;
-                                    break 'outer;
-                                }
-                                slice_out.push(ch);
-                            }
-                            seen_bytes += ch_bytes as u64;
-                            seen_chars += 1;
-                            if seen_chars > target_end {
-                                has_more = true;
-                                break 'outer;
-                            }
-                        }
-                    }
-                }
-                if batch_len < 64 { break; }
-            }
-            let end_offset = start_offset + slice_out.chars().count();
-            let offset_bytes = offset_bytes_arg.unwrap_or(prefix_bytes);
-            let next_offset_bytes = offset_bytes.saturating_add(slice_out.len() as u64);
-            let total_utf8_bytes = if has_more {
-                seen_bytes.max(next_offset_bytes.saturating_add(1))
-            } else { next_offset_bytes };
-            Ok(json!({
-                "conversation_id": conv_id, "message_id": message_id, "part_id": part_id, "text": slice_out,
-                "start_offset": start_offset, "end_offset": end_offset, "total_chars": seen_chars, "has_more": has_more,
-                "offset_bytes": offset_bytes, "next_offset_bytes": next_offset_bytes, "total_utf8_bytes": total_utf8_bytes,
-                "end_of_content": !has_more
-            }))
-        },
-        "load_conversation_task_projection_v1" => {
-            let conv_id = req_conv(args)?;
-            let canonical = resolve_canonical_session_id(store, conv_id);
-            let (projection, todos) = store.with_read_snapshot(|view| Ok((
-                crate::runtime_state::task_projection_in_snapshot(view, conv_id, &canonical, reader_locale(args))?,
-                nola_engine::planning::session_todos_snapshot(view, &canonical)?.raw,
-            ))).storage_err()?;
-            Ok(json!({
-                "conversation_id": conv_id, "core_session_id": canonical, "checkpoint_revision": "1", "checkpoint_event_cursor": "1",
-                "task_projection": projection,
-                "todos": todos, "tasks": todos, "plan": load_session_plan(store, conv_id),
-                "goals": suite.list_records::<GoalRecord>("goal").unwrap_or_default()
-            }))
-        },
         "context" => dispatch_context_command(store, args),
         "prepare_in_place_resend" | "load_prepared_in_place_resend" => {
             let input = args.get("input").unwrap_or(args);
@@ -3106,7 +2894,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "peek_agent_command" => dispatch_peek_agent_command(store, args),
         "claim_next_agent_command" => dispatch_claim_next_agent_command(store, args),
         "release_agent_command_lease" => dispatch_release_agent_command_lease(store, args),
-        "apply_pending_task_notice" => Ok(Value::Null),
         "read_conversation_part_derivation" => dispatch_read_conversation_part_derivation(store, args),
         "read_conversation_tool_source_range" => dispatch_read_conversation_tool_source_range(store, args),
         "begin_receive_assistant_run_terminal" => dispatch_begin_receive_assistant_run_terminal(store, args),
@@ -3188,38 +2975,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "ok": true, "conversation_id": conv_id, "appended_message_count": imported_count, "imported_count": imported_count,
                 "message_count": total_count, "conversation_revision": next_rev, "conversation": conv_json
             }))
-        },
-        "load_task_guidance_receipt" => {
-            let key_id = args.req_str(&["receipt_id", "task_id", "conversation_id", "id"], "invalid_argument", "missing receipt_id/task_id/conversation_id")?;
-            let found = store.get_kv(&format!("task_guidance_receipt:{key_id}")).storage_err()?;
-            Ok(json!({"id": key_id, "found": found.is_some(), "receipt": found.unwrap_or(Value::Null)}))
-        },
-        "submit_task_guidance" => {
-            let input = args.get("input").unwrap_or(args);
-            let receipt_id = input.str_any(&["receipt_id", "id"]).filter(|s| !s.trim().is_empty()).map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let task_id = pick_str(&[input, args], &["task_id"]);
-            let conv_id = pick_str(&[input, args], &["conversation_id"]);
-            let guidance = input.get("guidance").or_else(|| input.get("content")).or_else(|| input.get("message")).cloned()
-                .unwrap_or(Value::Null);
-            let ts = now_ms();
-            let receipt = json!({
-                "receipt_id": receipt_id, "task_id": task_id, "conversation_id": conv_id, "guidance": guidance, "status": "accepted",
-                "submitted_at_ms": ts
-            });
-            store.set_kv(&format!("task_guidance_receipt:{receipt_id}"), &receipt).storage_err()?;
-            if let Some(tid) = task_id { let _ = store.set_kv(&format!("task_guidance_receipt:{tid}"), &receipt); }
-            if let Some(cid) = conv_id { let _ = store.set_kv(&format!("task_guidance_receipt:{cid}"), &receipt); }
-            Ok(json!({"ok": true, "receipt_id": receipt_id, "receipt": receipt}))
-        },
-        "request_owned_cancellation" => {
-            let input = args.get("input").unwrap_or(args);
-            let target_id = pick_str(&[input, args], &["run_id", "task_id", "conversation_id", "id"]).unwrap_or("default");
-            let ts = now_ms();
-            let rec = json!({"target_id": target_id, "reason": input.get("reason").cloned().unwrap_or(Value::Null), "requested_at_ms": ts});
-            store.set_kv(&format!("cancel_requested:{target_id}"), &rec).storage_err()?;
-            let _ = store.set_kv(&format!("owned_cancellation:{target_id}"), &rec);
-            Ok(json!({"ok": true, "cancelled": true, "requested": true, "target_id": target_id, "requested_at_ms": ts}))
         },
         "local_run_context_usage" => {
             if let Some(identity) = args.get("identity").filter(|v| v.is_object()) { return local_context_usage_record(store, identity); }
@@ -3548,72 +3303,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "text": &content[offset..end], "end_of_content": end == total
             }))
         },
-        "runtime_task" => {
-            let (op, payload) = extract_sub_command(args);
-            let input = payload.get("input").unwrap_or(payload);
-            match op {
-                "list_all" => Ok(Value::Array(daemon_list_records(suite, "runtime_task")?)),
-                "list" => {
-                    let mut tasks: Vec<Value> = daemon_list_records(suite, "runtime_task")?;
-                    if let Some(cid) = pick_str(&[input, args], &["conversation_id"]) {
-                        tasks.retain(|t| t.str_any(&["conversation_id"]) == Some(cid));
-                    }
-                    Ok(json!({"tasks": tasks, "items": tasks}))
-                }
-                "get" | "status" => {
-                    let id = pick_str(&[input, args], &["task_id", "id"]).ok_or(("invalid_argument", "missing 'task_id'".into()))?;
-                    let found = daemon_get_record::<Value>(suite, "runtime_task", id)?;
-                    Ok(json!({"task_id": id, "found": found.is_some(), "task": found.unwrap_or(Value::Null)}))
-                }
-                "create" | "upsert" | "start" | "update" | "heartbeat" | "complete" | "cancel" => {
-                    let id = input.str_non_empty(&["task_id", "id"]).map(ToString::to_string).unwrap_or_else(new_id);
-                    let mut rec = daemon_get_record::<Value>(suite, "runtime_task", &id).ok().flatten()
-                        .unwrap_or_else(|| json!({"id": id, "task_id": id, "created_at_ms": now_ms()}));
-                    if let (Some(dst), Some(src)) = (rec.as_object_mut(), input.as_object()) {
-                        for (k, v) in src {
-                            if !matches!(k.as_str(), "type" | "action" | "operation" | "command") { dst.insert(k.clone(), v.clone()); }
-                        }
-                        dst.insert("id".into(), json!(id));
-                        dst.insert("task_id".into(), json!(id));
-                        let status = match op { "complete" => "completed", "cancel" => "cancelled", "start" => "running", _ => dst.str_or(&["status"], "running") }.to_string();
-                        dst.insert("status".into(), json!(status));
-                        dst.insert("updated_at_ms".into(), json!(now_ms()));
-                    }
-                    daemon_upsert_record(suite, "runtime_task", &id, &rec)?;
-                    Ok(json!({"ok": true, "task_id": id, "task": rec}))
-                }
-                "request_owned_cancellation" => {
-                    let parent_conversation_id = pick_str_non_empty(&[input, payload, args], &["parent_conversation_id", "conversation_id"])
-                        .ok_or(("invalid_argument", "missing 'parent_conversation_id'".into()))?;
-                    let parent_run_id = pick_str_non_empty(&[input, payload, args], &["parent_run_id", "run_id"])
-                        .ok_or(("invalid_argument", "missing 'parent_run_id'".into()))?;
-                    let task_id = pick_str_non_empty(&[input, payload, args], &["task_id", "id"])
-                        .ok_or(("invalid_argument", "missing 'task_id'".into()))?;
-                    let requested_at_ms = pick_i64(&[payload, input], &["now_ms"]).unwrap_or_else(now_ms);
-                    let existing = daemon_get_record::<Value>(suite, "runtime_task", task_id)?;
-                    let already_terminal = existing.as_ref().and_then(|r| r.str_any(&["status"]))
-                        .is_some_and(|s| matches!(s, "completed" | "failed" | "cancelled" | "canceled"));
-                    if let Some(mut rec) = existing {
-                        if let Some(obj) = rec.as_object_mut() {
-                            obj.insert("cancel_requested".into(), json!(true));
-                            obj.insert("cancel_requested_at_ms".into(), json!(requested_at_ms));
-                            if !already_terminal { obj.insert("status".into(), json!("cancelled")); }
-                            obj.insert("updated_at_ms".into(), json!(requested_at_ms));
-                        }
-                        daemon_upsert_record(suite, "runtime_task", task_id, &rec)?;
-                    }
-                    Ok(json!({
-                        "ok": true, "parent_conversation_id": parent_conversation_id, "parent_run_id": parent_run_id,
-                        "task_id": task_id, "cancel_requested": true, "terminal": already_terminal
-                    }))
-                }
-                "delete" => {
-                    let id = pick_str(&[input, args], &["task_id", "id"]).ok_or(("invalid_argument", "missing 'task_id'".into()))?;
-                    Ok(json!({"ok": true, "deleted": daemon_delete_record(suite, "runtime_task", id)?, "task_id": id}))
-                }
-                other => Err(("unsupported_command", format!("unsupported runtime_task operation '{other}'"))),
-            }
-        },
         "stage_assistant_journal_content" => {
             let input = args.get("input").unwrap_or(args);
             if input.pointer("/record/header").is_some() && input.pointer("/content/content_root").is_some() {
@@ -3766,33 +3455,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let dest = args.req_str(&["destination"], "invalid_argument", "missing 'destination'")?;
             store.backup_to(Path::new(dest)).storage_err()?;
             Ok(json!({"backup": dest}))
-        },
-        "load_task_child_conversation_window" => {
-            let dest = args.get("destination").unwrap_or(args);
-            let child_conv_id = pick_str_non_empty(&[dest, args], &["child_conversation_id", "childConversationID", "conversation_id"])
-                .ok_or(("invalid_argument", "missing 'child_conversation_id'".into()))?;
-            let limit = args.u64_any(&["limit"]).map(|n| n.clamp(1, 500) as usize);
-            let effective_before = args.i64_any(&["before_ordinal", "beforeOrdinal"]).or_else(|| limit.map(|_| i64::MAX));
-            let sess = get_session_case_insensitive(store, child_conv_id).storage_err()?.unwrap_or_else(|| Session {
-                id: child_conv_id.to_string(), title: "Task Child".into(), workspace_root: String::new(),
-                model_connection: None, model_id: None, created_at_ms: now_ms(), updated_at_ms: now_ms(),
-            });
-            let mut resp = build_conversation_projection_response(store, &sess, 0, limit, effective_before, true, args.str_non_empty(&["locale"]));
-            let ownership = json!({
-                "kind": "task_child", "task_id": dest.val_any(&["task_id", "taskID"]).cloned().unwrap_or(Value::Null),
-                "parent_conversation_id": dest.val_any(&["parent_conversation_id", "parentConversationID"]).cloned().unwrap_or(Value::Null),
-                "parent_run_id": dest.val_any(&["parent_run_id", "parentRunID"]).cloned().unwrap_or(Value::Null),
-                "child_conversation_id": child_conv_id,
-                "child_run_id": dest.val_any(&["child_run_id", "childRunID"]).cloned().unwrap_or(Value::Null)
-            });
-            if let Some(proj) = resp.get_mut("projection").and_then(Value::as_object_mut) {
-                proj.insert("execution_ownership".into(), ownership.clone());
-            }
-            if let Some(obj) = resp.as_object_mut() {
-                obj.entry("assistant_journal_heads".to_string()).or_insert_with(|| json!([]));
-                obj.insert("execution_ownership".into(), ownership);
-            }
-            Ok(resp)
         },
         other => Err(("unsupported_command", format!("unsupported daemon command '{other}'"))),
     }

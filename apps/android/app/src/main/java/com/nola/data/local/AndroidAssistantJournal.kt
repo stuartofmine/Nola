@@ -1,5 +1,4 @@
 package com.nola.data.local
-import com.nola.core.hasValidRunResultStructure
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -341,7 +340,6 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
         require(seal.getValue("protocol_version").jsonPrimitive.content == "1")
         val result = seal.getValue("result").jsonObject
         require(result.journalString("conversation_id") == turn.conversationId && result.journalString("run_id") == run)
-        require(result.hasValidRunResultStructure()) { "Invalid terminal business result structure" }
         require(identity.journalString("conversation_id") == turn.conversationId && identity.journalString("run_id") == run
             && identity.journalString("assistant_message_id") == turn.assistantMessageId)
         require(expectedDigest == null || seal.journalString("seal_digest") == expectedDigest)

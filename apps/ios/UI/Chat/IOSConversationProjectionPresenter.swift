@@ -30,17 +30,12 @@ nonisolated enum IOSConversationProjectionPresenter {
         let content = projected.parts.compactMap { part -> String? in
             switch part {
             case .text(let value): return value.isDisclosed ? value.markdown : nil
-            case .uiAction(let value): return value.summary
-            case .historical(_, _, let projection):
-                if projection.canonicalKind == "reasoning", projection.decodedText != nil { return nil }
-                return projection.timelineText
             default: return nil
             }
         }.joined()
         let reasoning = projected.parts.compactMap { part -> String? in
             switch part {
             case .reasoning(let value): return value.summary
-            case .historical(_, _, let projection) where projection.canonicalKind == "reasoning": return projection.decodedText
             default: return nil
             }
         }.joined()
@@ -82,10 +77,10 @@ nonisolated enum IOSConversationProjectionPresenter {
             thinkingFinished: projected.state != .running && projected.state != .pending,
             tracePhase: ownsActivePart ? activeRun?.displayKey : nil,
             canonicalParts: projected.parts,
-            sourceReferences: sourceReferences(from: projected.parts),
             canonicalMessageRevision: projected.revision,
             metadata: metadata,
-            replyAttribution: projected.replyAttribution
+            replyAttribution: projected.replyAttribution,
+            expertMentions: projected.expertMentions
         )
     }
 
@@ -154,27 +149,6 @@ nonisolated enum IOSConversationProjectionPresenter {
         return result
     }
 
-    static func sourceReferences(from parts: [IOSConversationProjectionV1.Part]) -> [ChatSourceReference] {
-        var sources = [String: IOSConversationProjectionV1.SourcePart]()
-        for case .source(let source) in parts { sources[source.sourceID] = source }
-        var cited = Set<String>()
-        var references = [ChatSourceReference]()
-        for case .citation(let citation) in parts {
-            cited.insert(citation.sourceID)
-            let source = sources[citation.sourceID]
-            references.append(ChatSourceReference(id: citation.citationID,
-                sourceID: citation.sourceID, citationID: citation.citationID,
-                title: citation.title, uri: citation.uri, mimeType: citation.mimeType ?? source?.mimeType,
-                location: citation.location, originToolCallID: citation.originToolCallID,
-                memoryUsage: source?.evidence?.usage,
-                rangeStart: citation.rangeStart, rangeEnd: citation.rangeEnd))
-        }
-        for case .source(let source) in parts where !cited.contains(source.sourceID) {
-            references.append(ChatSourceReference(id: source.sourceID, sourceID: source.sourceID,
-                title: source.title, uri: source.uri, mimeType: source.mimeType, memoryUsage: source.evidence?.usage))
-        }
-        return references
-    }
 }
 
 /// One immutable page for a single navigation. Never reused across later opens.

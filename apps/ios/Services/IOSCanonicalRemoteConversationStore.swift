@@ -11,6 +11,8 @@ nonisolated struct IOSRemoteConversationTurnDescriptor: Sendable {
     let identity: IOSCanonicalAgentTurnIdentity
     let userText: String
     let userContentJSON: String?
+    var selectedExperts: [AppleMainExpertSelectionEntry] = []
+    var expertMentions: AppleExpertMentions? = nil
     var queuedMessageID: String? = nil
     let contextCheckpointID: String?
     let createdAtMs: Int64
@@ -27,6 +29,9 @@ nonisolated enum IOSCanonicalRemoteConversationCommands {
         store: IOSApplicationRuntime,
         descriptor: IOSRemoteConversationTurnDescriptor
     ) throws {
+        func value(_ input: some Encodable) throws -> AgentCoreJSONValue {
+            try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: AppleJSONCodec.encoder.encode(input))
+        }
         _ = try store.executeAgentCommand(.object([
             "type": .string("prepare_remote_submission"),
             "locale": .string(ComposerCommand.locale),
@@ -40,6 +45,8 @@ nonisolated enum IOSCanonicalRemoteConversationCommands {
                 "user_part_id": .string("\(descriptor.identity.userMessageID):text"),
                 "user_text": .string(descriptor.userText),
                 "user_content_json": descriptor.userContentJSON.map(AgentCoreJSONValue.string) ?? .null,
+                "selected_experts": try value(descriptor.selectedExperts),
+                "expert_mentions": try descriptor.expertMentions.map(value) ?? .null,
                 "queued_message_id": descriptor.queuedMessageID.map(AgentCoreJSONValue.string) ?? .null,
                 "assistant_message_id": .string(descriptor.identity.assistantMessageID),
                 "assistant_part_id": .string("\(descriptor.identity.assistantMessageID):text"),

@@ -67,7 +67,6 @@
 "datasource.contacts.subtitle" = "Дни рождения и важные контакты";
 "datasource.reminders.subtitle" = "Задачи";
 "error.parse_failed" = "Разбор не удался: %1$@";
-"history.details.title" = "Детали истории";
 "home.feature.health.subtitle" = "Агрегированные шаги, сон, пульс, тренировки";
 "home.feature.health.title" = "Здоровье";
 "home.refresh" = "Обновить";
@@ -383,13 +382,6 @@
 "chat.context.sources.disabled" = "Неполноценный";
 "chat.context.title" = "Контекст";
 "chat.empty.greeting" = "С чего начнём?";
-"chat.answer.source.file" = "Файл";
-"chat.answer.source.memory" = "Личная память";
-"chat.answer.source.knowledge" = "Знания";
-"chat.answer.source.skills" = "Навыки";
-"chat.answer.source.tools" = "Результаты инструментов";
-"chat.answer.basis_detail" = "Показаны только источники, реально использованные в этом ответе.";
-"chat.answer.memory_updates" = "%d обновлений памяти";
 "chat.history.delete.title" = "Удалить этот разговор?";
 "chat.history.empty.action" = "Новый разговор";
 "chat.history.empty.message" = "Задайте первый вопрос. Вы сможете в любой момент вернуться сюда и продолжить.";
@@ -956,11 +948,8 @@
 
 "chat.task.agent" = "Фоновый агент";
 
-"chat.task.guidance.pending" = "Указание ожидает доставки";
 
-"chat.task.guidance.placeholder" = "Дать указание задаче";
 
-"chat.task.guidance.send" = "Отправить указание";
 "model.web_host.setup" = "Ввести адрес и токен";
 "model.web_host.setup.start" = "В разделе «Подключения» в Nola на компьютере разрешите управление с других устройств и создайте QR-код для телефона.";
 "model.web_host.checking" = "Проверка компьютера…";
@@ -981,16 +970,6 @@
 "chat.execution_unit.unavailable" = "Недоступно";
 "model.host.identity_changed" = "Идентификатор подключённого хоста изменился. Удалите текущее сопряжение перед повторным подключением.";
 "chat.host_tool.status.cancelled" = "Отменено";
-"chat.source.line_format" = "Строка %d";
-"chat.source.lines_format" = "Строки %d–%d";
-"chat.source.page_format" = "Страница %d";
-"chat.source.untitled" = "Источник";
-"chat.sources.title" = "Источники";
-"chat.task.cancel" = "Отменить";
-"chat.task.data_refresh" = "Обновление данных";
-"chat.task.open_result" = "Открыть результат";
-"chat.task.skill" = "Задача навыка";
-"chat.task.tool" = "Фоновый инструмент";
 "chat.tool_activity.cancelled_format" = "%d отменено";
 "Data Center" = "Центр данных";
 "Manage sources, memory, freshness, and provenance" = "Управление источниками, памятью, актуальностью и происхождением данных";
@@ -1033,7 +1012,6 @@
 /* Capability library read and import recovery. */
 "personal.capabilities.load_failed" = "Не удалось загрузить возможности. Предыдущие результаты сохранены. Перед редактированием повторите загрузку.";
 "personal.capabilities.retry" = "Повторить";
-"chat.compaction.show_sources_format" = "Показать исходный контекст (элементов: %d)";
 "chat.style.inherit_model" = "Использовать настройку модели";
 "chat.more_settings.model_output.scoped_footer" = "Лимиты беседы действуют только здесь; расширенные настройки по умолчанию применяются ко всем беседам с этой моделью.";
 "chat.more_settings.conversation_model_limits" = "Ограничения модели для этой беседы";
@@ -1058,39 +1036,12 @@
 "personal.intelligence.clear.failed" = "Не удалось очистить изученные данные. Повторите попытку, когда локальное хранилище будет готово.";
 "personal.intelligence.load.failed" = "Не удалось загрузить изученные данные. Предыдущие результаты сохранены. Попробуйте обновить.";
 "chat.learning.save_failed" = "Не удалось сохранить исправление. Черновик сохранён; повторите попытку.";
-"history.detail.available" = "Доступно";
-"history.detail.partial" = "Загружено частично";
-"history.detail.not_loaded" = "Не загружено";
-"history.detail.unsupported" = "Неизвестный формат истории";
-"history.detail.content" = "Содержимое";
-"history.detail.summary" = "Сводка";
-"history.detail.input" = "Входные данные";
-"history.detail.output" = "Ответ";
-"history.detail.files" = "файлы";
-"history.detail.name" = "Имя";
-"history.detail.state" = "Статус";
-"history.detail.preview_only" = "Это предпросмотр, а не полное исходное содержимое.";
-"history.detail.limit" = "Предпросмотр ограничен 32 КБ. Откройте исходную запись, чтобы читать её содержимое постранично.";
-"history.detail.open_original" = "Читать исходную запись";
 "history.detail.diagnostics" = "Технические сведения";
-"history.original.explanation" = "Исходная запись только для чтения. Каждая страница содержит до 8 КБ; выделение и копирование относятся только к этой странице, а не ко всей записи.";
-"history.original.range" = "Байты %llu–%llu из %llu";
-"history.original.previous" = "Предыдущая страница";
-"history.original.next" = "Следующая страница";
-"history.original.empty" = "Исходная запись пуста.";
-"Historical details" = "Подробности истории";
-"Loading historical details…" = "Загрузка подробностей истории…";
-"Historical content is unavailable." = "Содержимое истории недоступно.";
-"Historical content changed. Reopen its details." = "Содержимое истории изменилось. Откройте подробности заново.";
-"Original field not loaded" = "Исходное поле не загружено";
 "chat.permission.guidance" = "Указание сохранено. Аргументы инструмента не изменились; явное разрешение по-прежнему необходимо.";
 "model.parameters.invalid_values" = "Проверьте указанные диапазоны параметров. Начальное значение должно быть целым числом.";
 "chat.host.retry_observation" = "Переподключиться к задаче";
 "chat.host.observation_unavailable" = "Не удалось подтвердить существующую задачу хоста (HTTP %d). Переподключитесь перед отправкой следующего сообщения.";
 "chat.host.cancel_submission" = "Отменить ожидающую отправку";
-"chat.compaction.source_unavailable" = "Исходный контекст больше недоступен в этом разговоре.";
-"chat.compaction.source_load_failed" = "Не удалось загрузить исходный контекст.";
-"chat.compaction.source_title" = "Исходный контекст";
 "chat.host_tool.summary" = "Сводка";
 "chat.host_tool.preview" = "Предварительный просмотр";
 "chat.permission.instruction.placeholder" = "Дополнительные указания";
@@ -1099,13 +1050,11 @@
 "chat.context.skills.upload_file" = "Импортировать файл навыка";
 "Done" = "Готово";
 "Cancelled" = "отменено";
-"Answered" = "Ответ дан";
 "Expanded" = "Развёрнуто";
 "Progress" = "Ход выполнения";
 "Blocked" = "Заблокировано";
 "Collapsed" = "Свёрнуто";
 "Reload" = "Перезагрузить";
-"Historical content" = "Историческое содержимое";
 "Incomplete" = "Не завершено";
 "Retry" = "Повторить";
 
@@ -1153,11 +1102,6 @@
 "chat.history.stop_before_delete" = "Остановите задачу перед удалением";
 "chat.response.cancelled" = "Ответ остановлен";
 "chat.response.failed" = "Не удалось получить ответ. Откройте процесс, чтобы узнать подробности.";
-"history.detail.open_attachment" = "Прочитать сведения о вложении";
-"history.detail.open_reasoning" = "Прочитать сведения о рассуждении";
-"history.detail.open_record" = "Прочитать запись истории";
-"history.detail.open_text" = "Прочитать исходный текст";
-"history.detail.open_tool" = "Прочитать запись инструмента";
 "model.connections.cancel" = "Отменить поиск";
 "model.connections.endpoint" = "Адрес API";
 "model.connections.name" = "Название подключения";
@@ -1258,15 +1202,10 @@
 
 "chat.expert.ui.read_only" = "Интерфейсы экспертов доступны только для чтения. Продолжение их действий пока недоступно.";
 
-"chat.part.task" = "Задача";
-"chat.task.details_unavailable" = "Сведения о задаче недоступны";
 "chat.part.diagnostic.code" = "Код";
 "chat.part.diagnostic.display_key" = "Ключ отображения";
 "chat.part.diagnostic.recoverable" = "Восстановление возможно";
 "chat.part.diagnostic.mode" = "Режим";
-"chat.part.diagnostic.model_turns" = "Ходы модели";
-"chat.part.diagnostic.tool_calls" = "Вызовы инструментов";
-"chat.part.diagnostic.result_reference" = "Ссылка на результат";
 
 "model.connections.invalid_endpoint" = "Введите HTTP- или HTTPS-адрес API без имени пользователя, пароля, параметров запроса и фрагмента.";
 
@@ -1317,7 +1256,6 @@
 "settings.navigation.notifications" = "Уведомления";
 "settings.appearance.theme" = "Тема";
 "Delegated" = "Делегировано";
-"Model request failed" = "Ошибка запроса к модели";
 "Response stopped" = "Ответ остановлен";
 "activity.all" = "Все";
 "activity.loadMore" = "Загрузить ещё";
@@ -1332,13 +1270,7 @@
 "information.activity.detail" = "Вопросы для ответа и записи выполнения";
 "information.knowledge" = "Ключевые знания";
 "information.memory" = "Долговременная память";
-"Model request completed" = "Запрос к модели завершён";
-"Model request pending" = "Запрос к модели ожидает обработки";
-"Model request recorded" = "Запрос к модели зарегистрирован";
-"Model request running" = "Запрос к модели выполняется";
-"Model request waiting" = "Запрос к модели в ожидании";
 "Model route changed" = "Модель или аккаунт изменились. Проверьте выбранные настройки и повторите попытку.";
-"Request restarted" = "Запрос перезапущен";
 "a2ui.history.version" = "Просмотреть содержимое";
 "activity.emptyResponse" = "Сейчас нет запросов, требующих ответа";
 "activity.fullResultInSource" = "Откройте исходный разговор, чтобы увидеть полный результат.";
@@ -1447,9 +1379,6 @@
 "settings.group.security" = "Безопасность";
 
 // Compact bibliography and live process headings.
-"chat.sources.all" = "Все источники";
-"chat.sources.fewer" = "Свернуть источники";
-"chat.skill.deep_research" = "Глубокое исследование";
 
 "model.protocol.guidance" = "Для инструментов с рассуждением выберите Responses, если сервис его поддерживает. Некоторые модели Chat Completions требуют явно отключить рассуждение.";
 
@@ -1504,7 +1433,6 @@
 "main.experts.sourceChanged" = "Данные хоста изменились. Обновите каталог и выберите экспертов заново. Сообщение сохранено.";
 
 "run.blocked.inputBudget" = "Запрос превышает входной бюджет модели. Сократите диалог или вложения, уменьшите число инструментов либо выберите модель с большим контекстом.";
-"chat.task.state.retry_waiting" = "Ожидание повтора";
 "chat.conversations.rename" = "Переименовать диалог";
 "chat.conversations.title_field" = "Название";
 "a2ui.history.readOnly" = "Исторические формы доступны только для чтения.";
@@ -1620,13 +1548,7 @@
 "chat.context.skills.host.enabled" = "Включён на хосте";
 "chat.context.use" = "Использовать";
 "chat.attachments.limited_extraction" = "Текст извлечён лишь частично из вложений: %d.";
-"chat.task.state.queued" = "В очереди";
-"chat.task.state.running" = "Выполняется";
-"chat.task.state.waiting" = "Ожидание";
-"chat.task.state.suspended" = "Приостановлена";
 "chat.task.state.completed" = "Завершена";
-"chat.task.state.failed" = "Ошибка";
-"chat.task.state.cancelled" = "Отменена";
 "chat.v2.question.placeholder" = "Введите ответ…";
 "chat.v2.question.submit" = "Отправить";
 "chat.v2.question.skip" = "Пропустить";
@@ -1645,8 +1567,6 @@
 "chat.permission.subagent" = "Субагент";
 "chat.permission.subagent_task_format" = "Задача субагента · %@";
 "chat.response.failed_no_process" = "Не удалось получить ответ.";
-"chat.task.stall_warning" = "Похоже, субагент завис — за последнее время нет прогресса.";
-"chat.task.stall_timeout" = "Время ожидания субагента истекло из-за отсутствия активности.";
 "experts.bubble_color.title" = "Цвет облачка";
 "experts.empty.search" = "Подходящих экспертов не найдено";
 "experts.empty.subtitle" = "Нажмите на карточку роли выше для быстрого создания или настройте модель, промпт и цвет облачка с нуля.";
@@ -1671,15 +1591,6 @@
 "experts.tools.selected_count" = "Выбрано инструментов: %d";
 "experts.tools.selected_short" = "%d инстр.";
 "experts.tools.use_all" = "Сбросить на все стандартные";
-"inspector.focus.main" = "Текущий фокус · Основная сессия";
-"inspector.focus.plan" = "Текущий фокус · Шаг плана";
-"inspector.focus.subagent" = "Текущий фокус · СУБАГЕНТ";
-"inspector.focus_and_subagents" = "Текущий фокус и делегирование субагентам";
-"inspector.main_session" = "Основная сессия · Nola";
-"inspector.main_session.coordinating" = "Координация подзадач: %d";
-"inspector.main_session.ready" = "Координатор готов · Можно делегировать настроенным экспертам";
-"inspector.subagent.default_title" = "Задача субагента";
-"inspector.subagent.delegated_from_main" = "@%@ · Делегировано из основной сессии";
 "model.host.transport.relay" = "Шифрованный ретранслятор";
 "model.host.transport.lan" = "Локальная сеть";
 "model.host.transport.direct" = "Напрямую";
@@ -2081,8 +1992,6 @@
 "model.subagent_routing.load_failed" = "Не удалось загрузить настройки маршрутизации субагентов.";
 "model.subagent_routing.save_failed" = "Не удалось сохранить настройки маршрутизации субагентов.";
 "model.subagent_routing.retry" = "Повторить";
-"task.detail.execution_route" = "Маршрут выполнения";
-"task.detail.reasoning_effort" = "Уровень рассуждений";
 "settings.navigation.about" = "О приложении";
 "a2ui.table.search" = "Фильтр строк…";
 "a2ui.table.empty" = "Нет подходящих строк";

@@ -8281,7 +8281,7 @@ async function startLoopbackOpenAiSseServer(replyText, options = {}) {
                 const model = body.model || 'nola-e2e-stream-model';
                 if (body.stream === false) {
                     res.writeHead(200, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({
+                    Promise.resolve(options.whole?.()).then(() => res.end(JSON.stringify({
                         id: 'chatcmpl-e2e-sync',
                         object: 'chat.completion',
                         created: 1700000000,
@@ -8292,7 +8292,7 @@ async function startLoopbackOpenAiSseServer(replyText, options = {}) {
                             finish_reason: 'stop',
                         }],
                         usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
-                    }));
+                    })));
                     return;
                 }
                 res.writeHead(200, {
@@ -9334,11 +9334,62 @@ test('Real Chrome E2E: an opened process reads in the order in which the work ha
             const id = await cdp.evalJson(`document.querySelector('.conversation-row').dataset.conversationId`);
             const response = await fetch(`${baseUrl}/api/chat/conversations/${id}/messages`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
-                body: JSON.stringify({ operation: 'task_child_window', conversation_id: id }),
+                body: JSON.stringify({ operation: 'window' }),
             });
             const { projection } = (await response.json()).result;
             assert.deepEqual(projection.messages.at(-1).parts.map(part => part.capability_id ?? (part.markdown ?? part.summary).trim()),
                 [...expected, '两步都做完了。']);
+        });
+    } finally {
+        await llm.close();
+    }
+});
+
+test('Real Chrome E2E: a task that the agent handed out is opened and stopped', { timeout: 90000 }, async t => {
+    const counted = Promise.withResolvers();
+    const llm = await startLoopbackOpenAiSseServer('一共三枚。', { whole: () => counted.promise, rounds: asked => asked.includes('数一数沙滩')
+        ? [] : [{ reasoning: '分出去。', text: '我请一位助手来数。', calls: [['spawn_agent', { role: '计数员', prompt: '数一数沙滩上的贝壳', background: true }]] }] });
+    try {
+        await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+            const { ready, fill, click, viewport, appearance } = pageActions(cdp);
+            const post = (url, body) => fetch(baseUrl + url, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify(body),
+            });
+            assert.ok((await post('/api/models/config', {
+                connection_id: 'beach', endpoint: llm.baseUrl, protocol: 'chat_completions', model: 'nola-e2e-beach', api_key: 'e2e-local-api-key',
+            })).ok);
+            const { conversationId } = await (await post('/api/chat/conversations', { title: '沙滩', permissionProfile: 'allow_all' })).json();
+            await viewport(1280, 820);
+            await cdp.navigate(baseUrl + '/api/health');
+            await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
+            await cdp.navigate(`${baseUrl}/chat?conversation=${conversationId}`);
+            await ready('document.querySelector("#chat-composer") && !document.querySelector("#chat-composer").disabled');
+            await fill('#chat-composer', '沙滩上有多少贝壳？');
+            await click('.composer-send-btn');
+            await click('[data-testid="inspector-toggle-tasks"]');
+            const words = "[...document.querySelectorAll('.task-actions > *')].map(e => e.textContent.trim()).join()";
+            await ready(`${words} === '打开会话,停止'`, 30000);
+            for (const theme of ['light', 'dark']) { await appearance(theme); await screenshot(cdp, 'handed-out-task-' + theme); }
+            // The conversation of the task is its own page, to read and to leave again.
+            await click('.task-actions a');
+            await ready("new URL(location.href).searchParams.get('conversation')?.startsWith('sub_') && document.querySelector('.message.user')?.textContent.includes('数一数沙滩上的贝壳')", 20000);
+            await screenshot(cdp, 'handed-out-task-opened');
+            assert.equal(await cdp.evalJson("document.querySelectorAll('#chat-composer, .message [data-action=edit]').length"), 0);
+            await click('.task-of-bar a');
+            await ready(`new URL(location.href).searchParams.get('conversation') === ${JSON.stringify(conversationId)} && !!document.querySelector('#chat-composer')`, 20000);
+            if (await cdp.evalJson(`!document.querySelector('.task-actions')`)) await click('[data-testid="inspector-toggle-tasks"]');
+            await ready(`${words} === '打开会话,停止'`, 20000);
+            await click('.task-actions .task-stop-btn');
+            await ready(`${words} === '打开会话'`, 20000);
+            await ready("document.querySelector('.delegation-node .status-pill')?.dataset.status === 'cancelled'");
+            // An open conversation of a task shows its result when it comes.
+            await fill('#chat-composer', '请再数一次');
+            await click('.composer-send-btn');
+            await ready("document.querySelectorAll('.task-actions .task-stop-btn').length === 1", 20000);
+            await cdp.evalJson("document.querySelector('.task-stop-btn').closest('.task-actions').querySelector('a').click();true");
+            await ready("!!document.querySelector('.task-of-bar') && document.querySelectorAll('.message').length === 1", 20000);
+            counted.resolve();
+            await ready("document.querySelector('.message.assistant')?.textContent.includes('一共三枚')", 20000);
         });
     } finally {
         await llm.close();

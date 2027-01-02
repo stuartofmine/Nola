@@ -181,11 +181,6 @@ class AndroidApplicationRuntime(
         }
     }
 
-    fun readHistoricalPart(owner: JsonObject, revision: Long): ConversationProjectionV1.HistoricalProjection? =
-        exec("read_historical_part") {
-            put("owner", owner); put("expected_conversation_revision", revision); put("maximum_output_bytes", 32768)
-        }.takeUnless { it == JsonNull }?.let(ConversationProjectionV1Decoder::decodeHistoricalProjection)
-
     fun execute(command: JsonObject): JsonElement {
         if (ApplicationCommandEffect.isObservation(command)) return executeQuery(command)
         return submitMutation(command)
@@ -915,11 +910,11 @@ class AndroidApplicationRuntime(
         beforeOrdinal?.let { put("before_ordinal", it) }; limit?.let { put("limit", it) }; contentByteLimit?.let { put("content_byte_limit", it) }
     })
 
-    /** Core's one-line plain text for a conversation row. */
     /** Any text as the lists of chats show it. */
     fun previewText(text: String): String =
         exec("conversation_preview") { put("text", text) }.jsonObject["preview"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
+    /** Core's one-line plain text for a conversation row. */
     fun conversationPreview(id: String): String =
         exec("conversation_preview") { put("conversation_id", id) }.jsonObject["preview"]?.jsonPrimitive?.contentOrNull.orEmpty()
 

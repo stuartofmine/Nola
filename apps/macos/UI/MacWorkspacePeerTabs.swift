@@ -61,6 +61,7 @@ enum MacWorkspacePeerRequest: Sendable {
     case connections(MacConnectionsSection)
     case deviceTasks
     case automationConversation(id: String, title: String)
+    case task(MacTaskConversation)
 }
 
 /// Browser-style peer tabs that open at the main conversation level inside the existing main window.
@@ -70,6 +71,7 @@ enum MacWorkspacePeerTab: Identifiable, Hashable, Sendable {
     case connections
     case deviceTasks
     case automationConversation(id: String, title: String)
+    case task(MacTaskConversation)
 
     var id: String {
         switch self {
@@ -77,6 +79,7 @@ enum MacWorkspacePeerTab: Identifiable, Hashable, Sendable {
         case .connections: return "connections"
         case .deviceTasks: return "device-tasks"
         case .automationConversation(let cid, _): return "automation:\(cid)"
+        case .task(let task): return "task:\(task.conversationID)"
         }
     }
 
@@ -86,6 +89,7 @@ enum MacWorkspacePeerTab: Identifiable, Hashable, Sendable {
         case .connections: return "connections"
         case .deviceTasks: return "device-tasks"
         case .automationConversation(let cid, _): return "automation.\(cid)"
+        case .task(let task): return "task.\(task.conversationID)"
         }
     }
 
@@ -95,6 +99,7 @@ enum MacWorkspacePeerTab: Identifiable, Hashable, Sendable {
         case .connections: return "network"
         case .deviceTasks: return "point.3.connected.trianglepath.dotted"
         case .automationConversation: return "clock.arrow.circlepath"
+        case .task: return "arrow.triangle.branch"
         }
     }
 
@@ -109,6 +114,8 @@ enum MacWorkspacePeerTab: Identifiable, Hashable, Sendable {
         case .automationConversation(_, let title):
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? AppleRelayText(locale)("connections.automationTabFallback") : trimmed
+        case .task(let task):
+            return task.title.isEmpty ? String(localized: "Task") : task.title
         }
     }
 }

@@ -16,95 +16,9 @@ private nonisolated struct IOSObservedLocalRun: Decodable, Sendable {
 }
 
 extension ChatManager {
-    func taskProjectionHasSameOwners(_ projection: AgentCoreTaskProjection, previous: AgentCoreTaskProjection) -> Bool {
-        guard Set(projection.order).count == projection.order.count, Set(projection.order) == Set(projection.tasks.keys) else { return false }
-        let sessions = Set(previous.tasks.values.map(\.ownerSessionId))
-        return projection.tasks.values.allSatisfy { task in
-            guard task.isValid, sessions.isEmpty || sessions.contains(task.ownerSessionId) else { return false }
-            guard let old = previous.tasks[task.id] else { return true }
-            return old.ownerSessionId == task.ownerSessionId && old.ownerTurnId == task.ownerTurnId
-        }
-    }
-
-    func refreshIdleLocalTasks() {
-        guard isConversationExecution, let conversation = currentConversationId,
-              selectedModelInfo?.isWebBackend != true, !messageInFlight, activeCoreAgentTurnTask == nil else { return }
-        let runtime = container.applicationRuntime, logger = self.logger, conversationIDString = conversation.uuidString
-        Task.detached(priority: .utility) { [weak self] in
-            do {
-                let consumer = "ios-task-view:\(UUID().uuidString.lowercased())"
-                while try runtime.executeAgentCommand(.object([
-                    "type": .string("apply_pending_task_notice"), "conversation_id": .string(conversationIDString),
-                    "consumer_id": .string(consumer), "now_ms": .signedInteger(Int64(Date().timeIntervalSince1970 * 1000)),
-                ])) != .null {}
-            } catch { logger.recovery("task_notice", error: error, owner: conversationIDString) }
-            do {
-                let read = try runtime.executeAgentCommand(.object([
-                    "type": .string("load_conversation_task_projection_v1"),
-                    "conversation_id": .string(conversationIDString),
-                    "locale": .string(Locale.preferredLanguages.first ?? "en"),
-                ]))
-                guard let fields = read.objectFields, fields["conversation_id"]?.stringScalar == conversationIDString,
-                      let core = fields["core_session_id"]?.stringScalar, !core.isEmpty,
-                      let value = fields["task_projection"] else { throw IOSApplicationRuntimeError.invalidResponse }
-                let local = try AppleJSONCodec.decoder.decode(AppleLocalTaskProjection.self, from: AppleJSONCodec.encoder.encode(value))
-                let tasks = try local.ownedTasks(for: conversationIDString)
-                var reducer = AgentCoreTaskProjectionReducer()
-                guard reducer.restore(tasks, expectedSessionId: core) == .applied else { return }
-                await MainActor.run { [weak self] in
-                    guard let self, self.isConversationExecution, self.currentConversationId == conversation,
-                          self.selectedModelInfo?.isWebBackend != true, !self.messageInFlight, self.activeCoreAgentTurnTask == nil,
-                          self.taskProjectionHasSameOwners(tasks, previous: self.agentTaskProjection),
-                          tasks.revision >= self.agentTaskProjection.revision else { return }
-                    self.agentTaskProjection = tasks
-                }
-            } catch { logger.recovery("task_projection", error: error, owner: conversationIDString) }
-        }
-    }
-
     func taskProviderIsCurrent(_ provider: WebAgentProvider, conversationID: String) -> Bool {
         guard let pinned = remoteSubmissionProviders[conversationID], let host = provider.journalSourceHostID else { return false }
         return pinned.journalSourceHostID == host && pinned.observationClientID == provider.observationClientID
-    }
-
-    public func cancelAgentTask(_ taskId: String, parentRunID: String) {
-        if !isConversationExecution { selectedExecution?.cancelAgentTask(taskId, parentRunID: parentRunID); return }
-        guard let conversation = currentConversationId, agentTaskProjection.tasks[taskId]?.isValid == true else { return }
-        let conversationId = conversation.uuidString, generation = activeGenerationId
-        guard let provider = remoteSubmissionProviders[conversationId] else { return }
-        Task { [weak self] in
-            guard let self, self.currentConversationId == conversation, self.activeGenerationId == generation,
-                  self.taskProviderIsCurrent(provider, conversationID: conversationId) else { return }
-            do {
-                _ = try await provider.cancelHostTask(conversationId: conversationId, parentRunId: parentRunID, taskId: taskId)
-                guard !Task.isCancelled, self.currentConversationId == conversation, self.activeGenerationId == generation,
-                      self.taskProviderIsCurrent(provider, conversationID: conversationId) else { return }
-                self.observeRemoteAgentTasks(conversationId: conversationId)
-            } catch {
-                self.logger.log(.error, "ChatManager", "Failed to cancel remote Core task", metadata: ["taskId": taskId, "error": error.localizedDescription])
-            }
-        }
-    }
-
-    public func sendAgentTaskGuidance(_ taskId: String, parentRunID: String, message: String) {
-        if !isConversationExecution { selectedExecution?.sendAgentTaskGuidance(taskId, parentRunID: parentRunID, message: message); return }
-        let content = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !content.isEmpty, !parentRunID.isEmpty, let conversation = currentConversationId,
-              agentTaskProjection.tasks[taskId]?.isValid == true else { return }
-        let conversationId = conversation.uuidString, generation = activeGenerationId
-        guard let provider = remoteSubmissionProviders[conversationId] else { return }
-        Task { [weak self] in
-            guard let self, self.currentConversationId == conversation, self.activeGenerationId == generation,
-                  self.taskProviderIsCurrent(provider, conversationID: conversationId) else { return }
-            do {
-                _ = try await provider.submitHostTaskGuidance(conversationId: conversationId, parentRunId: parentRunID, taskId: taskId, message: content)
-                guard !Task.isCancelled, self.currentConversationId == conversation, self.activeGenerationId == generation,
-                      self.taskProviderIsCurrent(provider, conversationID: conversationId) else { return }
-                self.observeRemoteAgentTasks(conversationId: conversationId)
-            } catch {
-                self.logger.log(.error, "ChatManager", "Failed to guide remote Core task", metadata: ["taskId": taskId, "error": error.localizedDescription])
-            }
-        }
     }
 
     func observeRemoteAgentTasks(conversationId: String) {
@@ -130,27 +44,16 @@ extension ChatManager {
                     case .local: epoch = nil
                     case .unavailable: throw IOSApplicationRuntimeError.invalidResponse
                     }
-                    if let parentRunId = self.observedRemoteRun?.run_id, epoch != nil {
-                        do { try await provider.recoverHostTaskGuidance(conversationId: conversationId, parentRunId: parentRunId) }
-                        catch { self.logger.log(.warn, "ChatManager", "Task guidance remains unconfirmed", metadata: ["conversationId": conversationId, "error": error.localizedDescription]) }
-                    }
                     for try await event in provider.taskProjectionEvents(conversationId: conversationId, afterCursor: observation.cursor, expectedSourceStoreEpoch: epoch) {
                         guard !Task.isCancelled, isCurrent(),
                               event.conversationId.caseInsensitiveCompare(conversationId) == .orderedSame else { return }
                         guard event.cursor >= observation.cursor else { throw IOSApplicationRuntimeError.invalidResponse }
-                        if let projection = event.projection {
-                            guard self.taskProjectionHasSameOwners(projection, previous: self.agentTaskProjection) else {
-                                throw IOSApplicationRuntimeError.rejected("Task projection owner changed")
-                            }
-                            if projection.revision >= self.agentTaskProjection.revision { self.agentTaskProjection = projection }
-                        }
                         observation.accept(event, hostID: hostID)
                         retryDelayNanoseconds = 500_000_000
                     }
                     guard isCurrent() else { break }
-                    let hasActiveTask = self.agentTaskProjection.orderedTasks.contains { !$0.state.isTerminal }
-                    let hasRunningSummary = observation.latestEvent?.items?.contains { $0.kind != "todo" && ["queued", "running"].contains($0.status) } == true
-                    if !hasActiveTask && !hasRunningSummary && !self.processingState.blocksInput { break }
+                    let hasActiveTask = observation.latestEvent?.items.contains { $0.kind != "todo" && ["queued", "running"].contains($0.status) } == true
+                    if !hasActiveTask && !self.processingState.blocksInput { break }
                     try await Task.sleep(nanoseconds: retryDelayNanoseconds)
                 } catch is CancellationError { break }
                 catch {
@@ -511,7 +414,7 @@ extension ChatManager {
                     }
                     guard request.isCurrent, pending.insert(request.id).inserted else { continue }
                     guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
-                    try await self.dispatchHostDeviceTool(request, trace: nil, owner: turn.identity,
+                    try await self.dispatchHostDeviceTool(request, owner: turn.identity,
                         model: turn.model, journalProvider: provider, myGeneration: generation)
                 }
             }

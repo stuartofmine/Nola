@@ -348,6 +348,16 @@ class WebHostApiService @Inject constructor(
             put("expected_host_id", host.expectedHostId)
         }, host.pinnedCertificateSha256).requireHost(host)
 
+    /** Read only. A task's conversation is saved on the computer that ran it. */
+    internal suspend fun conversationWindow(host: WebAgentProvider.Config, id: String, before: Long?): JsonObject =
+        postV2Json(host.hostBaseUrl, host.token, "chat/conversations/${encodeUrlSegment(id)}/messages", buildJsonObject {
+            put("operation", "window")
+            put("expected_host_id", host.expectedHostId)
+            put("limit", 50)
+            put("locale", Locale.getDefault().toLanguageTag())
+            before?.let { put("before_ordinal", it) }
+        }, host.pinnedCertificateSha256).requireHost(host).getValue("result").jsonObject
+
     private fun historyTitle(header: JsonObject, history: JsonObject): HostHistoryTitle? {
         val epoch = header.nonBlankString("source_store_epoch") ?: return null
         if (history.nonBlankString("source_store_epoch") != epoch) return null
@@ -894,36 +904,6 @@ class WebHostApiService @Inject constructor(
     suspend fun submitAgentDeviceToolResult(hostBaseUrl: String, token: String, payload: Map<String, Any>, pinnedCertificateSha256: String = "") {
         val convId = payload["session_id"]?.toString()?.takeIf { it.isNotBlank() } ?: payload["conversation_id"]?.toString().orEmpty()
         postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(convId)}/device-tool", MobileCrypto.payloadJsonObject(payload), pinnedCertificateSha256)
-    }
-
-    private fun normalizedTaskPayload(request: JsonObject, receiptOnly: Boolean, includeMessageId: Boolean): Pair<String, JsonObject> {
-        val convId = extractConversationId(request)
-        val taskId = request.nonBlankString("task_id", "taskId")
-        val hostId = request.nonBlankString("expected_host_id", "hostId")
-        val parentRunId = request.nonBlankString("parent_run_id", "parentRunId")
-        val messageId = if (includeMessageId) request.nonBlankString("message_id", "messageId") else null
-        return convId to buildJsonObject {
-            request.forEach { (k, v) -> put(k, v) }
-            put("receipt_only", receiptOnly)
-            put("receiptOnly", receiptOnly)
-            if (convId.isNotBlank() && "conversation_id" !in request) put("conversation_id", convId)
-            if (hostId != null && "expected_host_id" !in request) put("expected_host_id", hostId)
-            if (taskId != null && "task_id" !in request) put("task_id", taskId)
-            if (parentRunId != null && "parent_run_id" !in request) put("parent_run_id", parentRunId)
-            if (messageId != null && "message_id" !in request) put("message_id", messageId)
-        }
-    }
-
-    suspend fun taskCancellationCommand(hostBaseUrl: String, token: String, request: JsonObject, receiptOnly: Boolean, pinnedCertificateSha256: String = ""): JsonObject {
-        val (convId, payload) = normalizedTaskPayload(request, receiptOnly, includeMessageId = false)
-        val taskId = request.nonBlankString("taskId", "task_id")
-        val path = if (taskId != null) "chat/conversations/${encodeUrlSegment(convId)}/tasks/${encodeUrlSegment(taskId)}/stop" else "chat/conversations/${encodeUrlSegment(convId)}/cancel"
-        return postV2Json(hostBaseUrl, token, path, payload, pinnedCertificateSha256)
-    }
-
-    suspend fun taskGuidanceCommand(hostBaseUrl: String, token: String, request: JsonObject, receiptOnly: Boolean, pinnedCertificateSha256: String = ""): JsonObject {
-        val (convId, payload) = normalizedTaskPayload(request, receiptOnly, includeMessageId = true)
-        return postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(convId)}/messages", payload, pinnedCertificateSha256)
     }
 
     fun streamAgentTaskEvents(

@@ -361,6 +361,25 @@ impl TuiLocale {
         CATALOG[self.code()][format!("runStatus.{status}")].as_str().unwrap_or_default()
     }
 
+    /// What a delegated task does now, with the tone in which every client shows it.
+    pub(crate) fn task_status(self, state: &str, waits_for_agent: bool) -> (&'static str, &'static str) {
+        static CATALOG: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../../shared/localization/worker-pairing.json"))
+                .expect("valid shared worker words")
+        });
+        if waits_for_agent && state == "running" {
+            return (CATALOG[self.code()]["verifyRuntime.job.waitingForCoordinator"].as_str().unwrap_or_default(), "waiting");
+        }
+        let status = crate::automation_results::status(state, None);
+        (self.run_status(status), match status {
+            "running" => "active",
+            "waiting" | "paused" | "incomplete" => "waiting",
+            "completed" => "success",
+            "failed" | "blocked" => "danger",
+            _ => "muted",
+        })
+    }
+
     /// Why a reply ended early. The engine names the reason, and every client shows these words.
     pub(crate) fn reply_ending(self, reason: &str) -> &'static str {
         self.known_reply_ending(reason).or_else(|| self.known_reply_ending("other")).unwrap_or_default()

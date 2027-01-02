@@ -48,7 +48,7 @@ import java.util.*
 internal fun rememberConversationDirectoryPreferences(context: Context): ConversationDirectoryPreferences {
     val app = context.applicationContext
     return remember(app) {
-        EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java)
+        EntryPointAccessors.fromApplication(app, com.nola.data.local.CoreChangesEntryPoint::class.java)
             .applicationRuntime().directoryPreferences
     }
 }

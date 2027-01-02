@@ -3,8 +3,12 @@ import type { ChangedFile } from './changeList';
 
 /** Work handed to other agents. Core writes every text and decides which actions fit. */
 export type DispatchTone = 'muted' | 'active' | 'waiting' | 'attention' | 'success' | 'danger';
-export type DispatchActionId = 'merge' | 'diff' | 'continue' | 'discard' | 'cancel';
-export interface DispatchAction { id: DispatchActionId; label: string; confirm: { title: string; text: string } | null }
+export type DispatchActionId = 'merge' | 'diff' | 'continue' | 'discard' | 'cancel' | 'open';
+export interface DispatchAction {
+    id: DispatchActionId; label: string; confirm: { title: string; text: string } | null;
+    /** The conversation that `open` shows. */
+    conversation_id?: string;
+}
 
 export interface DispatchItem {
     id: string;

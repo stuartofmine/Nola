@@ -675,6 +675,10 @@ nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
         let current_step, kind, title, expert_id, expert_name, execution_backend, resolved_model, reasoning_effort: String?
         let progress: Double?
         let lineage: Lineage?
+        /// The state in the words of Core, and how it is shown.
+        let status_text, tone: String?
+        /// What the person can do with it.
+        let actions: [AppleCoreAction]?
         /// Only a task handed to another agent has this.
         let view: AppleDispatchedTask?
 
@@ -684,9 +688,10 @@ nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
             execution_backend: String? = nil, resolved_model: String? = nil, reasoning_effort: String? = nil,
             progress: Double? = nil, lineage: Lineage? = nil, waiting_for_coordinator: Bool? = nil,
             verify_check_number: Int? = nil, assignment: AppleTaskAssignment? = nil,
-            claimed_by_node_id: String? = nil, model_source: String? = nil, view: AppleDispatchedTask? = nil
+            claimed_by_node_id: String? = nil, model_source: String? = nil, status_text: String? = nil, tone: String? = nil,
+            actions: [AppleCoreAction]? = nil, view: AppleDispatchedTask? = nil
         ) {
-            self.view = view
+            self.view = view; self.status_text = status_text; self.tone = tone; self.actions = actions
             self.verify_check_number = verify_check_number
             self.assignment = assignment
             self.claimed_by_node_id = claimed_by_node_id

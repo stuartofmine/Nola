@@ -8,8 +8,4 @@ extension Notification.Name {
     static let macBrowserActivityDidChange = Notification.Name(
         "NolaMac.browserActivityDidChange"
     )
-
-    static let macCompactionSourceRequested = Notification.Name(
-        "NolaMac.CompactionSourceRequested"
-    )
 }

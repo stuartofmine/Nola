@@ -1174,6 +1174,9 @@ pub struct BackgroundTaskSummary {
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub updated_at_ms: i64,
+    /// What the person can do with it, each with its words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<serde_json::Value>,
     /// State, tone and progress in the language of the reader. Clients show it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<serde_json::Value>,

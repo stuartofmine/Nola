@@ -167,29 +167,13 @@ fun AndroidApplicationRuntime.readUiSurfaceChanges(identity: UiSurfaceIdentity, 
     return uiJson.decodeFromString(result.toString())
 }
 
-/** Historical wrappers provide only an exact read-only anchor, never active UI authority. */
-data class UiReferencePresentation(val partId: String, val reference: UiSurfaceRevisionRef, val summary: String, val historical: Boolean)
+data class UiReferencePresentation(val partId: String, val reference: UiSurfaceRevisionRef, val summary: String)
+
 fun uiReferencePresentation(part: com.nola.domain.projection.ConversationProjectionV1.Part, conversationId: String?, messageId: String): UiReferencePresentation? {
-    val reference: UiSurfaceRevisionRef
-    val summary: String
-    val historical: Boolean
-    when (part) {
-        is com.nola.domain.projection.ConversationProjectionV1.Part.UiSurface -> { reference = part.surface; summary = part.summary; historical = false }
-        is com.nola.domain.projection.ConversationProjectionV1.Part.Historical -> {
-            val projection = part.projection
-            if (projection.schema != "message_part_view" || projection.canonicalKind != "ui_surface" || projection.binding != "canonical" ||
-                projection.status != com.nola.domain.projection.ConversationProjectionV1.HistoricalStatus.Supported) return null
-            val fields = projection.fields
-            val raw = (fields["surface"] as? com.nola.domain.projection.ConversationProjectionV1.HistoricalField.Complete)?.value ?: return null
-            val label = (fields["summary"] as? com.nola.domain.projection.ConversationProjectionV1.HistoricalField.Complete)?.value as? JsonPrimitive ?: return null
-            require(projection.owner["conversation_id"]?.jsonPrimitive?.content == conversationId &&
-                projection.owner["message_id"]?.jsonPrimitive?.content == messageId && projection.owner["part_id"]?.jsonPrimitive?.content == part.partId)
-            reference = uiJson.decodeFromString(raw.toString()); summary = label.content; historical = true
-        }
-        else -> return null
-    }
+    if (part !is com.nola.domain.projection.ConversationProjectionV1.Part.UiSurface) return null
+    val reference = part.surface
     require(reference.revision > 0 && reference.identity.owner.conversation_id == conversationId && reference.identity.owner.message_id == messageId)
-    return UiReferencePresentation(part.partId, reference, summary, historical)
+    return UiReferencePresentation(part.partId, reference, part.summary)
 }
 
 @Serializable

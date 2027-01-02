@@ -71,15 +71,11 @@ struct MacTranscriptView: View {
     var viewportStore: MacTranscriptViewportStore? = nil
     var terminalRevision: UInt64 = 0
     var scrollToLatestToken: Int = 0
-    let onSendTaskGuidance: (String, String, String) -> Void
-    let onRequestTaskCancellation: (String, String) -> Void
-    var resolveTaskRunID: ((MacChatMessage) -> String?)? = nil
     var hasEarlierStoredMessages = false
     var isViewingHistory = false
     var isLoadingHistoryPage = false
     var onLoadEarlierHistory: () -> Void = {}
     var onReturnToLatestHistory: () -> Void = {}
-    var onLocateCompactionSource: (MacCompactionSourceRequest) async -> MacCompactionSourceNavigator.Outcome = { _ in .end }
     var previewUI: (AppleUIPreviewInput<MacCanonicalJSONValue>) async throws -> AppleUIPreviewResult<MacCanonicalJSONValue> = { _ in throw MacRemoteHostError.invalidResponse }
     var readUIChanges: (AppleUISurfaceIdentity, UInt64?) async throws -> AppleUISurfaceUpdate<MacCanonicalJSONValue> = { _, _ in throw MacRemoteHostError.invalidResponse }
     var readUIRevision: (AppleUISurfaceReference) async throws -> AppleUISnapshot<MacCanonicalJSONValue>? = { _ in nil }
@@ -96,8 +92,6 @@ struct MacTranscriptView: View {
     @State private var revealedConversationID = ""
     @State private var showsSwitchLoadingIndicator = false
     @State private var visibleMessageLimit = 20
-    @State private var compactionSourceNotice: String?
-    @State private var compactionNavigationID: UUID?
     @State private var knownMessageIDs: [UUID]?
     @State private var knownMessageConversationID: String?
 
@@ -128,21 +122,6 @@ struct MacTranscriptView: View {
         let lastMessageID = messages.last?.id
 
         VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                if let compactionSourceNotice {
-                    MacInlineNotice(
-                        title: String(localized: "Original context", table: "Chat"),
-                        message: compactionSourceNotice,
-                        kind: .failure,
-                        dismiss: { self.compactionSourceNotice = nil }
-                    )
-                    .padding(.horizontal, MacDesignTokens.Layout.chatTranscriptHorizontalPadding)
-                    .padding(.top, MacDesignTokens.Spacing.sm)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-            }
-            .animation(.spring(response: 0.24, dampingFraction: 0.86), value: compactionSourceNotice != nil)
-
             GeometryReader { availableSpace in
             let transcriptWidth = MacChatBubbleLayout.transcriptWidth(
                 availableWidth: availableSpace.size.width
@@ -230,50 +209,10 @@ struct MacTranscriptView: View {
                         .transition(.opacity)
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .macCompactionSourceRequested)) {
-                notification in
-                guard let request = notification.object as? MacCompactionSourceRequest,
-                      !request.sourceItemIDs.isEmpty,
-                      request.matches(conversationID: conversationID, messages: messages) else { return }
-                guard compactionNavigationID == nil else { return }
-                let requestID = UUID()
-                compactionNavigationID = requestID
-                let navigationGeneration = scrollController.beginNavigation()
-                Task { @MainActor in
-                    let outcome = await onLocateCompactionSource(request)
-                    // A retired request cannot clear a newer session's pending
-                    // navigation, even when the old async read finishes last.
-                    guard compactionNavigationID == requestID else { return }
-                    compactionNavigationID = nil
-                    guard scrollController.acceptsNavigation(navigationGeneration) else { return }
-                    switch outcome {
-                    case .found(let target, let page):
-                        // A canonical page may contain more than the default
-                        // tail slice. Make the exact matched item renderable
-                        // before asking ScrollViewReader to locate it.
-                        visibleMessageLimit = max(visibleMessageLimit, page.messages.count)
-                        await Task.yield()
-                        guard scrollController.acceptsNavigation(navigationGeneration) else { return }
-                        proxy.scrollTo(target, anchor: .center)
-                    case .end:
-                        compactionSourceNotice = String(localized: "mac.chat.compaction_source.not_found")
-                    case .stalled:
-                        compactionSourceNotice = String(localized: "mac.chat.compaction_source.cursor_stalled")
-                    case .snapshotChanged:
-                        compactionSourceNotice = String(localized: "mac.chat.compaction_source.snapshot_changed")
-                    case .readError:
-                        compactionSourceNotice = String(localized: "mac.chat.compaction_source.read_failed")
-                    case .cancelled:
-                        break
-                    }
-                }
-            }
             .task(id: conversationID) {
                 let isSwitching = trackedConversationID != conversationID
                 if isSwitching {
                     trackedConversationID = conversationID
-                    compactionNavigationID = nil
-                    compactionSourceNotice = nil
                     showsSwitchLoadingIndicator = false
                     visibleMessageLimit = windowLimit
                     scrollController.reset(conversationID: conversationID, viewportStore: viewportStore)
@@ -340,7 +279,6 @@ struct MacTranscriptView: View {
             }
             .onDisappear {
                 scrollController.saveViewport()
-                compactionNavigationID = nil
                 journalResidency.removeAll()
             }
             .onChange(of: terminalRevision) { _, _ in
@@ -390,7 +328,6 @@ struct MacTranscriptView: View {
             }
             }
         }
-        .animation(.easeOut(duration: 0.18), value: compactionSourceNotice)
     }
 
     private func handleMessageIDsChange(_ ids: [UUID]) {
@@ -433,7 +370,6 @@ struct MacTranscriptView: View {
             context: .init(readChanges: readUIChanges, preview: previewUI,
                 readRevision: readUIRevision, pendingSubmission: pendingUI, submit: submitUI, permitsFollowupActions: permitsFollowupUIActions, readLocalSource: readLocalSource, identityToken: ObjectIdentifier(scrollController)),
             isCurrent: { trackedConversationID == conversationID }) {
-        let resolvedTaskRunID = resolveTaskRunID?(message) ?? message.journalReference?.cursor.identity.run_id
         let isActiveAssistantTail = isRunning && message.role == .assistant && message.id == lastMessageID
         MacEquatableMessageRow(
             conversationID: conversationID,
@@ -442,12 +378,8 @@ struct MacTranscriptView: View {
             isStreaming: isActiveAssistantTail,
             liveActivities: isActiveAssistantTail ? liveActivities : [],
             isSearchMatch: !searchText.isEmpty && message.text.localizedCaseInsensitiveContains(searchText),
-            resolvedTaskRunID: resolvedTaskRunID,
-            canControlTasks: resolvedTaskRunID != nil,
             botIdentity: botIdentity,
-            journalPresentationOwner: message.journalReference.map { journalResidency.owner(for: $0) },
-            onSendTaskGuidance: onSendTaskGuidance,
-            onRequestTaskCancellation: onRequestTaskCancellation
+            journalPresentationOwner: message.journalReference.map { journalResidency.owner(for: $0) }
         )
         .equatable()
         .environment(\.macActivityWait, isActiveAssistantTail ? activityWait : nil)
@@ -469,12 +401,8 @@ private struct MacEquatableMessageRow: View, Equatable {
     let isStreaming: Bool
     let liveActivities: [MacAgentActivity]
     let isSearchMatch: Bool
-    let resolvedTaskRunID: String?
-    let canControlTasks: Bool
     let botIdentity: AppleBotReplyIdentity?
     let journalPresentationOwner: MacJournalPresentationOwner?
-    let onSendTaskGuidance: (String, String, String) -> Void
-    let onRequestTaskCancellation: (String, String) -> Void
 
     static func == (lhs: MacEquatableMessageRow, rhs: MacEquatableMessageRow) -> Bool {
         lhs.conversationID == rhs.conversationID
@@ -483,8 +411,6 @@ private struct MacEquatableMessageRow: View, Equatable {
             && lhs.isStreaming == rhs.isStreaming
             && lhs.liveActivities == rhs.liveActivities
             && lhs.isSearchMatch == rhs.isSearchMatch
-            && lhs.resolvedTaskRunID == rhs.resolvedTaskRunID
-            && lhs.canControlTasks == rhs.canControlTasks
             && lhs.botIdentity == rhs.botIdentity
             && lhs.journalPresentationOwner === rhs.journalPresentationOwner
     }
@@ -497,15 +423,6 @@ private struct MacEquatableMessageRow: View, Equatable {
             isStreaming: isStreaming,
             liveActivities: liveActivities,
             isSearchMatch: isSearchMatch,
-            onSendTaskGuidance: { taskID, text in
-                guard let runID = resolvedTaskRunID else { return }
-                onSendTaskGuidance(taskID, runID, text)
-            },
-            onRequestTaskCancellation: { taskID in
-                guard let runID = resolvedTaskRunID else { return }
-                onRequestTaskCancellation(taskID, runID)
-            },
-            canControlTasks: canControlTasks,
             botIdentity: botIdentity,
             journalPresentationOwner: journalPresentationOwner
         )

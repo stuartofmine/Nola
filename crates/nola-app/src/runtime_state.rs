@@ -369,7 +369,8 @@ pub(crate) fn inspector_projection(
 
 // All task surfaces use the same compact, optional worker receipt. The
 // pre-existing task kind is kept for older v2 clients.
-fn project_worker_receipt(row: &mut Value, task: &BackgroundTaskSummary) {
+fn project_worker_receipt(row: &mut Value, task: &BackgroundTaskSummary, locale: Option<TuiLocale>) {
+    (row["status_text"], row["tone"]) = task_words(&task.status, task.waiting_for_coordinator, locale);
     if let Some(assignment) = &task.assignment {
         row["assignment"] = json!(assignment);
     }
@@ -385,6 +386,7 @@ fn project_worker_receipt(row: &mut Value, task: &BackgroundTaskSummary) {
     if task.waiting_for_coordinator {
         row["waiting_for_coordinator"] = json!(true);
     }
+    if !task.actions.is_empty() { row["actions"] = json!(task.actions); }
     if let Some(view) = &task.view {
         row["view"] = view.clone();
     }
@@ -393,7 +395,7 @@ fn project_worker_receipt(row: &mut Value, task: &BackgroundTaskSummary) {
 pub(crate) fn task_projection_in_snapshot(
     view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str, locale: Option<TuiLocale>,
 ) -> Result<Value, nola_store::StoreError> {
-    let mut projection = project_tasks(view, conv_id, core_session_id)?;
+    let mut projection = project_tasks(view, conv_id, core_session_id, locale)?;
     // Inspection includes verification and orchestration reports. These are
     // display rows only. Never manufacture an actionable parent-turn ID.
     for item in collaboration_summaries(view, core_session_id, locale)? {
@@ -410,13 +412,38 @@ pub(crate) fn task_projection_in_snapshot(
             "reasoning_effort":item.reasoning_effort,
             "lineage":{"parent_task_id":item.parent_task_id,"child_session_id":item.child_session_id}
         });
-        project_worker_receipt(&mut projection["tasks"][&item.id], &item);
+        project_worker_receipt(&mut projection["tasks"][&item.id], &item, locale);
     }
     Ok(projection)
 }
 
+fn task_words(state: &str, waits_for_agent: bool, locale: Option<TuiLocale>) -> (Value, Value) {
+    let (text, tone) = locale.unwrap_or(TuiLocale::En).task_status(state, waits_for_agent);
+    (json!(text), json!(tone))
+}
+
+/// What the person can do with a task: read its own conversation, and stop it while it runs.
+fn task_actions(
+    view: &nola_store::db::StoreSnapshot<'_>, task: &Value, child: Option<&str>, locale: Option<TuiLocale>,
+) -> Result<Vec<Value>, nola_store::StoreError> {
+    let (mut actions, locale) = (Vec::new(), locale.unwrap_or(TuiLocale::En));
+    if let Some(child) = child.filter(|id| !id.is_empty()) {
+        if session_in_snapshot(view, child)?.is_some() {
+            let mut open = crate::orchestrator::view::action("open", locale);
+            open["conversation_id"] = json!(child);
+            actions.push(open);
+        }
+        if task_state(task) == "running" && task["cancelling"] != true {
+            let mut stop = crate::orchestrator::view::action("cancel", locale);
+            stop["confirm"] = Value::Null;
+            actions.push(stop);
+        }
+    }
+    Ok(actions)
+}
+
 pub(crate) fn project_tasks(
-    view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str,
+    view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str, locale: Option<TuiLocale>,
 ) -> Result<Value, nola_store::StoreError> {
     let mut raw_tasks = conversation_task_records(view, core_session_id)?;
     let revision = raw_tasks.first().map_or(0, |(_, at)| (*at).max(0));
@@ -433,10 +460,9 @@ pub(crate) fn project_tasks(
         let parent_task_id = task.get("parent_task_id").or_else(|| task.pointer("/lineage/parent_task_id"));
         let child_session_id = task.get("child_session_id").or_else(|| task.pointer("/lineage/child_session_id"))
             .or_else(|| task.get("session_id"));
-        let turn = task.str_non_empty(&["owner_turn_id", "parent_run_id"]).unwrap_or_default();
+        let (status_text, tone) = task_words(&state_str, false, locale);
         let handle = json!({
-            "id": tid, "owner_session_id": conv_id,
-            "owner_turn_id": turn,
+            "id": tid, "owner_session_id": conv_id, "status_text": status_text, "tone": tone,
             "kind": task.str_non_empty(&["kind"]).unwrap_or("agent"),
             "state": state_str, "title": title_str,
             "expert_id": task.get("expert_id").cloned().unwrap_or(Value::Null),
@@ -449,13 +475,13 @@ pub(crate) fn project_tasks(
             "steps": task.u64_any(&["steps"]).unwrap_or(0),
             "worktree_path": task.get("worktree_path").cloned().unwrap_or(Value::Null),
             "branch": task.get("branch").cloned().unwrap_or(Value::Null),
-            "cancel_requested": task.bool_any(&["cancel_requested"]).unwrap_or(false), "lineage": { "parent_task_id": parent_task_id,
+            "actions": task_actions(view, &task, child_session_id.and_then(Value::as_str), locale)?, "lineage": { "parent_task_id": parent_task_id,
             "child_session_id": child_session_id }
         });
         if proj_tasks.insert(tid.clone(), handle).is_none() { proj_order.push(json!(tid)); }
     }
     Ok(json!({
-        "revision": revision, "tasks": proj_tasks, "guidance": {}, "order": proj_order
+        "revision": revision, "tasks": proj_tasks, "order": proj_order
     }))
 }
 
@@ -525,6 +551,7 @@ fn background_tasks_in_snapshot(
         let updated_at_ms = rec
             .i64_any(&["updated_at_ms", "ended_at_ms", "started_at_ms"])
             .unwrap_or(stored_at);
+        let actions = task_actions(view, &rec, child_session_id.as_deref(), locale)?;
         tasks.push(BackgroundTaskSummary {
             verify_check_number: None,
             assignment: None, claimed_by_node_id: None, model_source: None,
@@ -545,6 +572,7 @@ fn background_tasks_in_snapshot(
             resolved_model,
             reasoning_effort,
             updated_at_ms,
+            actions,
             view: None,
         });
     }
@@ -562,8 +590,7 @@ fn background_tasks_in_snapshot(
     Ok(tasks)
 }
 
-/// A read-only list includes checklists and background work. Actionable
-/// task handles retain their separate v2 ownership and parent-run checks.
+/// The checklist and the background work of a conversation.
 pub(crate) struct ConversationTaskList {
     pub cursor: i64,
     pub tasks: Vec<Value>,
@@ -605,7 +632,7 @@ pub(crate) fn conversation_task_list(
                 "reasoning_effort": task.reasoning_effort,
                 "updated_at_ms": task.updated_at_ms
             });
-            project_worker_receipt(&mut row, &task);
+            project_worker_receipt(&mut row, &task, locale);
             row
         })
         .collect();

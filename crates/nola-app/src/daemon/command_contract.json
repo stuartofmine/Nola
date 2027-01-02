@@ -41,13 +41,10 @@
         "load_conversation_projection_window_v1",
         "load_conversation_settings",
         "load_conversation_source_owner",
-        "load_conversation_task_projection_v1",
         "load_goal_control_observation",
         "load_prepared_in_place_resend",
         "load_run_identity",
         "load_session_projection",
-        "load_task_child_conversation_window",
-        "load_task_guidance_receipt",
         "local_assistant_journal_head",
         "local_assistant_run_terminal_seal",
         "local_run_assistant_journal_heads",
@@ -83,10 +80,8 @@
         "read_conversation_export_range",
         "read_conversation_part_derivation",
         "read_conversation_resource_chunk",
-        "read_conversation_text_range",
         "read_conversation_tool_source_range",
         "read_conversation_tool_sources",
-        "read_historical_part",
         "read_local_assistant_run_terminal_manifest",
         "read_permission_configuration",
         "read_remote_submission_intent",
@@ -117,7 +112,6 @@
         "accept_remote_submission_receipt",
         "adopt_observed_remote_run",
         "append_content_chunk",
-        "apply_pending_task_notice",
         "assistant_defaults_set",
         "backup",
         "begin_archive_restore",
@@ -178,7 +172,6 @@
         "release_agent_command_lease",
         "release_assistant_journal_snapshot",
         "rename_conversation",
-        "request_owned_cancellation",
         "request_run_cancellation",
         "respond_to_conversation_wait",
         "execution_backend_profile_set",
@@ -199,7 +192,6 @@
         "stage_assistant_journal_content",
         "stage_assistant_run_terminal_manifest",
         "step_goal",
-        "submit_task_guidance",
         "submit_ui_interaction",
         "toolset_create",
         "toolset_delete",
@@ -281,11 +273,6 @@
             "list_connections",
             "list_profiles"
         ],
-        "runtime_task": [
-            "get",
-            "list",
-            "list_all"
-        ],
         "skill": [
             "get",
             "get_editor",
@@ -318,7 +305,6 @@
             "conversation_plan"
         ],
         "conversation_id": [
-            "apply_pending_task_notice",
             "branch_conversation",
             "compact_conversation",
             "delete_conversation",

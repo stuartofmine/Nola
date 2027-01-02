@@ -17,8 +17,7 @@ internal class TranscriptLayout(state: ChatUiState, messages: Int, earlier: Bool
     val host = state.hostPermissionQueue.firstOrNull()
     val local = state.agentPermissionRequest?.takeIf { state.agentPermissionAction == null }
 
-    val headerCount = empty.row + earlier.row + failure.row + (rejected != null).row +
-        (state.compactionSourceStatus != CompactionSourceStatus.Idle).row
+    val headerCount = empty.row + earlier.row + failure.row + (rejected != null).row
     private val permissionIndex = headerCount + messages + (summary != null).row + (question != null).row
     val tailIndex = permissionIndex + (host != null).row + (local != null).row + (state.error != null).row
     val endsWithQuestion = question != null && tailIndex == permissionIndex

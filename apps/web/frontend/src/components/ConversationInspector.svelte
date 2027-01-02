@@ -26,7 +26,6 @@
         changeWorkspaceHistory,
         setV2ConversationDataSource,
         sleepWithAbort,
-        stopV2ConversationTask,
         subscribeV2ConversationTasks,
         updateV2ConversationPlan,
         type V2ContextBreakdown,
@@ -37,6 +36,7 @@
         type V2TokenUsage,
         type V2WorkspaceCheckpoint,
     } from '../lib/v2Chat';
+    import { controlDispatch } from '../lib/dispatch';
     import { verifyOsName, verifyCapabilityName } from '../lib/verifyNodes';
     import VerifyAssignmentDetails from './VerifyAssignmentDetails.svelte';
     import {
@@ -212,8 +212,7 @@
         scheduled: 'chatInspector.goalScheduled', queued: 'chatPage.stateQueued',
         cancelled: 'chatPage.toolCancelled', canceled: 'chatPage.toolCancelled',
     };
-    const localizeTaskStatus = (status: string, currentLocale: Locale, waitingForCoordinator = false) => {
-        if (status === 'running' && waitingForCoordinator) return t(currentLocale, 'verifyRuntime.waitingForCoordinator');
+    const localizeTaskStatus = (status: string, currentLocale: Locale) => {
         const key = TASK_STATUS_KEYS[status.toLowerCase()];
         return key ? t(currentLocale, key) : status;
     };
@@ -601,10 +600,10 @@
         stoppingTaskIds = nextStopping;
         taskError = '';
         try {
-            await stopV2ConversationTask(convId, task.id);
+            await controlDispatch('cancel', task.id, $locale);
             if (!disposed && conversationId === convId) {
                 displayedTasks = displayedTasks.map(item =>
-                    item.id === task.id ? { ...item, status: 'cancelled' } : item,
+                    item.id === task.id ? { ...item, status: 'cancelled', statusText: undefined, actions: item.actions.filter(action => action.id !== 'cancel') } : item,
                 );
             }
         } catch (cause) {
@@ -1073,7 +1072,7 @@
     {/if}
 {/snippet}
 
-{#snippet taskAction(task: V2SubagentTask, stopProp = false)}
+{#snippet taskAction(task: V2SubagentTask)}
     {@const runId = verificationRun(task)}
     {#if runId}
         {#if conversationId && onopenPage}
@@ -1083,10 +1082,16 @@
                 onopenPage?.('/workspace-review?' + query);
             }}>{t($locale, 'verifyRuntime.openRun')}</button>
         {/if}
-    {:else if isActiveBackgroundTask(task)}
-        <button type="button" class="task-stop-btn danger" disabled={stoppingTaskIds.has(task.id)} onclick={e => { if (stopProp) e.stopPropagation(); void handleStopTask(task); }}>
-            {t($locale, 'chatInspector.stopTask')}
-        </button>
+    {:else if task.actions.length}
+        <span class="task-actions">
+            {#each task.actions as action (action.id)}
+                {#if action.id === 'open' && action.conversation_id}
+                    <a class="task-run-btn" href={'/chat?conversation=' + encodeURIComponent(action.conversation_id)}>{action.label}</a>
+                {:else}
+                    <button type="button" class="task-stop-btn danger" disabled={stoppingTaskIds.has(task.id)} onclick={() => void handleStopTask(task)}>{action.label}</button>
+                {/if}
+            {/each}
+        </span>
     {/if}
 {/snippet}
 
@@ -1106,7 +1111,7 @@
                     ? 'verifyRuntime.title' : focusedTask ? 'chatInspector.focusSubagent' : activePlanStep ? 'chatInspector.focusPlanStep' : 'chatInspector.focusMainSession')}
             </span>
             <span class="status-pill" data-status={status}>
-                {status === 'idle' ? t($locale, 'chatInspector.statusIdle') : localizeTaskStatus(status, $locale, focusedTask?.waitingForCoordinator)}
+                {status === 'idle' ? t($locale, 'chatInspector.statusIdle') : focusedTask?.statusText ?? localizeTaskStatus(status, $locale)}
             </span>
         </div>
         <strong class="focus-title">{idle ? t($locale, 'chatInspector.noLiveTasks') : currentFocusHeadline}</strong>
@@ -1132,7 +1137,7 @@
                     <span class="focus-progress-count">{completedPlanSteps} / {effectivePlan.steps.length}</span>
                 </div>
             {/if}
-            {#if focusedTask && isActiveBackgroundTask(focusedTask)}
+            {#if focusedTask && verificationRun(focusedTask) && isActiveBackgroundTask(focusedTask)}
                 <div class="inspector-btn-row">{@render taskAction(focusedTask)}</div>
             {/if}
         {/if}
@@ -1181,7 +1186,7 @@
                                     <span class="task-copy">
                                         <span class="task-title-row">
                                             <span class="task-label">{item.title}</span>
-                                            <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale, item.waitingForCoordinator)}</span>
+                                            <span class="status-pill" data-status={item.status}>{item.statusText ?? localizeTaskStatus(item.status, $locale)}</span>
                                         </span>
                                         <span class="task-facts">
                                             {@render taskMetaBadges(item)}
@@ -1193,7 +1198,7 @@
                                         {/if}
                                     </span>
                                 </button>
-                                {@render taskAction(item, true)}
+                                {@render taskAction(item)}
                             </div>
                         </li>
                     {/each}
@@ -1964,6 +1969,13 @@
     .task-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
     .task-stop-btn, .task-run-btn { margin-inline-start: auto; min-height: 30px; padding: 3px 10px; font-size: var(--text-caption); border-radius: 8px; flex: none; }
     .task-run-btn { max-width: 46%; white-space: normal; overflow-wrap: anywhere; }
+    .delegation-node:has(> .task-actions) { flex-wrap: wrap; }
+    .delegation-node:has(> .task-actions) .focus-task { flex-basis: 168px; }
+    /* Under the words of the task, in line with them. */
+    .task-actions { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 0 100%; padding-inline-start: 35px; }
+    .task-actions > * { margin: 0; max-width: 100%; }
+    a.task-run-btn { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--surface); color: var(--content); text-decoration: none; }
+    @media (hover: hover) { a.task-run-btn:hover { background: var(--row-hover); } }
     .task-copy { gap: 2px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
     .task-label { font-size: var(--text-detail); font-weight: 600; }
 

@@ -31,37 +31,6 @@ struct IOSReplyWaitingDot: View {
     }
 }
 
-extension Notification.Name {
-    static let chatTaskResultRequested = Notification.Name("Nola.Chat.TaskResultRequested")
-    static let chatCompactionSourceRequested = Notification.Name("Nola.Chat.CompactionSourceRequested")
-}
-
-struct IOSCompactionSourceRequest: Equatable, Sendable {
-    let conversationID: UUID
-    let compactionPartID: String
-    let sourceItemIDs: [String]
-    let sourceFingerprint: String
-}
-
-private struct IOSCompactionSourceLink: Identifiable {
-    let id: String
-    let summary: String
-    let sourceItemIDs: [String]
-    let sourceFingerprint: String
-}
-
-struct IOSModelAttemptDisclosure: Identifiable {
-    let id: String
-    let presentation: AppleModelAttemptPresentation
-    let failure: String
-    init(_ value: IOSConversationProjectionV1.ModelAttemptPart) {
-        id = value.partID
-        presentation = .init(state: value.state.rawValue, provider: value.provider, model: value.model,
-            successorAttemptID: value.fallbackAttemptID, successorProvider: value.fallbackProvider, successorModel: value.fallbackModel)
-        failure = value.failure.message
-    }
-}
-
 struct IOSMessageEditorSource: Identifiable {
     let conversationID: UUID?
     let message: ChatMessage
@@ -115,13 +84,9 @@ struct ChatBubble: View {
     @ScaledMetric(relativeTo: .body) private var messageIconSize: CGFloat = 19
     @State private var showCopiedHint = false
     @State private var copyFeedbackTask: Task<Void, Never>?
-    @State private var showAnswerContextDetails = false
-    @State private var showPersonalIntelligence = false
     @State private var previewAttachment: ChatAttachmentPreviewItem?
     @State private var attachmentRead: Task<Void, Never>?
     @State private var attachmentError: String?
-    @State private var historicalDetail: IOSHistoricalPartRequest?
-    @State private var liveSourceReferences: [ChatSourceReference] = []
     // Retain the outgoing detail layout while the disclosure animates closed.
     @State private var processChoice: (owner: IOSMessagePartReadingKey, open: Bool, preview: Bool)?
     @State private var revealedReplyID: UUID?
@@ -131,8 +96,6 @@ struct ChatBubble: View {
     @State private var toolReaderOwner: IOSMessagePartReadingKey?
     @State private var toolReaderActivation = UUID()
     @State private var toolReaderPartIDs: Set<String> = []
-    @State private var showsAllSources = false
-    @State private var sourceDetails: ChatSourceReference?
 
     private var canonicalMessageID: String { message.metadata["nola.canonicalMessageID"] ?? message.id.uuidString }
 
@@ -145,7 +108,6 @@ struct ChatBubble: View {
                     message: message, streaming: isStreaming, modelRetry: modelRetry,
                     awaitingInteraction: hasPendingUserQuestion || awaitingApproval
                 )
-                let references = displayedSourceReferences
                 let showsHeaderActivity = livePresentation.active && !hasPendingUserQuestion && !awaitingApproval
                 // From the first step or word on, the reply itself says what is happening.
                 let hasSteps = livePresentation.hasThoughts || !message.hostToolEvents.isEmpty
@@ -169,12 +131,8 @@ struct ChatBubble: View {
                         }
                         .animation(.easeOut(duration: 0.16), value: showsHeaderActivity)
                         assistantMessage(livePresentation)
-                        if !references.isEmpty {
-                            sourceReferenceCards(references).transition(.opacity)
-                        }
                     }
                 }
-                .animation(DesignTokens.streamRevealAnimation, value: references.map(\.id))
             }
         }
         .frame(maxWidth: 760, alignment: .leading)
@@ -205,15 +163,6 @@ struct ChatBubble: View {
             case .share: ChatShareSheet(item: output.text)
             }
         }
-        .sheet(item: $historicalDetail) { request in IOSHistoricalPartDetail(request: request).id(request.id) }
-        .task(id: historicalDetailIsValid) {
-            guard !historicalDetailIsValid else { return }
-            await Task.yield()
-            if !Task.isCancelled { historicalDetail = nil }
-        }
-        .sheet(isPresented: $showPersonalIntelligence) {
-            NavigationStack { PersonalIntelligenceDashboardView(showsCloseButton: true) }
-        }
         .sheet(item: $previewAttachment) { item in
             NavigationStack {
                 ChatAttachmentQuickLook(url: item.url)
@@ -227,10 +176,6 @@ struct ChatBubble: View {
             Button(L10n.close, role: .cancel) { attachmentError = nil }
         } message: { Text(verbatim: attachmentError ?? "") }
         .onChange(of: message.id) { _, _ in copyFeedbackTask?.cancel(); showCopiedHint = false }
-        .onReceive(NotificationCenter.default.publisher(for: .chatAgentSourceReferencesDidChange)) { notification in
-            guard isLatestAssistant, let references = notification.object as? [ChatSourceReference], references != liveSourceReferences else { return }
-            liveSourceReferences = references
-        }
         .environment(\.iosHostScreenshotPinnedSHA256, conversationHostPinnedSHA256)
         .environment(\.iosChatImageRemoteHostContext, conversationRemoteHostImageContext)
     }
@@ -287,96 +232,6 @@ struct ChatBubble: View {
             pinnedCertificateSHA256: webModel?.tlsCertificateSHA256 ?? conversationHostPinnedSHA256,
             conversationID: effectiveConversationIDString
         )
-    }
-
-    private var historicalDetailIsValid: Bool { historicalDetail.map { historicalRequests.contains($0) } ?? true }
-
-    private var historicalRequests: [IOSHistoricalPartRequest] {
-        message.canonicalParts.compactMap { part in
-            guard case .historical(_, _, let projection) = part, projection.needsHistoricalDetail else { return nil }
-            return IOSHistoricalPartRequest(projection)
-        }
-    }
-
-    private var displayedSourceReferences: [ChatSourceReference] {
-        if !message.canonicalParts.isEmpty { return IOSConversationProjectionPresenter.sourceReferences(from: message.canonicalParts) }
-        let persisted = ChatSourceReference.decodeFromConversationMeta(message.metadata)
-        if message.canonicalEventSequence != nil || !message.sourceReferences.isEmpty { return message.sourceReferences }
-        return isLatestAssistant && !liveSourceReferences.isEmpty ? liveSourceReferences : persisted
-    }
-
-    private func sourceReferenceCards(_ references: [ChatSourceReference]) -> some View {
-        let unique = ChatSourceReference.bibliography(references)
-        let cardShape = RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
-                Image(systemName: "doc.text.magnifyingglass").font(.caption2.weight(.medium))
-                Text(NSLocalizedString("chat.sources.title", value: "Sources", comment: "Bibliography"))
-                Text(unique.count, format: .number).monospacedDigit()
-            }
-            .font(.caption.weight(.medium)).foregroundStyle(DesignTokens.secondaryContentColor)
-
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(unique.prefix(showsAllSources ? unique.count : 3).enumerated()), id: \.element.id) { index, reference in
-                    let hostLabel = reference.webURL?.host()
-                    HStack(spacing: 8) {
-                        Button {
-                            if let webURL = reference.webURL { UIApplication.shared.open(webURL, options: [:]) } else { sourceDetails = reference }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(verbatim: "[\(index + 1)]").font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(DesignTokens.secondaryContentColor)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(verbatim: reference.displayTitle).underline(hostLabel != nil).font(.footnote.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
-                                    if let hostLabel, !hostLabel.isEmpty {
-                                        Text(verbatim: hostLabel).font(.caption2).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: 4)
-                            }
-                            .padding(.leading, 10).padding(.vertical, 7).frame(maxWidth: .infinity, alignment: .leading).nolaTouchTarget()
-                        }
-                        .buttonStyle(.plain)
-                        Button { sourceDetails = reference } label: {
-                            Image(systemName: "info.circle").font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor)
-                                .nolaTouchTarget()
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("chat.request.diagnostic_details"))
-                    }
-                    .padding(.trailing, 4)
-                    .background(cardShape.fill(colorScheme == .dark ? Color.white.opacity(0.06) : DesignTokens.surfaceColor))
-                    .overlay(cardShape.strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
-                }
-                if unique.count > 3 {
-                    Button { showsAllSources.toggle() } label: {
-                        (showsAllSources ? Text("chat.sources.fewer") : Text("chat.sources.all"))
-                            .font(.caption.weight(.medium)).foregroundStyle(DesignTokens.secondaryContentColor)
-                            .nolaTouchTarget()
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.sources.toggle")
-                }
-            }
-        }
-        .padding(.top, 2)
-        .onChange(of: message.id) { _, _ in showsAllSources = false; sourceDetails = nil }
-        .sheet(item: $sourceDetails) { reference in
-            NavigationStack {
-                Form {
-                    Group {
-                        Text(reference.displayTitle)
-                        Text(reference.uri).font(.caption).textSelection(.enabled)
-                        if let location = reference.location?.displayText { Text(location).font(.caption) }
-                        if let memory = reference.memoryUsage { Text(memory.displayMetadata.joined(separator: " · ")).font(.caption) }
-                        if let start = reference.rangeStart { Text(verbatim: "[\(start), \(reference.rangeEnd ?? start))").font(.caption) }
-                    }
-                    .listRowBackground(DesignTokens.cardBackgroundColor)
-                    .listRowSeparatorTint(DesignTokens.borderColor)
-                }
-                .nolaGroupedSurface()
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("common.done") { sourceDetails = nil } } }
-            }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
-        }
     }
 
     private func attachmentCardButton(
@@ -592,93 +447,6 @@ struct ChatBubble: View {
         })
     }
 
-    @ViewBuilder private func modelAttemptCard(_ attempt: IOSModelAttemptDisclosure) -> some View {
-        let isTerminalCancelled = attempt.presentation.kind == .cancelled && ChatResponseStatusPolicy.terminalState(message.metadata) == .cancelled
-        let tint: Color = attempt.presentation.isFailure ? DesignTokens.dangerColor : .secondary
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: attempt.presentation.symbolName).font(.caption.weight(.semibold)).foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 3) {
-                if isTerminalCancelled {
-                    DisclosureGroup("chat.request.diagnostic_details") {
-                        Text(attempt.presentation.modelName).textSelection(.enabled)
-                        if !attempt.failure.isEmpty { Text(verbatim: attempt.failure).textSelection(.enabled) }
-                    }
-                    .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true)).font(.caption2)
-                } else {
-                    Text(attempt.presentation.title()).font(.caption.weight(.semibold))
-                    Text(attempt.presentation.modelName).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                if attempt.presentation.kind != .cancelled && !attempt.failure.isEmpty {
-                    if attempt.presentation.hasSuccessor {
-                        DisclosureGroup("chat.request.diagnostic_details") { Text(verbatim: attempt.failure).textSelection(.enabled) }
-                            .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true)).font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text(verbatim: attempt.failure).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                }
-                if let nextModel = attempt.presentation.successorModelName {
-                    Text(verbatim: nextModel).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint.opacity(0.06), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous).stroke(tint.opacity(0.18), lineWidth: 0.5) }
-    }
-
-    @ViewBuilder private func compactionSource(_ link: IOSCompactionSourceLink) -> some View {
-        Button {
-            guard let conversationID else { return }
-            NotificationCenter.default.post(
-                name: .chatCompactionSourceRequested,
-                object: IOSCompactionSourceRequest(conversationID: conversationID, compactionPartID: link.id, sourceItemIDs: link.sourceItemIDs, sourceFingerprint: link.sourceFingerprint)
-            )
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Label(String(format: NSLocalizedString("chat.compaction.show_sources_format", value: "Show original context (%d items)", comment: "Jump from a compaction summary to its canonical source items"), link.sourceItemIDs.count), systemImage: "arrow.up.backward.and.arrow.down.forward")
-                Text(link.summary).lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(NolaSecondaryButtonStyle()).font(.caption).disabled(conversationID == nil)
-        .accessibilityIdentifier("compaction-sources-" + link.id)
-    }
-
-    private func taskProjection(_ taskID: String?) -> AgentCoreTaskProjection? {
-        guard let projection = message.taskProjection else { return nil }
-        guard let taskID else { return projection }
-        guard let task = projection.tasks[taskID] else { return nil }
-        return .init(revision: projection.revision, order: [taskID], tasks: [taskID: task], guidance: (projection.guidance?[taskID]).map { [taskID: $0] })
-    }
-
-    private var taskControlParts: [IOSConversationProjectionV1.TaskControlPart] {
-        message.canonicalParts.compactMap { if case .taskControl(let value) = $0 { return value }; return nil }
-    }
-
-    @ViewBuilder private func taskPresentation(_ taskID: String?) -> some View {
-        if let projection = taskProjection(taskID), !projection.tasks.isEmpty {
-            let execution = conversationID.flatMap { container.chatManager.executionForConversation($0) }
-            ChatCoreTaskProjectionView(
-                projection: projection,
-                parentConversationID: conversationID?.uuidString,
-                showsSummary: taskID.map { ChatExecutionProcessPolicy.taskControlShowsSummary(taskID: $0, parts: message.canonicalParts) } ?? true,
-                controls: readOnlyHistoryOwner != nil ? [] : taskControlParts,
-                onOpenResult: { NotificationCenter.default.post(name: .chatTaskResultRequested, object: $0) },
-                onCancel: { taskID in
-                    guard let execution, let task = projection.tasks[taskID], execution.agentTaskProjection.tasks[taskID] == task,
-                          let parentRunID = taskControlParts.first(where: { $0.taskID == taskID && $0.supportsCancellation })?.parentRunID else { return }
-                    execution.cancelAgentTask(taskID, parentRunID: parentRunID)
-                },
-                onSendGuidance: { taskID, guidance in
-                    guard let execution, let task = projection.tasks[taskID], execution.agentTaskProjection.tasks[taskID] == task,
-                          let parentRunID = taskControlParts.first(where: { $0.taskID == taskID && $0.supportsGuidance })?.parentRunID else { return }
-                    execution.sendAgentTaskGuidance(taskID, parentRunID: parentRunID, message: guidance)
-                }
-            )
-            .padding(.bottom, 4)
-        }
-    }
-
     private func answerText(_ text: String, streaming: Bool) -> some View {
         ChatSmoothStreamingMarkdownView(content: text, isStreaming: streaming, showsActivity: false,
             conversationID: effectiveConversationIDString)
@@ -700,58 +468,10 @@ struct ChatBubble: View {
             if text.isDisclosed, !text.markdown.isEmpty { answerText(text.markdown, streaming: isStreaming && !text.isFinal) }
         case .uiSurface:
             canonicalSurface(for: part)
-        case .historical(_, _, let history):
-            if history.uiSurfaceReference != nil {
-                canonicalSurface(for: part)
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let preview = history.timelineText, !preview.isEmpty { Text(preview).font(.callout).textSelection(.enabled) }
-                    if history.needsHistoricalDetail, let request = IOSHistoricalPartRequest(history) {
-                        Button { historicalDetail = request } label: {
-                            Label(IOSHistoricalDetailPresentation.detailTitle(for: request.kind), systemImage: "doc.text.magnifyingglass")
-                        }.font(.caption).accessibilityIdentifier("history-detail-" + request.owner.partID)
-                    } else if let reason = history.status.reason, !reason.isEmpty {
-                        Text(reason).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-        case .modelAttempt(let value): modelAttemptCard(IOSModelAttemptDisclosure(value))
-        case .journalDetail(let id, _, let kind, let title, let content):
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title.isEmpty ? (kind == "historical" ? String(localized: "Historical details") : String(localized: "Progress")) : title)
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                if !content.isEmpty { Text(content).font(.callout).textSelection(.enabled) }
-            }.accessibilityIdentifier("journal-detail-" + id)
-        case .source, .citation, .reasoning, .tool: EmptyView()
-        case .taskControl(let value):
-            if taskProjection(value.taskID) != nil { taskPresentation(value.taskID) }
-            else { Label(String(localized: "chat.task.details_unavailable"), systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary) }
-        case .task(_, _, let taskID, let title, let state, let progress, let step, let result, _):
-            let task = message.taskProjection?.tasks[taskID]
-            let waiting = !ChatExecutionProcessPolicy.isTerminal(state) && task?.waitingForCoordinator == true
-            let stallKind = waiting ? nil : ChatTaskStallPresentation.kind(forStep: step)
-            VStack(alignment: .leading, spacing: 4) {
-                Label(task?.verificationTitle(locale: locale) ?? ChatExecutionProcessPolicy.displayTitle(title, fallbackKey: "chat.part.task"), systemImage: stallKind?.iconName ?? "checklist")
-                    .foregroundStyle(stallKind?.tint ?? .primary)
-                AppleTaskAssignmentLabel(detail: task?.assignmentDetail(locale: locale))
-                if waiting {
-                    IOSCoordinatorWaitStatus()
-                } else {
-                    Text(ChatExecutionProcessPolicy.activityTitle(state)).font(.caption).foregroundStyle(.secondary)
-                }
-                if !waiting, !ChatExecutionProcessPolicy.isTerminal(state) {
-                    if let stallKind {
-                        Label(stallKind.displayMessage(statusMessage: nil), systemImage: stallKind.iconName).font(.caption).foregroundStyle(stallKind.tint)
-                    } else if let step, !step.isEmpty { Text(step).font(.caption) }
-                    if let progress { ProgressView(value: progress) }
-                }
-                if let result, !result.isEmpty {
-                    DisclosureGroup("chat.request.diagnostic_details") { LabeledContent("chat.part.diagnostic.result_reference", value: result) }
-                        .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true)).font(.caption2).textSelection(.enabled)
-                }
-            }
-        case .skill(_, _, _, let skillID, let name, _, let state, let turns, let tools, let millis, _, let failure):
-            IOSSkillSummary(skillID: skillID, name: name, state: state, live: isStreaming, turns: turns, tools: tools, millis: millis, failure: failure)
+        case .compaction(let id, _, let title):
+            Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                .accessibilityIdentifier("compaction-" + id)
+        case .reasoning, .tool: EmptyView()
         case .error(_, _, let code, let displayKey, let recoverable):
             if code != "run_failed" || ChatResponseStatusPolicy.terminalState(message.metadata) != .failed {
                 Label(ChatExecutionProcessPolicy.errorTitle(displayKey: displayKey), systemImage: "exclamationmark.circle").foregroundStyle(DesignTokens.dangerColor)
@@ -762,11 +482,6 @@ struct ChatBubble: View {
                 LabeledContent("chat.part.diagnostic.recoverable", value: recoverable ? L10n.yes : L10n.no)
             }
             .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true)).font(.caption2).textSelection(.enabled)
-        case .compaction(let id, _, let summary, let items, let fingerprint, _, _):
-            if !items.isEmpty { compactionSource(.init(id: id, summary: summary, sourceItemIDs: items, sourceFingerprint: fingerprint)) }
-            else { Text(summary).font(.caption).textSelection(.enabled) }
-        case .uiAction(let action):
-            Label(action.summary, systemImage: "hand.tap").font(.caption).foregroundStyle(.secondary)
         case .attachment(let attachment):
             let previewURL = previewableCanonicalAttachmentURL(for: attachment.uri)
             let subtitle = Self.localizedAttachmentSubtitle(operation: attachment.operation, mimeType: attachment.mimeType, filename: attachment.name)
@@ -877,7 +592,6 @@ struct ChatBubble: View {
                     .font(.caption2.weight(.semibold)).foregroundColor(DesignTokens.warningColor)
             }
             assistantContent(presentation)
-            if message.canonicalParts.isEmpty { taskPresentation(nil) }
             if let terminalState = ChatResponseStatusPolicy.terminalState(message.metadata) {
                 Label(
                     terminalState == .failed ? ChatResponseStatusPolicy.failedSummary(for: message) : NSLocalizedString("chat.response.cancelled", value: "Response stopped", comment: "Visible cancellation"),
@@ -891,7 +605,6 @@ struct ChatBubble: View {
                 if !text.isEmpty || retry != nil {
                     assistantActionRow(text).transition(.opacity)
                 }
-                answerContextFooter
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).padding(.vertical, 8)
@@ -970,81 +683,6 @@ struct ChatBubble: View {
         .buttonStyle(.nolaTactileControl)
         .accessibilityIdentifier("chat.message.copy.\(message.id.uuidString.lowercased())")
         .accessibilityLabel(showCopiedHint ? NSLocalizedString("chat.message.copied", value: "Copied", comment: "Copied chat message hint") : NSLocalizedString("chat.message.copy", value: "Copy message", comment: "Copy chat message"))
-    }
-
-    @ViewBuilder private var answerContextFooter: some View {
-        let basis = answerBasisIdentifiers
-        let learnedCount = Int(message.metadata["nola.learnedCount"] ?? "") ?? 0
-        if !basis.isEmpty || learnedCount > 0 {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    if !basis.isEmpty {
-                        Button { withAnimation(DesignTokens.disclosureAnimation) { showAnswerContextDetails.toggle() } } label: {
-                            HStack(spacing: 5) {
-                                Text(basis.map(answerSourceLabel).joined(separator: " · ")).lineLimit(1)
-                                Image(systemName: showAnswerContextDetails ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .bold))
-                            }
-                            .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                            .padding(.horizontal, 9).padding(.vertical, 6)
-                            .background(Color.primary.opacity(0.045), in: Capsule())
-                        }
-                        .buttonStyle(NolaActionButtonStyle())
-                    }
-                    if learnedCount > 0 {
-                        Button { showPersonalIntelligence = true } label: {
-                            Label(String(format: NSLocalizedString("chat.answer.memory_updates", value: "%d memory updates", comment: "Count of memory updates learned from an answer"), learnedCount), systemImage: "brain.head.profile")
-                                .font(.caption2.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
-                                .padding(.horizontal, 9).padding(.vertical, 6)
-                                .background(DesignTokens.primaryColor.opacity(0.08), in: Capsule())
-                        }
-                        .buttonStyle(NolaActionButtonStyle())
-                    }
-                }
-                if showAnswerContextDetails {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(NSLocalizedString("chat.answer.basis_detail", value: "Only sources that were included in this answer are shown.", comment: "Answer basis detail"))
-                            .font(.caption).foregroundStyle(.secondary)
-                        ForEach(basis, id: \.self) { source in
-                            Label(answerSourceLabel(source), systemImage: answerSourceIcon(source)).font(.caption.weight(.medium)).foregroundStyle(.primary)
-                        }
-                        if let preview = message.metadata["nola.learnedPreview"], !preview.isEmpty {
-                            Text("“\(preview)”").font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                        }
-                    }
-                    .padding(11).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                    .nolaDisclosureTransition()
-                }
-            }
-            .padding(.top, 6)
-        }
-    }
-
-    private var answerBasisIdentifiers: [String] {
-        var seen = Set<String>()
-        return (message.metadata["nola.answerBasis"] ?? "").split(separator: ",").map(String.init)
-            .filter { !$0.isEmpty && !($0 == "tools" && !message.hostToolEvents.isEmpty) && seen.insert($0).inserted }
-    }
-
-    private func answerSourceLabel(_ source: String) -> String {
-        switch source {
-        case "file": return NSLocalizedString("chat.answer.source.file", value: "File", comment: "Answer source: uploaded file")
-        case "memory": return NSLocalizedString("chat.answer.source.memory", value: "Personal memory", comment: "Answer source: personal memory")
-        case "knowledge": return NSLocalizedString("chat.answer.source.knowledge", value: "Knowledge", comment: "Answer source: connected knowledge")
-        case "skills": return NSLocalizedString("chat.answer.source.skills", value: "Skills", comment: "Answer source: enabled skills")
-        case "tools": return NSLocalizedString("chat.answer.source.tools", value: "Tool results", comment: "Answer source: tool results")
-        default: return source.replacingOccurrences(of: "_", with: " ").capitalized
-        }
-    }
-
-    private func answerSourceIcon(_ source: String) -> String {
-        switch source {
-        case "file": return "doc.text"
-        case "memory": return "brain.head.profile"
-        case "knowledge": return "books.vertical"
-        case "skills": return "shippingbox"
-        case "tools": return "wrench.and.screwdriver"
-        default: return "link"
-        }
     }
 
     @ViewBuilder private var copiedHint: some View {

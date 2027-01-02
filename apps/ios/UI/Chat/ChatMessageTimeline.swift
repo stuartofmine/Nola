@@ -306,23 +306,9 @@ enum ChatTimelineMessageMotionPolicy {
     }
 }
 
-enum ChatCompactionSourceNavigator {
-    static func belongsToSnapshot(_ window: IOSConversationProjectionWindowV1, revision: UInt64, eventSequence: UInt64) -> Bool {
-        window.projection.revision == revision && window.eventSequence == eventSequence
-    }
-
-    static func accepts(_ request: IOSCompactionSourceRequest, conversationID: UUID?, messages: [ChatMessage]) -> Bool {
-        guard request.conversationID == conversationID, !request.sourceItemIDs.isEmpty else { return false }
-        return messages.contains { message in
-            message.canonicalParts.contains { part in
-                guard case let .compaction(partID, _, _, sourceItemIDs, sourceFingerprint, _, _) = part else { return false }
-                return partID == request.compactionPartID && sourceItemIDs == request.sourceItemIDs && sourceFingerprint == request.sourceFingerprint
-            }
-        }
-    }
-
-    static func targetMessageID(sourceItemIDs: [String], messages: [ChatMessage]) -> UUID? {
-        let sourceIDs = Set(sourceItemIDs)
+enum ChatHistoryPages {
+    static func targetMessageID(ids: [String], messages: [ChatMessage]) -> UUID? {
+        let sourceIDs = Set(ids)
         return messages.first { message in
             if let canonicalMessageID = message.metadata["nola.canonicalMessageID"], sourceIDs.contains(canonicalMessageID) { return true }
             return message.canonicalParts.contains { sourceIDs.contains($0.partID) }
@@ -340,12 +326,6 @@ enum ChatCompactionSourceNavigator {
         guard hasMore, let nextCursor else { return false }
         return nextCursor < previousCursor
     }
-}
-
-enum ChatCompactionSourceLookupResult: Equatable {
-    case found(UUID)
-    case exhausted
-    case failed
 }
 
 @MainActor
@@ -533,10 +513,7 @@ struct ChatMessageTimeline: View {
     @State private var userScrolling = false
     @State private var reengageFollowAtLatestOnDeceleration = false
     @State private var viewportHeight: CGFloat = 0
-    @State private var sourceLookupMessage: String?
-    @State private var sourceLookupInProgress = false
-    @State private var sourceLookupTask: Task<Void, Never>?
-    @State private var sourceLookupID: UUID?
+    @State private var loadFailure: String?
     @State private var knownLayout: (index: ChatTimelineIndex, compact: Bool)?
 
     private var isCompactTranscript: Bool {
@@ -569,7 +546,6 @@ struct ChatMessageTimeline: View {
     let hostConnectionPhase: ChatHostConnectionPhase
     let pendingHostPermissionRequest: HostAgentPermissionRequest?
     var hasPendingUserQuestion = false
-    let onLoadCompactionSource: (IOSCompactionSourceRequest) async -> ChatCompactionSourceLookupResult
     let onSuggestion: (String) -> Void
     let onPrimaryAction: () -> Void
     var onOpenHost: (() -> Void)? = nil
@@ -624,13 +600,8 @@ struct ChatMessageTimeline: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .alert(
-            NSLocalizedString("chat.compaction.source_title", value: "Original context", comment: "Compaction source dialog title"),
-            isPresented: Binding(get: { sourceLookupMessage != nil }, set: { if !$0 { sourceLookupMessage = nil } })
-        ) {
-            Button(L10n.ok, role: .cancel) { sourceLookupMessage = nil }
-        } message: {
-            Text(sourceLookupMessage ?? "")
+        .alert(loadFailure ?? "", isPresented: Binding(get: { loadFailure != nil }, set: { if !$0 { loadFailure = nil } })) {
+            Button(L10n.ok, role: .cancel) { loadFailure = nil }
         }
     }
 
@@ -746,11 +717,8 @@ struct ChatMessageTimeline: View {
             }
             .onChange(of: scrollToMessageID.wrappedValue) { _, targetID in
                 guard let targetID else { return }
-                scrollToCompactionSource(targetID, with: proxy)
+                scrollToMessage(targetID, with: proxy)
                 scrollToMessageID.wrappedValue = nil
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .chatCompactionSourceRequested)) { notification in
-                handleCompactionSourceNotification(notification, with: proxy)
             }
             .onAppear {
                 IOSOpeningHistory.log.debug("Transcript mounted")
@@ -801,7 +769,7 @@ struct ChatMessageTimeline: View {
         saveReadingPosition(for: oldID)
         knownLayout = nil
         resetTransientTasks()
-        sourceLookupMessage = nil
+        loadFailure = nil
         userScrolling = false
         reengageFollowAtLatestOnDeceleration = false
         geometryUpdates.visibleMessageID = nil
@@ -813,9 +781,6 @@ struct ChatMessageTimeline: View {
     private func resetTransientTasks() {
         geometryUpdates.cancel()
         earlierTask?.cancel(); earlierTask = nil
-        sourceLookupTask?.cancel(); sourceLookupTask = nil
-        sourceLookupID = nil
-        sourceLookupInProgress = false
         cancelFollow()
     }
 
@@ -879,47 +844,7 @@ struct ChatMessageTimeline: View {
         }
     }
 
-    private func handleCompactionSourceNotification(_ notification: Notification, with proxy: ScrollViewProxy) {
-        guard let request = notification.object as? IOSCompactionSourceRequest,
-              ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: messages),
-              !sourceLookupInProgress else { return }
-        if let messageID = ChatCompactionSourceNavigator.targetMessageID(sourceItemIDs: request.sourceItemIDs, messages: messages) {
-            scrollToCompactionSource(messageID, with: proxy)
-            return
-        }
-        sourceLookupInProgress = true
-        cancelFollow()
-        followState.followsLatest = false
-        userScrolling = false
-        let navigationGeneration = followGeneration
-        let startedConversationID = conversationID
-        sourceLookupTask?.cancel()
-        let lookupID = UUID()
-        sourceLookupID = lookupID
-        sourceLookupTask = Task { @MainActor in
-            defer {
-                if sourceLookupID == lookupID {
-                    sourceLookupInProgress = false; sourceLookupTask = nil; sourceLookupID = nil
-                }
-            }
-            let result = await onLoadCompactionSource(request)
-            guard sourceLookupID == lookupID,
-                  ChatTimelineFollowPolicy.acceptsAsyncResult(startedConversationID: startedConversationID, currentConversationID: conversationID, isCancelled: Task.isCancelled),
-                  followGeneration == navigationGeneration else { return }
-            switch result {
-            case .found(let messageID):
-                await Task.yield()
-                guard !Task.isCancelled, followGeneration == navigationGeneration else { return }
-                scrollToCompactionSource(messageID, with: proxy)
-            case .exhausted:
-                sourceLookupMessage = NSLocalizedString("chat.compaction.source_unavailable", value: "The original context is no longer available in this conversation.", comment: "Shown after all history pages were searched for compacted source content")
-            case .failed:
-                sourceLookupMessage = NSLocalizedString("chat.compaction.source_load_failed", value: "Original context could not be loaded.", comment: "Shown when loading compacted source history fails")
-            }
-        }
-    }
-
-    private func scrollToCompactionSource(_ messageID: UUID, with proxy: ScrollViewProxy) {
+    private func scrollToMessage(_ messageID: UUID, with proxy: ScrollViewProxy) {
         cancelFollow()
         userScrolling = false
         reengageFollowAtLatestOnDeceleration = false
@@ -930,7 +855,7 @@ struct ChatMessageTimeline: View {
     }
 
     private func triggerLoadEarlier(cancelFollowFirst: Bool) {
-        guard hasEarlierHistory, earlierTask == nil, !ownerIsRunning, !sourceLookupInProgress,
+        guard hasEarlierHistory, earlierTask == nil, !ownerIsRunning,
               let anchor = slots.first?.message.id else { return }
         if cancelFollowFirst {
             cancelFollow()
@@ -943,7 +868,7 @@ struct ChatMessageTimeline: View {
                 guard try await onLoadEarlier(), !Task.isCancelled, generation == followGeneration else { return }
                 prependAnchor = ChatTimelineMessageIdentity(conversationID: conversationID, messageID: anchor)
             } catch {
-                if !Task.isCancelled { sourceLookupMessage = String(localized: "chat.history.load_failed") }
+                if !Task.isCancelled { loadFailure = String(localized: "chat.history.load_failed") }
             }
         }
     }
@@ -994,7 +919,7 @@ struct ChatMessageTimeline: View {
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .contentShape(Rectangle())
                     }
-                    .disabled(earlierTask != nil || ownerIsRunning || sourceLookupInProgress)
+                    .disabled(earlierTask != nil || ownerIsRunning)
                     .accessibilityIdentifier("chat.history.loadEarlier")
                     // The header lives outside the lazy stack. Its appearance alone says
                     // nothing about whether the reader actually scrolled to earlier history.

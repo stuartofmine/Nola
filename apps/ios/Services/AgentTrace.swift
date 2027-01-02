@@ -317,11 +317,6 @@ nonisolated public struct AgentTraceContext: Sendable {
         self.messageId = messageId ?? "assistant_\(id)"; turnId = "turn_\(id)"; nextSequence = 1
     }
 
-    public mutating func adopt(_ event: AgentTraceEvent) {
-        traceId = event.traceId; runId = event.runId; conversationId = event.conversationId
-        messageId = event.messageId; turnId = event.turnId; nextSequence = max(nextSequence, event.sequence &+ 1)
-    }
-
     public mutating func makeEvent(kind: AgentTraceKind, status: AgentTraceStatus = .running, visibility: AgentTraceVisibility = .summary, spanId: String? = nil, payload: AgentTracePayload = .init()) -> AgentTraceEvent {
         defer { nextSequence &+= 1 }
         return AgentTraceEvent(traceId: traceId, runId: runId, conversationId: conversationId, messageId: messageId, turnId: turnId, sequence: nextSequence, kind: kind, spanId: spanId, parentSpanId: turnId, status: status, visibility: visibility, payload: payload)
@@ -329,21 +324,10 @@ nonisolated public struct AgentTraceContext: Sendable {
 }
 
 nonisolated public enum AgentTraceAdapter {
-    public static func decodeNestedTrace(from object: [String: Any]) -> AgentTraceEvent? {
-        let candidate = (object["trace"] as? [String: Any]) ?? object
-        guard candidate["schema_version"] != nil, JSONSerialization.isValidJSONObject(candidate),
-              let data = try? JSONSerialization.data(withJSONObject: candidate) else { return nil }
-        return try? AppleJSONCodec.decoder.decode(AgentTraceEvent.self, from: data)
-    }
-
     public static func web(_ event: WebAgentStreamEvent, context: inout AgentTraceContext) -> [AgentTraceEvent] {
         switch event {
-        case .coreTurnTerminal(_, let trace):
-            guard let trace else { return [] }
-            context.adopt(trace); return [trace]
-        case .coreTaskUpdated, .corePermissionProjectionUpdated, .coreMemoryRuntimeProjectionUpdated,
-             .contextUsageUpdated, .submissionReceipt, .assistantJournalCommitted, .assistantRunTerminalSealed,
-             .delegatedPermissionRequest, .externalSessionStarted, .v2StreamReset, .v2ModelRetry, .v2TextDelta, .v2ReasoningDelta,
+        case .coreTurnTerminal, .contextUsageUpdated, .submissionReceipt, .assistantJournalCommitted,
+             .v2StreamReset, .v2ModelRetry, .v2TextDelta, .v2ReasoningDelta,
              .v2PermissionResolved, .v2UserQuestionResolved, .v2UiSurface, .v2TurnCompleted:
             return []
         case .v2SessionStarted(let sessionId):
@@ -366,12 +350,7 @@ nonisolated public enum AgentTraceAdapter {
             return [context.makeEvent(kind: .phaseChanged, status: .waiting, spanId: span, payload: .init(phase: "awaiting_user_input", summary: question, detail: options.isEmpty ? nil : options.joined(separator: ", "), callId: span))]
         case .v2Compacted(let summary):
             return [context.makeEvent(kind: .contextCompacted, status: .running, payload: .init(phase: "compacting", summary: summary.isEmpty ? "context_compacted" : summary))]
-        case .trace(let trace):
-            context.adopt(trace); return [trace]
-        case .permissionRequest(let request, _):
-            let display = request.message.isEmpty ? request.reason : request.message
-            return [context.makeEvent(kind: .toolPermissionRequested, status: .waiting, spanId: request.id, payload: .init(summary: display, toolName: request.toolName, callId: request.id, arguments: .object(["args_preview": .string(request.argsPreview)]), permissionRequestId: request.id, permissionScope: request.match))]
-        case .deviceToolRequest(let request, _):
+        case .deviceToolRequest(let request):
             return [context.makeEvent(kind: .toolPermissionRequested, status: .waiting, spanId: request.id, payload: .init(summary: "Device approval required", toolName: request.toolName, callId: request.id, arguments: request.arguments, permissionRequestId: request.id, permissionScope: request.capability?.rawValue))]
         case .error(let message):
             return [context.makeEvent(kind: .runFailed, status: .failed, payload: .init(summary: message, reason: message))]

@@ -298,47 +298,18 @@ extension ChatManager {
         }.value
     }
 
-    /// Read-only child inspection keeps the parent's live execution and composer untouched.
-    func loadTaskChildWindow(_ destination: AppleTaskChildDestination, beforeOrdinal: Int64?) async throws
-        -> (window: IOSConversationProjectionWindowV1, messages: [ChatMessage]) {
-        guard destination.hasValidIdentity,
-              let parentID = UUID(uuidString: destination.parentConversationID) else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        let query = AppleTaskChildWindowRequest(destination: destination, beforeOrdinal: beforeOrdinal,
-            limit: 30, contentByteLimit: 65536)
-        let provider = try uiProvider(conversationID: parentID)
+    /// The conversation of a task, read where the task lives: on the paired computer, or in the Core of this phone.
+    func loadTaskConversation(_ source: IOSTaskConversation, beforeOrdinal: Int64?) async throws -> IOSConversationProjectionWindowV1 {
+        guard let parent = UUID(uuidString: source.parent) else { throw IOSApplicationRuntimeError.invalidResponse }
         let window: IOSConversationProjectionWindowV1
-        if let provider {
-            window = try await provider.taskChildWindow(query)
+        if let provider = try uiProvider(conversationID: parent) {
+            window = try await provider.conversationWindow(id: source.child, beforeOrdinal: beforeOrdinal, limit: 30)
         } else {
-            guard case .object(var fields) = try JSONDecoder().decode(AgentCoreJSONValue.self,
-                from: JSONEncoder().encode(query)) else { throw IOSApplicationRuntimeError.invalidResponse }
-            fields["type"] = .string("load_task_child_conversation_window"); fields["locale"] = .string(ComposerCommand.locale)
-            let result = try container.applicationRuntime.executeAgentCommand(.object(fields))
-            window = try JSONDecoder().decode(IOSConversationProjectionWindowV1.self,
-                from: JSONEncoder().encode(result))
+            window = try await container.applicationRuntime.loadConversationProjectionWindowV1Async(
+                id: source.child, beforeOrdinal: beforeOrdinal, limit: 30, contentByteLimit: 512_000)
         }
-        guard window.projection.conversationID == destination.childConversationID,
-              window.projection.executionOwnership == .taskChild(destination) else {
-            throw IOSApplicationRuntimeError.rejected("Task result belongs to a different parent or task")
-        }
-        var messages = IOSConversationProjectionPresenter.messages(from: window.projection)
-        for cursor in window.assistantJournalHeads {
-            try Task.checkCancellation()
-            guard cursor.identity.conversation_id == destination.childConversationID else {
-                throw IOSApplicationRuntimeError.invalidResponse
-            }
-            let content: IOSJournalMessageContent
-            if let provider { content = try await provider.taskChildJournalContent(at: cursor) }
-            else {
-                let reader = IOSAssistantJournalReader(store: container.applicationRuntime)
-                content = try await reader.read(at: cursor)
-            }
-            ChatMessageDraftReducer.applyJournalContent(content, in: &messages,
-                conversationID: destination.childConversationID)
-        }
-        return (window, messages)
+        guard window.projection.conversationID == source.child else { throw IOSApplicationRuntimeError.invalidResponse }
+        return window
     }
 
     func loadUISurfaces(conversationID: UUID) async throws -> [AppleUISnapshot<AgentCoreJSONValue>] {

@@ -20,7 +20,6 @@ fun GenerativeUiReference(
     submit: suspend (UiSubmission) -> UiSubmissionOutcome,
     accepted: (UiInteractionReceipt) -> Unit,
     restore: suspend (UiSurfaceIdentity) -> UiSubmission? = { null },
-    recoverable: Boolean = true,
     preview: (suspend (UiPreviewInput) -> UiPreview)? = null,
 ) {
     val context = LocalContext.current
@@ -29,8 +28,8 @@ fun GenerativeUiReference(
     var recovering by remember(reference.identity) { mutableStateOf(false) }
     var recoveryFailure by remember(reference.identity) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(reference.identity, activeCurrent, recoverable) {
-        if (!activeCurrent && recoverable) {
+    LaunchedEffect(reference.identity, activeCurrent) {
+        if (!activeCurrent) {
             try { unresolved = restore(reference.identity) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { recoveryFailure = error.message }

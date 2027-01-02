@@ -261,10 +261,6 @@ typealias MacCanonicalConversation = AppleCanonicalConversation
 /// Versioned, UI-neutral conversation projection materialized by the Rust
 /// application layer. The Mac client decodes this contract strictly and never
 /// reconstructs it from Host events or diagnostic traces.
-/// A display identity only. It neither exposes a Host path nor authorizes a read.
-typealias MacCanonicalToolFullOutput = AppleConversationProjectionV1.FullOutput
-extension MacCoreSourceLocation: AppleSourceLocationFields {}
-
 nonisolated enum MacCoreTextReview: String, Codable, Hashable, Sendable {
     case pending, approved, rejected, interrupted
 }
@@ -287,115 +283,39 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
 
     typealias TextPart = AppleConversationProjectionV1.TextPart<MacCoreTextReview>
     typealias ReasoningPart = AppleConversationProjectionV1.ReasoningPart
-    typealias ToolExecutionSource = AppleConversationProjectionV1.ToolExecutionSource
-    typealias CodeCellIdentity = AppleConversationProjectionV1.CodeCellIdentity
     typealias ToolPart = AppleConversationProjectionV1.ToolPart<MacCoreCapabilityOrigin, MacCoreToolPermission, MacCorePartArtifact>
     typealias AffectedResource = AppleConversationProjectionV1.AffectedResource
-    typealias SourcePart = AppleConversationProjectionV1.SourcePart<MacCoreSourceEvidence>
-    typealias CitationPart = AppleConversationProjectionV1.CitationPart<MacCoreSourceLocation>
-
     typealias AttachmentPart = AppleConversationProjectionV1.AttachmentPart
-
-    struct TaskPart: Decodable, Equatable, Sendable {
-        let partID, taskID, displayKey: String; let revision: UInt64; let state: ActivityState
-        let progress: Double?; let currentStep, resultRef: String?; let cancelRequested: Bool
-        private enum CodingKeys: String, CodingKey {
-            case revision, state, progress, partID = "part_id", taskID = "task_id"
-            case displayKey = "display_key", currentStep = "current_step", resultRef = "result_ref", cancelRequested = "cancel_requested"
-        }
-    }
-
-    struct SkillPart: Decodable, Equatable, Sendable {
-        let partID, runID, skillID, displayName, mode: String; let revision, elapsedMillis: UInt64
-        let state: ActivityState; let modelTurns, toolCalls: UInt32; let resultRef, failure: String?
-        private enum CodingKeys: String, CodingKey {
-            case revision, mode, state, failure, partID = "part_id", runID = "run_id", skillID = "skill_id"
-            case displayName = "display_name", modelTurns = "model_turns", toolCalls = "tool_calls"
-            case elapsedMillis = "elapsed_millis", resultRef = "result_ref"
-        }
-    }
-
-    typealias ModelAttemptFailure = AppleConversationProjectionV1.ModelAttemptFailure
-    typealias ModelAttemptPart = AppleConversationProjectionV1.ModelAttemptPart
-
-    struct CompactionPart: Decodable, Equatable, Sendable {
-        let partID, summary, sourceFingerprint: String; let revision, originalTokenCount, compactedTokenCount: UInt64
-        let sourceItemIDs: [String]
-        private enum CodingKeys: String, CodingKey {
-            case revision, summary, partID = "part_id", sourceItemIDs = "source_item_ids"
-            case sourceFingerprint = "source_fingerprint", retainedItemIDs = "retained_item_ids"
-            case originalTokenCount = "original_token_count", compactedTokenCount = "compacted_token_count"
-        }
-        init(from decoder: Decoder) throws {
-            let v = try decoder.container(keyedBy: CodingKeys.self)
-            partID = try v.decode(String.self, forKey: .partID); revision = try v.decode(UInt64.self, forKey: .revision)
-            summary = try v.decode(String.self, forKey: .summary)
-            sourceItemIDs = try v.decodeIfPresent([String].self, forKey: .sourceItemIDs) ?? v.decodeIfPresent([String].self, forKey: .retainedItemIDs) ?? []
-            sourceFingerprint = try v.decodeIfPresent(String.self, forKey: .sourceFingerprint) ?? ""
-            originalTokenCount = try v.decode(UInt64.self, forKey: .originalTokenCount)
-            compactedTokenCount = try v.decode(UInt64.self, forKey: .compactedTokenCount)
-        }
-    }
 
     struct ErrorPart: Decodable, Equatable, Sendable {
         let partID, code, displayKey: String; let revision: UInt64; let message: String?; let recoverable: Bool
         private enum CodingKeys: String, CodingKey { case revision, code, message, recoverable, partID = "part_id", displayKey = "display_key" }
     }
 
-    /// Read-only historical data. Never converted into a live tool/permission Part.
-    typealias HistoricalProjection = AppleConversationProjectionV1.HistoricalProjection
+    /// The kinds of parts that Core writes.
+    enum Part: Decodable, Equatable, Sendable {
+        case text(TextPart), reasoning(ReasoningPart), tool(ToolPart), attachment(AttachmentPart)
+        case uiSurface(AppleUISurfacePart), error(ErrorPart)
 
-    struct HistoricalPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let projection: HistoricalProjection
-        private enum CodingKeys: String, CodingKey { case revision, projection; case partID = "part_id" }
-    }
-
-    enum Part: Decodable, Equatable, Sendable, AppleProjectionPartOwnershipCheckable {
-        case historical(HistoricalPart), text(TextPart), reasoning(ReasoningPart), tool(ToolPart)
-        case source(SourcePart), citation(CitationPart), attachment(AttachmentPart)
-        case uiSurface(AppleUISurfacePart), uiAction(AppleUIActionPart<MacCanonicalJSONValue>)
-        case task(TaskPart), skill(SkillPart), modelAttempt(ModelAttemptPart), compaction(CompactionPart), error(ErrorPart)
-
-        private enum Kind: String, Decodable {
-            case historical, text, reasoning, tool, source, citation, attachment, task, skill, compaction, error
-            case modelAttempt = "model_attempt", uiSurface = "ui_surface", uiAction = "ui_action"
-        }
+        private enum Kind: String, Decodable { case text, reasoning, tool, attachment, error, uiSurface = "ui_surface" }
         private enum CodingKeys: String, CodingKey { case kind }
 
         init(from decoder: Decoder) throws {
             switch try decoder.container(keyedBy: CodingKeys.self).decode(Kind.self, forKey: .kind) {
-            case .historical: self = .historical(try HistoricalPart(from: decoder))
             case .text: self = .text(try TextPart(from: decoder))
             case .reasoning: self = .reasoning(try ReasoningPart(from: decoder))
             case .tool: self = .tool(try ToolPart(from: decoder))
-            case .source: self = .source(try SourcePart(from: decoder))
-            case .citation: self = .citation(try CitationPart(from: decoder))
             case .attachment: self = .attachment(try AttachmentPart(from: decoder))
             case .uiSurface: self = .uiSurface(try AppleUISurfacePart(from: decoder))
-            case .uiAction: self = .uiAction(try AppleUIActionPart(from: decoder))
-            case .task: self = .task(try TaskPart(from: decoder))
-            case .skill: self = .skill(try SkillPart(from: decoder))
-            case .modelAttempt: self = .modelAttempt(try ModelAttemptPart(from: decoder))
-            case .compaction: self = .compaction(try CompactionPart(from: decoder))
             case .error: self = .error(try ErrorPart(from: decoder))
             }
         }
 
         var partID: String {
             switch self {
-            case .historical(let v): v.partID; case .text(let v): v.partID; case .reasoning(let v): v.partID
-            case .tool(let v): v.partID; case .source(let v): v.partID; case .citation(let v): v.partID
-            case .attachment(let v): v.partID; case .uiSurface(let v): v.partID; case .uiAction(let v): v.partID
-            case .task(let v): v.partID; case .skill(let v): v.partID; case .modelAttempt(let v): v.partID
-            case .compaction(let v): v.partID; case .error(let v): v.partID
+            case .text(let v): v.partID; case .reasoning(let v): v.partID; case .tool(let v): v.partID
+            case .attachment(let v): v.partID; case .uiSurface(let v): v.partID; case .error(let v): v.partID
             }
-        }
-
-        func matchesMessageOwner(_ messageID: String) -> Bool {
-            guard case .tool(let tool) = self, let fullOutput = tool.fullOutput else { return true }
-            return fullOutput.messageID == messageID && fullOutput.partID == tool.partID && fullOutput.toolCallID == tool.toolCallID
         }
     }
 
@@ -429,109 +349,16 @@ extension AppleConversationProjectionV1 {
     typealias StructuredValue = MacCanonicalJSONValue
 }
 
-extension AppleConversationProjectionV1.HistoricalProjection {
-    /// Chat text remains readable when an older structured envelope cannot
-    /// be interpreted. The canonical text preview is an owner-bound Store
-    /// read, so the unsupported envelope can remain available in details.
-    nonisolated var visibleText: String? {
-        if canonicalKind == "ui_action" { return uiActionSummary }
-        return decodedText ?? (canonicalKind == "text" ? canonicalText?.text : nil)
-    }
-    nonisolated var statusLabel: String {
-        let label = String(localized: "Historical content", table: "Chat")
-        return "\(label) · \(canonicalKind) · \(status.state.rawValue)" + ((status.code ?? status.reason).map { " · \($0)" } ?? "") + (canonicalText.map { "\n" + $0.text } ?? "")
-    }
-}
-
 /// History position and event position are separate. Reading a window does
 /// not acknowledge events on any existing subscription.
 nonisolated struct MacCanonicalConversationWindow: Decodable, Sendable {
-    nonisolated struct DeferredTextPart: Codable, Hashable, Sendable {
-        let messageID, partID: String; let isFinal, canReadOriginal: Bool; let totalUTF8Bytes, previewUTF8Bytes: UInt64
-        private enum CodingKeys: String, CodingKey, CaseIterable {
-            case messageID = "message_id", partID = "part_id", isFinal = "is_final", canReadOriginal = "can_read_original"
-            case totalUTF8Bytes = "total_utf8_bytes", previewUTF8Bytes = "preview_utf8_bytes"
-        }
-        private struct AnyKey: CodingKey {
-            let stringValue: String; let intValue: Int? = nil
-            init?(stringValue: String) { self.stringValue = stringValue }
-            init?(intValue: Int) { nil }
-        }
-        init(from decoder: Decoder) throws {
-            let keys = try decoder.container(keyedBy: AnyKey.self)
-            guard Set(keys.allKeys.map(\.stringValue)) == Set(CodingKeys.allCases.map(\.rawValue)) else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Deferred text requires its exact canonical metadata fields"))
-            }
-            let v = try decoder.container(keyedBy: CodingKeys.self)
-            messageID = try v.decode(String.self, forKey: .messageID); partID = try v.decode(String.self, forKey: .partID)
-            isFinal = try v.decode(Bool.self, forKey: .isFinal); canReadOriginal = try v.decode(Bool.self, forKey: .canReadOriginal)
-            totalUTF8Bytes = try v.decode(UInt64.self, forKey: .totalUTF8Bytes); previewUTF8Bytes = try v.decode(UInt64.self, forKey: .previewUTF8Bytes)
-            guard !messageID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw DecodingError.dataCorruptedError(forKey: .messageID, in: v, debugDescription: "Deferred text requires a canonical message identity")
-            }
-            guard !partID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw DecodingError.dataCorruptedError(forKey: .partID, in: v, debugDescription: "Deferred text requires a canonical Part identity")
-            }
-            guard totalUTF8Bytes > previewUTF8Bytes else {
-                throw DecodingError.dataCorruptedError(forKey: .previewUTF8Bytes, in: v, debugDescription: "Deferred text preview must be shorter than its original body")
-            }
-            guard !canReadOriginal || isFinal else {
-                throw DecodingError.dataCorruptedError(forKey: .canReadOriginal, in: v, debugDescription: "Unversioned original text requires a final Part")
-            }
-        }
-    }
-    struct StreamOwner: Codable, Equatable, Sendable {
-        enum Execution: Codable, Equatable, Sendable {
-            case modelAttempt(attemptID: String), delegatedInvocation(invocationID: String)
-            private enum CodingKeys: String, CodingKey { case type, attemptID = "attempt_id", invocationID = "invocation_id" }
-            init(from decoder: Decoder) throws {
-                let v = try decoder.container(keyedBy: CodingKeys.self)
-                switch try v.decode(String.self, forKey: .type) {
-                case "model_attempt":
-                    guard !v.contains(.invocationID) else { throw DecodingError.dataCorruptedError(forKey: .invocationID, in: v, debugDescription: "Model ownership cannot contain invocation identity") }
-                    self = .modelAttempt(attemptID: try v.decode(String.self, forKey: .attemptID))
-                case "delegated_invocation":
-                    guard !v.contains(.attemptID) else { throw DecodingError.dataCorruptedError(forKey: .attemptID, in: v, debugDescription: "Delegated ownership cannot contain attempt identity") }
-                    self = .delegatedInvocation(invocationID: try v.decode(String.self, forKey: .invocationID))
-                default: throw DecodingError.dataCorruptedError(forKey: .type, in: v, debugDescription: "Unknown execution owner")
-                }
-            }
-            func encode(to encoder: Encoder) throws {
-                var v = encoder.container(keyedBy: CodingKeys.self)
-                switch self {
-                case .modelAttempt(let id): try v.encode("model_attempt", forKey: .type); try v.encode(id, forKey: .attemptID)
-                case .delegatedInvocation(let id): try v.encode("delegated_invocation", forKey: .type); try v.encode(id, forKey: .invocationID)
-                }
-            }
-        }
-        let messageID, partID, runID: String; let execution: Execution
-        private enum CodingKeys: String, CodingKey { case messageID = "message_id", partID = "part_id", runID = "run_id", execution }
-    }
-
-    let projection: MacCanonicalConversationProjectionV1; let streamOwners: [StreamOwner]?
+    let projection: MacCanonicalConversationProjectionV1
     let assistantJournalHeads: [MacAssistantJournalCursor]; let eventSequence, totalMessageCount: UInt64
-    let beforeOrdinal: Int64?; let hasMore: Bool; let deferredTextParts: [DeferredTextPart]
+    let beforeOrdinal: Int64?; let hasMore: Bool
     private enum CodingKeys: String, CodingKey {
-        case projection, streamOwners = "stream_owners", assistantJournalHeads = "assistant_journal_heads"
+        case projection, assistantJournalHeads = "assistant_journal_heads"
         case eventSequence = "event_sequence", totalMessageCount = "total_message_count"
-        case beforeOrdinal = "before_ordinal", hasMore = "has_more", deferredTextParts = "deferred_text_parts"
-    }
-    init(from decoder: Decoder) throws {
-        let v = try decoder.container(keyedBy: CodingKeys.self)
-        projection = try v.decode(MacCanonicalConversationProjectionV1.self, forKey: .projection)
-        streamOwners = try v.decode([StreamOwner]?.self, forKey: .streamOwners)
-        assistantJournalHeads = try v.decode([MacAssistantJournalCursor].self, forKey: .assistantJournalHeads)
-        eventSequence = try v.decode(UInt64.self, forKey: .eventSequence); totalMessageCount = try v.decode(UInt64.self, forKey: .totalMessageCount)
-        beforeOrdinal = try v.decodeIfPresent(Int64.self, forKey: .beforeOrdinal); hasMore = try v.decode(Bool.self, forKey: .hasMore)
-        deferredTextParts = try v.decode([DeferredTextPart].self, forKey: .deferredTextParts)
-    }
-}
-
-nonisolated struct MacCanonicalTextRange: Decodable, Sendable {
-    let conversationID, messageID, partID: String; let offsetBytes, nextOffsetBytes, totalUTF8Bytes: UInt64; let text: String; let endOfContent: Bool
-    private enum CodingKeys: String, CodingKey {
-        case conversationID = "conversation_id", messageID = "message_id", partID = "part_id", text
-        case offsetBytes = "offset_bytes", nextOffsetBytes = "next_offset_bytes", totalUTF8Bytes = "total_utf8_bytes", endOfContent = "end_of_content"
+        case beforeOrdinal = "before_ordinal", hasMore = "has_more"
     }
 }
 
@@ -641,6 +468,8 @@ nonisolated struct MacPrepareRemoteSubmissionInput: Encodable, Sendable {
     let userMessageID, userPartID, userText: String; let userContentJSON: String?
     let assistantMessageID, assistantPartID: String; let contextCheckpointID: String?; let createdAtMs: Int64
     var queuedMessageID: String? = nil
+    var selectedExperts: [AppleMainExpertSelectionEntry]? = nil
+    var expertMentions: AppleExpertMentions? = nil
 }
 
 nonisolated final class MacApplicationPort:
@@ -906,20 +735,6 @@ nonisolated final class MacApplicationPort:
         return page
     }
 
-    /// Independent, read-only detail query. Never applies a projection event or receipt.
-    func readHistoricalPart(_ owner: MacCanonicalPartOwner, expectedConversationRevision: Int64) throws -> MacCanonicalConversationProjectionV1.HistoricalProjection? {
-        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(
-            rpc("read_historical_part", ["owner": owner, "expected_conversation_revision": expectedConversationRevision, "maximum_output_bytes": 32768])))
-        return try Self.decodeHistoricalPart(response, owner: owner, revision: expectedConversationRevision)
-    }
-
-    static func decodeHistoricalPart(_ response: Data, owner: MacCanonicalPartOwner, revision: Int64) throws -> MacCanonicalConversationProjectionV1.HistoricalProjection? {
-        guard response.count <= 32768 else { throw MacApplicationServiceError.invalidResponse }
-        let value = try Self.makeDecoder().decode(Optional<MacCanonicalConversationProjectionV1.HistoricalProjection>.self, from: response)
-        if let value { guard value.matches(owner: owner, revision: revision) else { throw MacApplicationServiceError.invalidResponse } }
-        return value
-    }
-
     func readConversationPartDerivation(_ owner: MacCanonicalPartOwner, expectedConversationRevision: Int64) throws -> MacStoredPartDerivation? {
         let record: MacStoredPartDerivation? = try executeRPC("read_conversation_part_derivation", [
             "owner": owner, "expected_conversation_revision": expectedConversationRevision
@@ -1000,25 +815,6 @@ nonisolated final class MacApplicationPort:
 
     func loadConversationProjectionPageV1(_ conversationID: String, offset: Int, limit: Int) throws -> MacCanonicalConversationProjectionV1 {
         try executeRPC("load_conversation_projection_page_v1", ["conversation_id": conversationID, "offset": offset, "limit": limit, "locale": ComposerCommand.locale])
-    }
-
-    func readConversationTextRange(
-        _ conversationID: String, messageID: String, partID: String,
-        offsetBytes: UInt64, limitBytes: Int = 32 * 1024,
-        cancellation: MacApplicationQueryCancellation? = nil
-    ) throws -> MacCanonicalTextRange {
-        guard (4...32 * 1024).contains(limitBytes) else { throw MacApplicationServiceError.invalidResponse }
-        let range: MacCanonicalTextRange = try executeRPC("read_conversation_text_range", [
-            "conversation_id": conversationID, "message_id": messageID, "part_id": partID,
-            "offset_bytes": offsetBytes, "limit_bytes": limitBytes
-        ], cancellation: cancellation)
-        guard range.conversationID == conversationID, range.messageID == messageID,
-              range.partID == partID, range.offsetBytes == offsetBytes else {
-            throw MacApplicationServiceError.invalidResponse
-        }
-        try Self.validateByteRange(offsetBytes: offsetBytes, nextOffsetBytes: range.nextOffsetBytes,
-            totalUTF8Bytes: range.totalUTF8Bytes, endOfContent: range.endOfContent, utf8Count: range.text.utf8.count, limitBytes: limitBytes)
-        return range
     }
 
     struct ActiveRunIdentity: Decodable, Sendable {
@@ -1104,41 +900,8 @@ nonisolated final class MacApplicationPort:
         try executeRPC("load_conversation_context_usage_v1", ["conversation_id": conversationID])
     }
 
-    /// Durable user control; a stopped parent process is not an ownership gate.
-    func requestOwnedTaskCancellation(conversationID: String, parentRunID: String, taskID: String) throws {
-        struct Receipt: Decodable { let parent_conversation_id, parent_run_id, task_id: String; let cancel_requested, terminal: Bool }
-        let result: Receipt = try execute(AppleDomainEnvelope(type: "runtime_task", command: rpc("request_owned_cancellation", [
-            "input": DynamicCommand(["parent_conversation_id": conversationID, "parent_run_id": parentRunID, "task_id": taskID]),
-            "now_ms": Int64(Date().timeIntervalSince1970 * 1_000)
-        ])))
-        guard result.parent_conversation_id == conversationID, result.parent_run_id == parentRunID,
-              result.task_id == taskID, result.cancel_requested || result.terminal else {
-            throw MacApplicationPortError.invalidResponse
-        }
-    }
-
-    func taskGuidanceTransport(path: String, payload: Data, conversationID: String, parentRunID: String, coreSessionID: String? = nil) throws -> Data {
-        let intent = try JSONDecoder().decode(AppleTaskGuidanceIntent.self, from: payload)
-        struct Projection: Decodable {
-            let conversation_id, core_session_id: String
-            let task_projection: AppleLocalTaskProjection
-        }
-        let projection: Projection = try executeRPC("load_conversation_task_projection_v1", [
-            "conversation_id": conversationID,
-            "locale": Locale.preferredLanguages.first ?? "en",
-        ])
-        let owned = try projection.task_projection.ownedTasks(for: conversationID)
-        guard projection.conversation_id == conversationID, coreSessionID == nil || projection.core_session_id == coreSessionID,
-              let task = owned.tasks[intent.taskId],
-              task.ownerSessionId == projection.core_session_id else {
-            throw AppleTaskGuidanceOutbox.Failure.invalidOwner
-        }
-        return try AppleTaskGuidanceCoreTransport.exchange(path: path, payload: payload,
-            conversationId: conversationID, parentRunId: parentRunID, parentTurnId: task.ownerTurnId) { command in
-                let value = try JSONDecoder().decode(MacCanonicalJSONValue.self, from: command)
-                let result: MacCanonicalJSONValue = try self.execute(value)
-                return try JSONEncoder().encode(result)
-            }
+    func stopTask(_ id: String) throws {
+        let _: MacCanonicalJSONValue = try executeRPC("orchestration_cancel", ["run_id": id, "locale": ComposerCommand.locale])
     }
 
     func inspectorProgress(_ conversationID: String) throws -> AppleInspectorProgress {

@@ -873,20 +873,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try executeBoolMutation(AppleConversationIDCommand(type: "delete_conversation", conversationID: id))
     }
 
-    func readHistoricalPart(owner: IOSHistoricalPartRequest.Owner, revision: Int64) throws -> IOSConversationProjectionV1.HistoricalProjection? {
-        try executeOptional(AppleDynamicRPCCommand(type: "read_historical_part", [
-            "owner": owner, "expected_conversation_revision": revision, "maximum_output_bytes": 32768
-        ]))
-    }
-
-    func readHistoricalOriginal(_ query: IOSHistoricalOriginalQuery) throws -> IOSHistoricalOriginalPage {
-        let page: IOSHistoricalOriginalPage = try executeQuery(query)
-        guard page.matches(query) else {
-            throw IOSApplicationRuntimeError.rejected(String(localized: "Historical content changed. Reopen its details."))
-        }
-        return page
-    }
-
     func submitUIInteraction(_ input: AppleUISubmission<AgentCoreJSONValue>) throws -> AppleUIInteractionReceipt<AgentCoreJSONValue> {
         try executeMutation(AppleUISubmitCommand(input: input),
             requestID: "ui-interaction:\(input.interaction.identity.owner.conversation_id):\(input.submission_id)")

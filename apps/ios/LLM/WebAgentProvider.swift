@@ -198,19 +198,11 @@ nonisolated public struct HostDeviceToolRequest: Identifiable, Sendable, Equatab
 }
 
 public enum WebAgentStreamEvent: Sendable {
-    case coreTurnTerminal(AgentCoreTurnTerminalEnvelope, trace: AgentTraceEvent?)
-    case coreTaskUpdated(AgentCoreTaskEventEnvelope)
-    case corePermissionProjectionUpdated(AgentCorePermissionProjection)
-    case coreMemoryRuntimeProjectionUpdated(AgentCoreJSONValue)
+    case coreTurnTerminal(AgentCoreTurnTerminalEnvelope)
     case contextUsageUpdated(HostAgentContextUsageProjection)
     case assistantJournalCommitted(AgentCoreJSONValue)
-    case assistantRunTerminalSealed(AgentCoreJSONValue)
     case submissionReceipt(AgentCoreJSONValue)
-    case trace(AgentTraceEvent)
-    case permissionRequest(HostAgentPermissionRequest, trace: AgentTraceEvent)
-    case delegatedPermissionRequest(HostAgentPermissionRequest)
-    case deviceToolRequest(HostDeviceToolRequest, trace: AgentTraceEvent?)
-    case externalSessionStarted(backendID: String, sessionID: String)
+    case deviceToolRequest(HostDeviceToolRequest)
     case v2SessionStarted(sessionId: String)
     case v2TextDelta(String)
     case v2StreamReset
@@ -279,8 +271,7 @@ nonisolated struct WebAgentTransportResponse: Sendable {
 nonisolated public struct WebAgentTaskProjectionEvent: Sendable {
     public let conversationId: String
     public let cursor: UInt64
-    public let projection: AgentCoreTaskProjection?
-    let items: [AppleHostTaskListItem]?
+    let items: [AppleHostTaskListItem]
 
     static func decode(_ frame: [String: Any], conversationID: String, after cursorFloor: UInt64) throws -> Self {
         struct Envelope: Decodable {
@@ -291,23 +282,11 @@ nonisolated public struct WebAgentTaskProjectionEvent: Sendable {
         let envelope = try AppleJSONCodec.decoder.decode(Envelope.self, from: JSONSerialization.data(withJSONObject: frame))
         guard let owner = envelope.conversationId ?? envelope.conversation_id, owner == conversationID,
               envelope.conversation_id.map({ $0 == owner }) != false, envelope.cursor >= cursorFloor,
-              let object = frame["taskProjection"] as? [String: Any] else {
+              let object = frame["taskProjection"] as? [String: Any],
+              let items = try AppleHostTaskListItem.decode(object, conversationID: owner) else {
             throw IOSApplicationRuntimeError.invalidResponse
         }
-        if let items = try AppleHostTaskListItem.decode(object, conversationID: owner) {
-            return Self(conversationId: owner, cursor: envelope.cursor, projection: nil, items: items)
-        }
-        let projection = try AppleJSONCodec.decoder.decode(AgentCoreTaskProjection.self, from: JSONSerialization.data(withJSONObject: object))
-        let coreOwners = Set(projection.tasks.values.map(\.ownerSessionId))
-        guard coreOwners.count <= 1,
-              object["session_id"].map({ value in
-                  guard let coreSession = value as? String else { return false }
-                  return coreOwners.isEmpty || coreOwners.contains(coreSession)
-              }) != false,
-              projection.tasks.allSatisfy({ $0.key == $0.value.id }) else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        return Self(conversationId: owner, cursor: envelope.cursor, projection: projection, items: nil)
+        return Self(conversationId: owner, cursor: envelope.cursor, items: items)
     }
 }
 
@@ -1034,31 +1013,6 @@ public struct WebAgentProvider: Sendable {
         try await postEncryptedConversationAction(conversationID: identity.conversation_id, subpath: "cancel", payload: try AppleRemoteCancellationRequest(identity: identity).object(), byteLimit: 64 * 1024)
     }
 
-    private func sendTaskData(path: String, data: Data, invalidError: Error) async throws -> Data {
-        guard let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw invalidError }
-        return try await submitHostTaskPayload(path: path, payload: payload)
-    }
-
-    public func cancelHostTask(conversationId: String, parentRunId: String, taskId: String) async throws -> AppleTaskCancellationReceipt {
-        guard let hostId = config.expectedHostId, !hostId.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
-        let intent = AppleTaskCancellationIntent(hostId: hostId, conversationId: conversationId, parentRunId: parentRunId, taskId: taskId)
-        return try await AppleTaskCancellationTransport.request(intent) { try await self.sendTaskData(path: $0, data: $1, invalidError: IOSApplicationRuntimeError.invalidResponse) }
-    }
-
-    public func submitHostTaskGuidance(conversationId: String, parentRunId: String, taskId: String, message: String) async throws -> AppleTaskGuidanceReceipt {
-        guard let hostId = config.expectedHostId else { throw AppleTaskGuidanceOutbox.Failure.invalidOwner }
-        return try await AppleTaskGuidanceOutbox.shared.submit(hostId: hostId, conversationId: conversationId, parentRunId: parentRunId, taskId: taskId, message: message) {
-            try await self.sendTaskData(path: $0, data: $1, invalidError: AppleTaskGuidanceOutbox.Failure.invalidReceipt)
-        }
-    }
-
-    public func recoverHostTaskGuidance(conversationId: String, parentRunId: String) async throws {
-        guard let hostId = config.expectedHostId else { throw AppleTaskGuidanceOutbox.Failure.invalidOwner }
-        try await AppleTaskGuidanceOutbox.shared.recover(hostId: hostId, conversationId: conversationId, parentRunId: parentRunId) {
-            try await self.sendTaskData(path: $0, data: $1, invalidError: AppleTaskGuidanceOutbox.Failure.invalidReceipt)
-        }
-    }
-
     public func taskProjectionEvents(conversationId: String, afterCursor: UInt64, expectedSourceStoreEpoch: String? = nil) -> AsyncThrowingStream<WebAgentTaskProjectionEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -1086,13 +1040,6 @@ public struct WebAgentProvider: Sendable {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
-    }
-
-    private func submitHostTaskPayload(path: String, payload: [String: Any]) async throws -> Data {
-        try Self.requireAllowedTransport(config.baseURL)
-        let ep = endpoint()
-        let decoded = try await AppleRemoteHostHTTP.sendJSONObject(endpoint: ep, url: ep.url(path: path), method: "POST", jsonBody: payload, encryptBody: true)
-        return try JSONSerialization.data(withJSONObject: decoded)
     }
 
     public func submitDeviceToolResult(_ payload: [String: Any]) async throws {
@@ -1184,16 +1131,15 @@ public struct WebAgentProvider: Sendable {
         try await outbox.discard(hostID: source, conversationID: conversationID)
     }
 
-    func taskChildWindow(_ query: AppleTaskChildWindowRequest) async throws -> IOSConversationProjectionWindowV1 {
+    /// One page of any conversation of the paired computer, such as the one of a task.
+    func conversationWindow(id: String, beforeOrdinal: Int64?, limit: Int) async throws -> IOSConversationProjectionWindowV1 {
         guard let expectedHostId = config.expectedHostId, !expectedHostId.isEmpty else {
             throw IOSApplicationRuntimeError.rejected("Journal requires a paired authenticated Host")
         }
-        guard case .object(var fields) = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self,
-            from: AppleJSONCodec.encoder.encode(query)) else { throw IOSApplicationRuntimeError.invalidResponse }
-        fields["expected_host_id"] = .string(expectedHostId)
-        fields["operation"] = .string("task_child_window")
-        return try await pairedReadRequest(AgentCoreJSONValue.object(fields), path: "chat/conversations/\(query.destination.parentConversationID)/messages",
-            responseByteLimit: 4 * 1024 * 1024)
+        return try await pairedReadRequest(AgentCoreJSONValue.object([
+            "operation": .string("window"), "expected_host_id": .string(expectedHostId),
+            "before_ordinal": beforeOrdinal.map(AgentCoreJSONValue.signedInteger) ?? .null, "limit": .signedInteger(Int64(limit)),
+        ]), path: "chat/conversations/\(id)/messages", responseByteLimit: 4 * 1024 * 1024)
     }
 
     private func readJournalCommand(_ command: AgentCoreJSONValue,
@@ -1222,7 +1168,7 @@ public struct WebAgentProvider: Sendable {
         return try await pairedReadRequest(AgentCoreJSONValue.object(fields), path: "chat/conversations/\(owner.conversation_id)/messages")
     }
 
-    func taskChildJournalContent(at cursor: IOSAssistantJournalCursor) async throws -> IOSJournalMessageContent {
+    func journalContent(at cursor: IOSAssistantJournalCursor) async throws -> IOSJournalMessageContent {
         let reader = IOSAssistantJournalReader(transport: { command in
             try await self.readJournalCommand(command, owner: cursor.identity)
         })
@@ -1768,19 +1714,12 @@ public struct WebAgentProvider: Sendable {
     nonisolated public static func parseSSEObject(_ object: [String: Any]) -> WebAgentStreamEvent? {
         let type = object["type"] as? String
         if type == "submission_receipt", let receipt = object["receipt"] as? [String: Any], let value = coreJSONValue(from: receipt) { return .submissionReceipt(value) }
-        if type == "assistant_journal_committed_v1" || type == "assistant_run_terminal_committed_v1" {
-            guard let value = coreJSONValue(from: object) else { return .error("Invalid assistant journal notification") }
-            return type == "assistant_journal_committed_v1" ? .assistantJournalCommitted(value) : .assistantRunTerminalSealed(value)
-        }
-        if type == "external_session_started" {
-            let backendID = (object["backend_id"] as? String ?? object["execution_backend"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let sessionID = (object["session_id"] as? String ?? object["external_session_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !backendID.isEmpty, !sessionID.isEmpty else { return .error("Agent Host protocol violation: malformed external session event") }
-            return .externalSessionStarted(backendID: backendID, sessionID: sessionID)
+        if type == "assistant_journal_committed_v1" {
+            return coreJSONValue(from: object).map(WebAgentStreamEvent.assistantJournalCommitted) ?? .error("Invalid assistant journal notification")
         }
         if let type, ["turn_completed", "turn_failed", "turn_cancelled"].contains(type), object["protocol_version"] as? Int == 1, object["event"] == nil,
            let terminal = AgentCoreTurnTerminalEnvelope.decodeHost(from: object) {
-            return .coreTurnTerminal(terminal, trace: AgentTraceAdapter.decodeNestedTrace(from: object))
+            return .coreTurnTerminal(terminal)
         }
         if let v2 = AppleV2StreamEventPayload.decode(object) {
             switch v2 {
@@ -1805,75 +1744,20 @@ public struct WebAgentProvider: Sendable {
             }
         }
         switch type {
-        case "core_task_updated":
-            guard let value = coreJSONValue(from: object), let envelope = AgentCoreTaskEventEnvelope.decodeHost(from: value) else {
-                return .error("Agent Host protocol violation: malformed Core task projection")
-            }
-            return .coreTaskUpdated(envelope)
-        case "core_skill_runtime_updated", "core_capabilities_activated", "status_notice", "expert_reply":
-            return nil
-        case "core_permission_projection_updated":
-            guard let p = object["permission_projection"], JSONSerialization.isValidJSONObject(p),
-                  let data = try? JSONSerialization.data(withJSONObject: p),
-                  let value = try? AppleJSONCodec.decoder.decode(AgentCorePermissionProjection.self, from: data) else {
-                return .error("Agent Host protocol violation: malformed Core permission projection")
-            }
-            return .corePermissionProjectionUpdated(value)
-        case "core_memory_runtime_projection_updated":
-            guard let p = object["memory_runtime_projection"], let value = coreJSONValue(from: p) else {
-                return .error("Agent Host protocol violation: malformed Core memory runtime projection")
-            }
-            return .coreMemoryRuntimeProjectionUpdated(value)
         case "context_usage":
             guard object["protocol_version"] as? Int == 1, let data = try? JSONSerialization.data(withJSONObject: object),
                   let projection = try? AppleJSONCodec.decoder.decode(HostAgentContextUsageProjection.self, from: data) else {
                 return .error("Agent Host protocol violation: malformed context usage projection")
             }
             return .contextUsageUpdated(projection)
-        case "status":
-            let detail = (object["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if detail == "external_session_started" {
-                let backendID = (object["title"] as? String ?? object["backend_id"] as? String ?? object["execution_backend"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let sessionID = (object["text"] as? String ?? object["external_session_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                return (!backendID.isEmpty && !sessionID.isEmpty) ? .externalSessionStarted(backendID: backendID, sessionID: sessionID) : nil
-            }
-            if detail == "context_usage_committed", let data = try? JSONSerialization.data(withJSONObject: object),
-               let projection = try? AppleJSONCodec.decoder.decode(HostAgentContextUsageProjection.self, from: data) {
-                return .contextUsageUpdated(projection)
-            }
-            return nil
         case "error":
             if let code = (object["reason_code"] ?? object["code"]) as? String, AppleMainExpertDispatchRejection(rawValue: code) != nil { return .error(code) }
             if let msg = (object["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty { return .error(msg) }
             return .error("Agent Host returned an unspecified transport error")
-        default: break
-        }
-        if type == "permission_request", let task = object["task_id"] as? String, !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard object["protocol_version"] as? Int == hostPermissionProtocolVersion, let request = permissionRequest(from: object) else {
-                return .error("Invalid delegated permission challenge")
-            }
-            return .delegatedPermissionRequest(request)
-        }
-        // A v2 device request has its own authenticated envelope. Its compact
-        // trace is not a full AgentTraceEvent and must not gate dispatch.
-        if type == "device_tool_request" {
-            guard let request = deviceToolRequest(from: object) else {
-                return .error(String(localized: "chat.access.denied"))
-            }
-            return .deviceToolRequest(request, trace: AgentTraceAdapter.decodeNestedTrace(from: object))
-        }
-        guard let trace = AgentTraceAdapter.decodeNestedTrace(from: object) else {
-            if let type, !type.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               type != "permission_request", object["protocol_version"] == nil { return nil }
-            return .error("Agent Host protocol violation: event is missing Core Trace")
-        }
-        switch type {
-        case "permission_request":
-            guard object["protocol_version"] as? Int == hostPermissionProtocolVersion else { return .error("Unsupported host permission protocol version") }
-            guard let request = permissionRequest(from: object) else { return .error("Invalid permission instruction metadata") }
-            return .permissionRequest(request, trace: trace)
-        default:
-            return .trace(trace)
+        case "device_tool_request":
+            return deviceToolRequest(from: object).map(WebAgentStreamEvent.deviceToolRequest) ?? .error(String(localized: "chat.access.denied"))
+        // An event of a newer computer that this phone does not know.
+        default: return nil
         }
     }
 

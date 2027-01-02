@@ -70,140 +70,6 @@ struct MacWorkspaceNavigationActions {
     }
 }
 
-@MainActor
-struct MacDeferredTextReader: View {
-    private struct Request: Hashable {
-        var partIndex = 0
-        var offset: UInt64 = 0
-        var retry = 0
-    }
-
-    let content: MacDeferredMessageContent
-    var store: MacApplicationPort = .shared
-    var onPageLoaded: ((MacCanonicalTextRange) -> Void)? = nil
-    @Environment(\.dismiss) private var dismiss
-    @State private var request = Request()
-    @State private var previous: [Request] = []
-    @State private var readModel = MacOriginalTextReadModel()
-    private var page: MacCanonicalTextRange? { readModel.page }
-    private var failed: Bool { readModel.failed }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("history.reader.title", tableName: "Chat")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    readModel.invalidate()
-                    dismiss()
-                } label: { Text("history.reader.close", tableName: "Chat") }
-                .keyboardShortcut(.cancelAction)
-            }
-            .padding(20)
-            Divider()
-            Group {
-                if let page {
-                    // Range loading bounds storage work; native text storage
-                    // also bounds layout work to the viewport. A single SwiftUI
-                    // Text still measures the entire multilingual page on every
-                    // size proposal and can stall navigation for minutes.
-                    MacSelectableResponseText(text: page.text)
-                    .id(request)
-                    .accessibilityIdentifier("chat.deferredText.page")
-                } else if failed {
-                    VStack(spacing: 12) {
-                        Text("history.reader.failure", tableName: "Chat")
-                        Button {
-                            readModel.invalidate()
-                            request.retry += 1
-                        } label: { Text("history.reader.retry", tableName: "Chat") }
-                    }
-                } else { ProgressView() }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            HStack(spacing: 12) {
-                Button {
-                    readModel.invalidate()
-                    previous.removeAll()
-                    request = Request()
-                } label: { Text("history.reader.start", tableName: "Chat") }
-                .disabled(request.partIndex == 0 && request.offset == 0)
-                .accessibilityIdentifier("chat.deferredText.start")
-                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-                Button {
-                    if let prior = previous.popLast() {
-                        readModel.invalidate()
-                        request = prior
-                    }
-                } label: { Text("history.reader.previous", tableName: "Chat") }
-                .disabled(previous.isEmpty)
-                .accessibilityIdentifier("chat.deferredText.previous")
-                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-                Spacer()
-                if let page {
-                    let progress = page.totalUTF8Bytes > 0
-                        ? min(100, max(1, Int((Double(page.nextOffsetBytes) / Double(page.totalUTF8Bytes)) * 100.0))) : 100
-                    Text(verbatim: "#\(previous.count + 1) · \(progress)%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Button { advance() } label: { Text("history.reader.next", tableName: "Chat") }
-                .disabled(page == nil || (page?.endOfContent == true && request.partIndex + 1 >= content.parts.count))
-                .accessibilityIdentifier("chat.deferredText.next")
-                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-            }
-            .padding(20)
-        }
-        .frame(minWidth: 560, idealWidth: 760, minHeight: 420, idealHeight: 600)
-        .background(MacDesignColor.canvas)
-        .task(id: request) { await load() }
-        .onDisappear { readModel.invalidate() }
-    }
-
-    private func advance() {
-        guard let page else { return }
-        readModel.invalidate()
-        previous.append(request)
-        // Navigation metadata is bounded too; older pages remain reachable from Start.
-        if previous.count > 64 { previous.removeFirst() }
-        if page.endOfContent {
-            request = Request(partIndex: request.partIndex + 1)
-        } else { request = Request(partIndex: request.partIndex, offset: page.nextOffsetBytes) }
-    }
-
-    private func load() async {
-        guard content.parts.indices.contains(request.partIndex) else {
-            readModel.rejectInvalidSelection()
-            return
-        }
-        let requested = request
-        let reference = content.parts[requested.partIndex]
-        let conversationID = content.conversationID
-        let reader = store
-        let input = MacOriginalTextReadModel.Request(conversationID: conversationID,
-            reference: reference, offsetBytes: requested.offset)
-        let result = await readModel.load(input) { input, cancellation in
-            let task = Task.detached(priority: .userInitiated) {
-                try Task.checkCancellation()
-                return try reader.readConversationTextRange(input.conversationID,
-                    messageID: input.reference.messageID, partID: input.reference.partID,
-                    offsetBytes: input.offsetBytes, cancellation: cancellation)
-            }
-            return try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                cancellation.cancel()
-                task.cancel()
-            }
-        }
-        guard !Task.isCancelled, request == requested, readModel.selection == input,
-              let result else { return }
-        onPageLoaded?(result)
-    }
-}
-
 enum MacWorkspaceLayoutMode: Equatable {
     case threeColumn
     case inspectorOverlay
@@ -1472,11 +1338,11 @@ struct MacChatWorkspaceView: View {
                 .background(MacDesignColor.canvas)
             }
         case .automationConversation(let cid, let title):
-            MacAutomationSessionTabView(
+            MacConversationTabView(
                 conversationID: cid,
                 fallbackTitle: title,
                 history: previewRepository.makeWindowModel(),
-                onBackToAutomations: {
+                onBack: {
                     activePeerTab = nil
                     navigationActions.navigate(to: .automations)
                 },
@@ -1488,6 +1354,12 @@ struct MacChatWorkspaceView: View {
                 }
             )
             .id(cid)
+        case .task(let task):
+            MacTaskTab(model: model, task: task) {
+                closeWorkspacePeerTab(tab)
+                navigationActions.selectConversation(task.parentID)
+            }
+            .id(task)
         }
     }
 
@@ -1506,6 +1378,8 @@ struct MacChatWorkspaceView: View {
             openWorkspacePeerTab(.deviceTasks)
         case .automationConversation(let id, let title):
             openWorkspacePeerTab(.automationConversation(id: id, title: title))
+        case .task(let task):
+            openWorkspacePeerTab(.task(task))
         }
     }
 

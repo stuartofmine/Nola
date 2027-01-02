@@ -626,7 +626,7 @@ struct MacModelTestView: View {
                 cancellationCoordinator.finish(conversationID: request.conversationID)
                 guard runGeneration == generation else { return }
                 if let journalReference {
-                    response = try await MacJournalTextRead.markdown(journalReference, historicalFallback: "")
+                    response = try await MacJournalTextRead.markdown(journalReference)
                 }
                 guard runGeneration == generation else { return }
                 totalDuration = Date().timeIntervalSince(start)

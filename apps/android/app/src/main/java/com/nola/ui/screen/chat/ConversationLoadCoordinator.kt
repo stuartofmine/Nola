@@ -1,7 +1,6 @@
 package com.nola.ui.screen.chat
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,14 +9,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Owns request generations and the optional history lookup tied to a conversation load.
+ * Owns the request generations of a conversation load.
  *
  * Input: a new load/invalidation signal and a candidate request generation.
  * Output: monotonically increasing generations and an authoritative commit decision.
  */
 internal class ConversationLoadCoordinator {
     private var generation: Long = 0
-    private var compactionSourceLookup: Job? = null
 
     // A row being opened is already the selection for the directory, even
     // while its history is still loading. Only the progress indicator waits.
@@ -29,11 +27,6 @@ internal class ConversationLoadCoordinator {
     private val pending = MutableStateFlow<Opening?>(null)
     val opening = pending.asStateFlow()
     private var progress: Job? = null
-
-    fun beginRequest(): Long {
-        cancelCompactionLookup()
-        return invalidate()
-    }
 
     fun trackOpening(scope: CoroutineScope, request: Long, id: String) {
         if (!isCurrent(request)) return
@@ -84,19 +77,4 @@ internal class ConversationLoadCoordinator {
             requestedGeneration = requestedGeneration,
             currentGeneration = generation,
         )
-
-    fun startCompactionLookup(
-        scope: CoroutineScope,
-        block: suspend CoroutineScope.() -> Unit,
-    ) {
-        compactionSourceLookup?.cancel()
-        val job = scope.launch(start = CoroutineStart.LAZY, block = block)
-        compactionSourceLookup = job
-        job.start()
-    }
-
-    fun cancelCompactionLookup() {
-        compactionSourceLookup?.cancel()
-        compactionSourceLookup = null
-    }
 }

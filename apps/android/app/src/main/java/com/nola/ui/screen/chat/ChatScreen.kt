@@ -180,10 +180,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
-import com.nola.core.AgentCoreTaskGuidanceQueue
-import com.nola.core.AgentCoreTaskHandle
-import com.nola.core.AgentCoreTaskKind
-import com.nola.core.AgentCoreTaskState
 import com.nola.core.AndroidAgentPermissionAction
 import com.nola.core.IntelligenceEvent
 import com.nola.core.IntelligenceIngestRequest
@@ -191,7 +187,6 @@ import com.nola.core.IntelligenceMemoryCandidate
 import com.nola.core.IntelligenceTaskOutcome
 import com.nola.core.PersonalIntelligenceCore
 import com.nola.data.health.AndroidHealthDataSource
-import com.nola.domain.model.AnswerSource
 import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.model.ConversationTitlePresentationPolicy
@@ -199,9 +194,7 @@ import com.nola.domain.model.HostAgentToolEvent
 import com.nola.domain.model.ModelInfo
 import com.nola.domain.model.ProcessingState
 import com.nola.domain.model.decodeAgentThinkingFromMeta
-import com.nola.domain.model.decodeAnswerSourcesFromMeta
 import com.nola.domain.model.decodeHostToolEventsFromMeta
-import com.nola.domain.projection.CompactionSourceNavigator
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.ui.components.HostToolCard
 import com.nola.ui.components.NolaAlertDialog
@@ -744,7 +737,7 @@ internal fun ChatScreen(
         var target by remember(owner, ref) { mutableStateOf<ExpertHistoryTarget?>(null) }
         var description by remember(owner, ref) { mutableStateOf(ref.member?.description.orEmpty()) }
         LaunchedEffect(owner, ref) {
-            if (owner != null && ref.member != null) {
+            if (owner != null) {
                 val result = try { viewModel.namedExpertHistory(owner, ref) }
                 catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
@@ -766,7 +759,7 @@ internal fun ChatScreen(
     val selectedExpertIds = inlineMentions.map { it.agentId }.toSet()
     val pickerMembers by viewModel.pickerMembers.collectAsStateWithLifecycle()
     var editor by remember(composerDraft) { mutableStateOf(TextFieldValue(inputText, TextRange((composerDraft.caret ?: inputText.length).coerceIn(0, inputText.length)))) }
-    val quoteMessage: ((String) -> Unit)? = if (state.expertContextOwner == null && state.taskChildOwner == null) { quotedText ->
+    val quoteMessage: ((String) -> Unit)? = if (state.expertContextOwner == null) { quotedText ->
         if (canMutateDraft()) {
             val snippet = quotedText.trim().take(240).let { s -> if (quotedText.trim().length > 240) "$s…" else s }
             val blockquote = snippet.lines().joinToString("\n") { "> $it" } + "\n\n"
@@ -909,7 +902,7 @@ internal fun ChatScreen(
         }
         if (command == ComposerCommand.btw) {
             if (owner.conversationId != state.conversationId || editorValue.composition != null ||
-                owner.taskChildOwner != null || owner.expertContextOwner != null || hasQueueExtras() ||
+                owner.expertContextOwner != null || hasQueueExtras() ||
                 !presentationReady || handoff?.blocked != false || (showConversations && !dualPane)) return true
             // Reopen an in-flight question without consuming the next one.
             if (continuity.side.value?.let { it.pending || it.promoting } == true) {
@@ -1383,7 +1376,7 @@ internal fun ChatScreen(
                         state = state, load = viewModel::loadConversationProgress, pendingControl = viewModel::pendingGoalControl,
                         submitControl = viewModel::submitGoalControl, onClose = { initialGoalObjective = ""; inspector = null },
                         discardControl = viewModel::discardPendingGoalControl, initialObjective = initialGoalObjective,
-                        controlDispatch = viewModel::controlDispatch,
+                        controlDispatch = viewModel::controlDispatch, loadTask = viewModel::loadTaskConversation,
                         expertChildren = { convId ->
                             key(convId, state.executionHostBinding) {
                                 ExpertChildTree(convId, load = { viewModel.loadExpertChildren(convId, it) }, onOpen = { expertHistoryTarget = it })
@@ -1901,7 +1894,7 @@ internal fun ChatScreen(
                             )
                         }
                     }
-                    val ownConversation = state.conversationId != null && state.taskChildOwner == null && state.expertContextOwner == null
+                    val ownConversation = state.conversationId != null && state.expertContextOwner == null
                     if (ownConversation || handoff?.held != true) ChatMenuDivider()
                     if (ownConversation) {
                         Item(R.string.chat_btw_title, NolaIcons.Chat, "chat.btw.menu", presentationReady) { dismissNavigationKeyboard(); conversationTools.ask("") }
@@ -2159,7 +2152,7 @@ internal fun ChatScreen(
                 }
                 else -> viewModel::beginMessageEdit
             },
-            onRegenerateAssistantMessage = if (state.expertContextOwner == null && state.taskChildOwner == null) { assistantMsg ->
+            onRegenerateAssistantMessage = if (state.expertContextOwner == null) { assistantMsg ->
                 val idx = state.messages.indexOfFirst { it.id == assistantMsg.id }
                 // Never skip over an attachment-only question to regenerate an earlier turn.
                 val precedingUser = if (idx > 0) {
@@ -2189,7 +2182,7 @@ internal fun ChatScreen(
             } },
             modifier = Modifier.fillMaxSize(),
             onSuggestion = { prompt ->
-                if (canMutateDraft() && state.expertContextOwner == null && state.taskChildOwner == null) {
+                if (canMutateDraft() && state.expertContextOwner == null) {
                     composerDraft.insertSuggestion(prompt)
                     editor = TextFieldValue(composerDraft.text.value, TextRange(composerDraft.text.value.length))
                     composerDraft.caret = editor.selection.end
@@ -2216,7 +2209,7 @@ internal fun ChatScreen(
             onDismissV2CompactionSummary = viewModel::dismissV2CompactionSummary,
             editingCurrentDraft = composerDraft.hasComposerContent,
             onEditAndRetry = if (state.error != null && draftWritable && !state.processingState.isGenerating &&
-                state.expertContextOwner == null && state.taskChildOwner == null &&
+                state.expertContextOwner == null &&
                 (composerDraft.hasComposerContent || retryMessage != null)) {
                 {
                     if (canMutateDraft() && viewModel.dismissError(state)) {
@@ -2245,11 +2238,6 @@ internal fun ChatScreen(
                 { viewModel.recheckHostTurn(id) }
             } else null,
             onStopHost = stopHostRun,
-            onCompactionSourceRequested = viewModel::locateCompactionSource,
-            onCompactionSourceConsumed = viewModel::consumeCompactionSourceTarget,
-            onCancelTask = { taskId -> viewModel.cancelAgentTask(viewModel.composerDrafts.ownerKey(state.conversationId), taskId) },
-            loadTaskDetail = viewModel::loadTaskChildDetail,
-            onSendTaskGuidance = { taskId, message -> viewModel.sendAgentTaskGuidance(viewModel.composerDrafts.ownerKey(state.conversationId), taskId, message).await() },
             scrollToMessageId = pendingScrollToMessageId,
             onScrollToMessageConsumed = { pendingScrollToMessageId = null },
             scrollToBottomNonce = scrollToBottomNonce,
@@ -2400,10 +2388,6 @@ internal fun ChatScreen(
             if (state.expertContextOwner != null) {
                 Text(stringResource(R.string.expert_child_read_only), Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 state.expertContextParentId?.let { parent -> TextButton(onClick = { viewModel.loadConversation(parent) }) { Text(stringResource(R.string.chat_task_return_parent)) } }
-            } else if (state.taskChildOwner != null) {
-                TextButton(onClick = { state.taskChildOwner?.let { viewModel.loadConversation(it.parentConversationId) } }) {
-                    Text(stringResource(R.string.chat_task_return_parent))
-                }
             } else key(composerDraft) {
                 val queueScope = rememberCoroutineScope()
                 if (disconnected) {
@@ -2496,9 +2480,7 @@ internal fun ChatScreen(
                                 leading = { Icon(painterResource(R.drawable.nola_folder), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp)) },
                             )
                         }
-                        val dispatched = remember(state.hostTaskList, state.coreTaskProjection) {
-                            openDispatch((state.hostTaskList?.projection ?: state.coreTaskProjection).orderedTasks)
-                        }
+                        val dispatched = remember(state.hostTaskList) { openDispatch(state.hostTaskList?.tasks.orEmpty()) }
                         if (dispatched != null) {
                             val title = stringResource(R.string.dispatch_title)
                             ComposerToolbarPill(
@@ -2871,11 +2853,6 @@ internal fun ChatTranscript(
     onRefreshHost: (() -> Unit)? = null,
     onStopHost: (() -> Unit)? = null,
     onEarlierHistory: (suspend () -> Unit)? = null,
-    onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit = {},
-    onCompactionSourceConsumed: (Long) -> Unit = {},
-    onCancelTask: (String) -> Unit = {},
-    loadTaskDetail: (suspend (AgentCoreTaskHandle, String, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)? = null,
-    onSendTaskGuidance: suspend (String, String) -> Boolean = { _, _ -> false },
     onResendEditedMessage: ((ConversationMessage) -> Unit)? = null,
     onRegenerateAssistantMessage: ((ConversationMessage) -> Unit)? = null,
     onQuoteMessage: ((String) -> Unit)? = null,
@@ -2900,12 +2877,6 @@ internal fun ChatTranscript(
     LaunchedEffect(currentTimelineIds) {
         if (knownTimelineIds != currentTimelineIds) knownTimelineIds = currentTimelineIds
     }
-    // orderedRuns/orderedTasks materialize their full projection. Build the
-    // owner index once per authoritative projection so each visible message
-    // does an O(1) lookup while answer text is streaming.
-    val taskHandlesById = remember(state.coreTaskProjection) {
-        state.coreTaskProjection.orderedTasks.associateBy { it.id }
-    }
     val showEarlierHistory = onEarlierHistory != null && state.hasMoreHistory && state.historyBeforeOrdinal != null
     val rows = TranscriptLayout(state, timelineMessages.size, showEarlierHistory, uiSurfaceFailure != null)
     // Keep LazyListState stable across the empty -> first-message transition so sending
@@ -2924,9 +2895,7 @@ internal fun ChatTranscript(
     LaunchedEffect(owner, openingConversation, timelineMessages.isNotEmpty()) {
         if (!hydratedInitialTail && !openingConversation && timelineMessages.isNotEmpty()) {
             hydratedInitialTail = true
-            if (followsLatest && !userScrollSession && !reviewingPermission &&
-                scrollToMessageId == null && state.compactionSourceTargetId == null
-            ) listState.scrollToItem(rows.tailIndex)
+            if (followsLatest && !userScrollSession && !reviewingPermission && scrollToMessageId == null) listState.scrollToItem(rows.tailIndex)
         }
     }
     val density = LocalDensity.current
@@ -2939,8 +2908,7 @@ internal fun ChatTranscript(
     val historyScope = key(listState) { rememberCoroutineScope() }
     var loadingEarlier by remember(listState) { mutableStateOf(false) }
     var pendingAnchor by remember(listState) { mutableStateOf<ChatTimelineMotionPolicy.ItemKey?>(null) }
-    val canLoadEarlier = showEarlierHistory && !openingConversation && !state.processingState.isGenerating &&
-        state.compactionSourceStatus != CompactionSourceStatus.Loading
+    val canLoadEarlier = showEarlierHistory && !openingConversation && !state.processingState.isGenerating
     val loadEarlier by rememberUpdatedState<() -> Unit> {
         if (canLoadEarlier && !loadingEarlier) {
             followsLatest = false
@@ -3072,20 +3040,6 @@ internal fun ChatTranscript(
         }
     }
 
-    LaunchedEffect(
-        state.compactionSourceRequest,
-        state.compactionSourceTargetId,
-        timelineMessages.size,
-    ) {
-        val target = state.compactionSourceTargetId ?: return@LaunchedEffect
-        val index = timelineMessages.indexOfFirst { it.id == target }
-        if (index < 0) return@LaunchedEffect
-        followsLatest = false
-        val targetIndex = rows.headerCount + index
-        listState.animateScrollToItem(targetIndex)
-        onCompactionSourceConsumed(state.compactionSourceRequest)
-    }
-
     // A card that has been answered folds away where it stood. The page does not jump by its height.
     val waitingCard: Any? = rows.host ?: rows.local ?: rows.question
     val lastCard = remember(owner) { arrayOfNulls<Any>(1) }
@@ -3138,8 +3092,7 @@ internal fun ChatTranscript(
     val hasPendingPermission by rememberUpdatedState(
         state.hostPermissionQueue.isNotEmpty() || state.agentPermissionAction != null
     )
-    LaunchedEffect(listState, state.compactionSourceStatus, live, rows.endsWithQuestion, hasPendingPermission) {
-        if (state.compactionSourceStatus == CompactionSourceStatus.Loading) return@LaunchedEffect
+    LaunchedEffect(listState, live, rows.endsWithQuestion, hasPendingPermission) {
         fun shouldFollow() = followsLatest && !holdingReply && !userScrollSession && !reviewingPermission &&
             !listState.isScrollInProgress && listState.canScrollForward &&
             (moves || rows.endsWithQuestion || hasPendingPermission)
@@ -3230,24 +3183,6 @@ internal fun ChatTranscript(
                 }
             }
 
-            if (state.compactionSourceStatus != CompactionSourceStatus.Idle) {
-                item(key = "compaction-source-status", contentType = "status") {
-                    Text(
-                        text = stringResource(
-                            when (state.compactionSourceStatus) {
-                                CompactionSourceStatus.Loading -> R.string.compaction_source_loading
-                                CompactionSourceStatus.Unavailable -> R.string.compaction_source_unavailable
-                                CompactionSourceStatus.Failed -> R.string.compaction_source_failed
-                                CompactionSourceStatus.Idle -> R.string.compaction_source_loading
-                            },
-                        ),
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
             rows.rejected?.let { receipt ->
                 item(key = "rejected-ui-action-${receipt.identity.submissionId}", contentType = "rejected_ui_action") {
                     Column(Modifier.padding(16.dp).testTag("chat.uiAction.rejected")) {
@@ -3315,19 +3250,11 @@ internal fun ChatTranscript(
                 } else {
                     Modifier.fillMaxWidth()
                 }
-                val ownerTurnId = if (isActiveResponse) {
-                    state.activeTurnId
-                } else {
-                    message.meta?.get(AGENT_CORE_TURN_ID_META_KEY)
-                }
                 Box(
                     modifier = entranceModifier,
                     contentAlignment = Alignment.TopCenter
                 ) {
                     Column(Modifier.widthIn(max = ChatColumnMaxWidth)) {
-                    val taskHandlesForMessage = remember(state.coreTaskProjection.sessionId, message.canonicalParts, taskHandlesById) {
-                        canonicalTaskHandles(state.coreTaskProjection.sessionId, message.canonicalParts, taskHandlesById)
-                    }
                     val onRegenerateForMessage: (() -> Unit)? = if (message.role == com.nola.domain.model.ChatRole.assistant &&
                         !isActiveResponse && !state.processingState.blocksInput &&
                         message.id == lastAssistantMessageId &&
@@ -3365,17 +3292,10 @@ internal fun ChatTranscript(
                         thinkingFinished = live?.thinkingFinished ?: state.thinkingFinished,
                         liveToolEvents = if (isActiveResponse) live?.activeToolEvents ?: state.toolEvents else emptyList(),
                         toolInteraction = if (isActiveResponse) state.toolInteraction else null,
-                        liveAnswerSources = if (isActiveResponse) state.answerSources else emptyList(),
-                        taskHandles = taskHandlesForMessage,
-                        taskGuidance = state.coreTaskProjection.guidance,
                         conversationId = state.conversationId,
                         botName = activeBot?.botName,
                         botAvatarColor = activeBot?.botAvatarColor,
                         botAvatarImage = activeBot?.botAvatarImage,
-                        onCancelTask = onCancelTask,
-                        loadTaskDetail = loadTaskDetail,
-                        onSendTaskGuidance = onSendTaskGuidance,
-                        onCompactionSourceRequested = onCompactionSourceRequested,
                         onMessageActions = onMessageActions?.let { show -> { show(message) } },
                         onResendEditedMessage = onResendEditedMessage,
                         onRegenerate = onRegenerateForMessage,
@@ -3422,9 +3342,7 @@ internal fun ChatTranscript(
             }
 
             rows.host?.let { request ->
-                val taskAttribution = request.taskId?.let { taskId ->
-                    state.coreTaskProjection.tasks[taskId]?.lineage?.title?.takeIf { it.isNotBlank() } ?: taskId
-                }
+                val taskAttribution = request.taskId?.let { id -> state.hostTaskList?.tasks?.firstOrNull { it.id == id }?.displayTitle }
                 item(key = "host_permission_${request.id}", contentType = "host_permission") {
                     HostPermissionCard(
                         request = request,
@@ -4529,14 +4447,7 @@ fun MessageBubble(
     isCompactingContext: Boolean = false,
     thinking: String = "",
     liveToolEvents: List<HostAgentToolEvent> = emptyList(),
-    liveAnswerSources: List<AnswerSource> = emptyList(),
-    taskHandles: List<AgentCoreTaskHandle> = emptyList(),
-    taskGuidance: Map<String, AgentCoreTaskGuidanceQueue> = emptyMap(),
     conversationId: String? = null,
-    onCancelTask: (String) -> Unit = {},
-    loadTaskDetail: (suspend (AgentCoreTaskHandle, String, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)? = null,
-    onSendTaskGuidance: suspend (String, String) -> Boolean = { _, _ -> false },
-    onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit = {},
     onMessageActions: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(horizontal = nolaPageGutter(), vertical = 6.dp),
     isConversationGenerating: Boolean = false,
@@ -4565,40 +4476,21 @@ fun MessageBubble(
         isActiveResponse && liveToolEvents.isNotEmpty() -> liveToolEvents
         else -> remember(message.meta) { decodeHostToolEventsFromMeta(message.meta) }
     }
-    val hasCanonicalSources = message.canonicalParts.any {
-        it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation || it is ConversationProjectionV1.Part.Attachment
-    }
     val openOriginal = LocalOpenOriginal.current
     val attachments = remember(message.id, message.role, message.meta, message.canonicalParts) {
         message.userAttachments()
     }
-    val archivedAnswerSources = remember(message.role, message.meta) {
-        if (isUser) emptyList() else decodeAnswerSourcesFromMeta(message.meta)
-    }
-    val answerSources = when {
-        isUser -> emptyList()
-        isActiveResponse -> liveAnswerSources
-        else -> archivedAnswerSources
-    }
     val messageState = message.meta?.get(com.nola.domain.projection.CONVERSATION_SURFACE_MESSAGE_STATE_META_KEY)
-    val presentation = remember(message.role, message.canonicalParts, message.historicalParts, message.text,
+    val presentation = remember(message.role, message.canonicalParts, message.text,
         message.meta?.get(MESSAGE_DISPLAY_TEXT_META_KEY), messageState, message.replyProgress, isStreaming) {
         messagePresentation(message, isStreaming)
     }
     val visibleText = presentation.answer
     val canonicalBlocks = presentation.blocks
-    val filteredHistoricalParts = remember(message.historicalParts) {
-        message.historicalParts.filterNot { part ->
-            val history = part.projection
-            history.canonicalKind == "text" && history.expertMentions != null &&
-                history.canonicalText?.let { text -> text.toByteArray(Charsets.UTF_8).size.toLong() == history.canonicalTextUTF8Bytes } == true
-        }
-    }
     val expertPadding = if (LocalFoldableWindowState.current.isNarrowCover) 12.dp else 14.dp
     val enteredLive = remember(message.presentationId) { isStreaming }
     val compactExpertWidth = if (assistantContainerColor != null && !enteredLive && !isStreaming && thinking.isBlank() &&
         modelRetry == null && !isCompactingContext && visibleHostToolEvents.isEmpty() &&
-        taskHandles.isEmpty() && answerSources.isEmpty() &&
         message.canonicalParts.all { it is ConversationProjectionV1.Part.Text }) {
         expertReplyBubbleWidth(visibleText, expertPadding)
     } else null
@@ -4660,19 +4552,14 @@ fun MessageBubble(
             }
         }
         if (isUser) {
-            HistoricalPartActions(filteredHistoricalParts)
-            if (!readOnlyHistory) CompactionSourceActions(conversationId, message.canonicalParts, onCompactionSourceRequested)
-            ModelAttemptDisclosures(message.canonicalParts)
-        }
-        if (isUser) {
             if (visibleText.isNotBlank()) {
                 val userBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
                 val mentionAccent = NolaColors.userBubbleMention
                 val userTextColor = NolaColors.userBubbleText
-                val styledUserText = remember(visibleText, message.id, message.meta, mentionAccent, onExpertMention) {
+                val styledUserText = remember(visibleText, message.text, message.expertMentions, mentionAccent, onExpertMention) {
                     buildAnnotatedString {
                         append(visibleText)
-                        for (ref in runCatching { historyMentions(message.text, message.expertMentionHistory()) }.getOrDefault(emptyList())) {
+                        for (ref in runCatching { historyMentions(message.text, message.expertMentions) }.getOrDefault(emptyList())) {
                             if (!visibleText.startsWith(ref.label, ref.start)) continue
                             addStyle(SpanStyle(color = mentionAccent, fontWeight = FontWeight.SemiBold), ref.start, ref.end)
                             if (onExpertMention != null) addLink(androidx.compose.ui.text.LinkAnnotation.Clickable(ref.agentId) { onExpertMention(ref) }, ref.start, ref.end)
@@ -4746,16 +4633,11 @@ fun MessageBubble(
                         answered = started, interaction = toolInteraction,
                         hostEvents = visibleHostToolEvents, fallbackThinking = thinking, thinkingFinished = thinkingFinished,
                         replyProgress = progress, hostPreamble = presentation.preamble,
-                        modelRetry = modelRetry, compacting = isCompactingContext, allowWaiting = taskHandles.isEmpty(),
+                        modelRetry = modelRetry, compacting = isCompactingContext,
                         modifier = if (activity == null || !activityAtStart) Modifier else Modifier.testTag("chat.part.${activity.key}"),
                     )
                 }
                 if (activityAtStart) renderActivity()
-                if (message.canonicalParts.isEmpty()) {
-                    if (taskHandles.isNotEmpty()) AgentCoreTaskList(tasks = taskHandles, controls = emptyMap(),
-                        loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.id, before) } },
-                        guidance = taskGuidance, onCancel = onCancelTask, onSendGuidance = onSendTaskGuidance, modifier = Modifier.fillMaxWidth())
-                }
                 // A plain Host delta and its canonical single-text equivalent share the
                 // same renderer, including its parsed blocks and scroll measurements.
                 val soleText = firstProse?.takeIf {
@@ -4780,29 +4662,11 @@ fun MessageBubble(
                                 is ConversationProjectionV1.Part.Text -> if (part.disclosedMarkdown.isNotEmpty()) StreamingText(
                                     text = part.disclosedMarkdown, isStreaming = isStreaming, revealOnFirstComposition = revealOnFirstComposition,
                                     modifier = if (block == firstProse) entrance else Modifier)
-                                is ConversationProjectionV1.Part.UiSurface, is ConversationProjectionV1.Part.Historical -> {
-                                    if (part is ConversationProjectionV1.Part.Historical) {
-                                        HistoricalPartActions(listOf(part))
-                                        if (part.projection.canonicalKind == "reasoning" && part.projection.decodedText != null) {
-                                            ThinkingBlock(part.projection.decodedText.orEmpty(), finished = true)
-                                        } else part.projection.timelineText?.takeIf { it.isNotBlank() }?.let { text -> StreamingText(text,
-                                            isStreaming = false, modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)) }
-                                    }
-                                    com.nola.data.local.uiReferencePresentation(part, conversationId, message.id)?.let { reference ->
-                                        if (uiPartContent != null) uiPartContent(reference) else CanonicalUiReferenceUnavailable(reference)
-                                    }
+                                is ConversationProjectionV1.Part.UiSurface -> com.nola.data.local.uiReferencePresentation(part, conversationId, message.id)?.let { reference ->
+                                    if (uiPartContent != null) uiPartContent(reference) else CanonicalUiReferenceUnavailable(reference)
                                 }
                                 is ConversationProjectionV1.Part.Error -> CanonicalErrorPart(part, onReadText, failedMessageHasVisibleText(message))
-                                is ConversationProjectionV1.Part.UiAction -> if (part.summary.isNotBlank()) Text(part.summary)
-                                is ConversationProjectionV1.Part.Compaction -> if (!readOnlyHistory) CompactionSourceActions(conversationId, listOf(part), onCompactionSourceRequested)
-                                is ConversationProjectionV1.Part.ModelAttempt -> ModelAttemptDisclosures(listOf(part))
-                                is ConversationProjectionV1.Part.Source, is ConversationProjectionV1.Part.Citation -> Unit
-                                is ConversationProjectionV1.Part.Attachment -> CanonicalSourceCards(listOf(part), onReadText)
-                                is ConversationProjectionV1.Part.Task -> AgentCoreTaskList(
-                                    tasks = taskHandles.filter { it.id == part.taskId },
-                                    loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.meta?.get("nola.canonicalMessageID") ?: message.id, before) } },
-                                    controls = mapOf(part.taskId to part), guidance = taskGuidance, onCancel = onCancelTask,
-                                    onSendGuidance = onSendTaskGuidance, modifier = Modifier.fillMaxWidth())
+                                is ConversationProjectionV1.Part.Attachment -> CanonicalAttachmentCard(part)
                                 else -> Unit
                             }
                         } }
@@ -4821,13 +4685,8 @@ fun MessageBubble(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                     )
                 }
-                if (hasCanonicalSources) CanonicalSourceCards(message.canonicalParts.filter { it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation }, onReadText)
-                if (!hasCanonicalSources && answerSources.isNotEmpty()) AnswerSourcesList(answerSources)
             }
             }
-        }
-        if (!isUser && !isActiveResponse) {
-            AnswerContextFooter(message = message)
         }
     val copyText = visibleText
     val canRegenerate = !isUser && !readOnlyHistory && onRegenerate != null && !isStreaming
@@ -4854,248 +4713,18 @@ fun MessageBubble(
     }
 }
 
-@Composable
-private fun CompactionSourceActions(conversationId: String?, parts: List<ConversationProjectionV1.Part>, onRequested: (CompactionSourceNavigator.Request) -> Unit) {
-    parts.filterIsInstance<ConversationProjectionV1.Part.Compaction>().forEach { c ->
-        if (conversationId == null || c.sourceItemIds.isEmpty()) return@forEach
-        Card(
-            onClick = { onRequested(CompactionSourceNavigator.Request(conversationId, c.partId, c.sourceItemIds, c.sourceFingerprint)) },
-            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)),
-        ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Text(stringResource(R.string.compaction_source_action, c.sourceItemIds.size), style = MaterialTheme.typography.labelLarge)
-                if (c.summary.isNotBlank()) Text(c.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ModelAttemptDisclosures(parts: List<ConversationProjectionV1.Part>) {
-    parts.filterIsInstance<ConversationProjectionV1.Part.ModelAttempt>().forEach { attempt ->
-        val presentation = modelAttemptPresentation(attempt)
-        var details by remember(attempt.partId) { mutableStateOf(false) }
-        val title = when (presentation.kind) {
-            ModelAttemptPresentation.Kind.Pending -> R.string.model_attempt_pending
-            ModelAttemptPresentation.Kind.Running -> R.string.model_attempt_running
-            ModelAttemptPresentation.Kind.Waiting -> R.string.model_attempt_waiting
-            ModelAttemptPresentation.Kind.Completed -> R.string.model_attempt_completed
-            ModelAttemptPresentation.Kind.Cancelled -> R.string.model_attempt_cancelled
-            ModelAttemptPresentation.Kind.Failed -> R.string.model_attempt_failed
-            ModelAttemptPresentation.Kind.Restarted -> R.string.model_attempt_restarted
-            ModelAttemptPresentation.Kind.RouteChanged -> R.string.model_attempt_route_changed
-        }
-        val foreground = if (presentation.isFailure) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
-        Card(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            colors = CardDefaults.cardColors(containerColor = if (presentation.isFailure)
-                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.38f) else MaterialTheme.colorScheme.surfaceContainerLow)) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Icon(if (presentation.isFailure) NolaIcons.Error else if (presentation.kind == ModelAttemptPresentation.Kind.Cancelled)
-                    NolaIcons.Stop else NolaIcons.Automation, contentDescription = null,
-                    tint = if (presentation.isFailure) MaterialTheme.colorScheme.error else foreground)
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(stringResource(title), style = MaterialTheme.typography.labelLarge)
-                    Text(presentation.modelName, style = MaterialTheme.typography.bodySmall, color = foreground)
-                    presentation.successorModelName?.let {
-                        Text(stringResource(R.string.model_attempt_next_model, it), style = MaterialTheme.typography.labelSmall, color = foreground)
-                    }
-                    TextButton(onClick = { details = !details }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.model_attempt_details))
-                    }
-                    if (details) {
-                        attempt.provider?.takeIf(String::isNotBlank)?.let { Text(stringResource(R.string.model_attempt_provider_field, it), style = MaterialTheme.typography.bodySmall, color = foreground) }
-                        attempt.fallbackProvider?.takeIf { attempt.fallbackAttemptId?.isNotBlank() == true && it.isNotBlank() && it != attempt.provider }?.let { Text(stringResource(R.string.model_attempt_next_provider_field, it), style = MaterialTheme.typography.bodySmall, color = foreground) }
-                        if (attempt.failure.message.isNotBlank()) Text(attempt.failure.message, style = MaterialTheme.typography.bodySmall, color = foreground)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AgentCoreTaskList(
-    tasks: List<AgentCoreTaskHandle>,
-    controls: Map<String, com.nola.domain.projection.ConversationProjectionV1.Part.Task>,
-    loadDetail: (suspend (AgentCoreTaskHandle, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)?,
-    guidance: Map<String, AgentCoreTaskGuidanceQueue>,
-    onCancel: (String) -> Unit,
-    onSendGuidance: suspend (String, String) -> Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        tasks.forEach { task ->
-            key(task.ownerSessionId, task.ownerTurnId, task.id) {
-                AgentCoreTaskCard(
-                    task = task,
-                    control = controls[task.id],
-                    loadDetail = loadDetail?.let { loader -> { before -> loader(task, before) } },
-                    guidance = guidance[task.id],
-                    onCancel = { onCancel(task.id) },
-                    onSendGuidance = { onSendGuidance(task.id, it) },
-                )
-            }
-        }
-    }
-}
-
 internal fun failedMessageHasVisibleText(message: ConversationMessage): Boolean =
     if (message.canonicalParts.isNotEmpty()) {
-        message.canonicalParts.any { part ->
-            (part is ConversationProjectionV1.Part.Text && part.disclosedMarkdown.isNotBlank()) ||
-                (part is ConversationProjectionV1.Part.Historical && !part.projection.timelineText.isNullOrBlank())
-        }
+        message.canonicalParts.any { it is ConversationProjectionV1.Part.Text && it.disclosedMarkdown.isNotBlank() }
     } else {
         message.text.isNotBlank()
     }
-
-@Composable
-internal fun AgentCoreTaskCard(
-    task: AgentCoreTaskHandle,
-    control: ConversationProjectionV1.Part.Task?,
-    loadDetail: (suspend (Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)?,
-    guidance: AgentCoreTaskGuidanceQueue?,
-    onCancel: () -> Unit,
-    onSendGuidance: suspend (String) -> Boolean,
-) {
-    var showDetail by remember(task.id) { mutableStateOf(false) }
-    if (showDetail && loadDetail != null) key(task.ownerSessionId, task.ownerTurnId, task.id) {
-        TaskChildDetailSheet(loadDetail) { showDetail = false }
-    }
-    var expanded by remember(task.id) { mutableStateOf(false) }
-    var draft by com.nola.ui.components.rememberSaveableFor(listOf(task.ownerSessionId, task.ownerTurnId, task.id)) { mutableStateOf("") }
-    var sendingGuidance by remember(task.ownerSessionId, task.ownerTurnId, task.id) { mutableStateOf(false) }
-    val guidanceScope = rememberCoroutineScope()
-    val active = task.state.isActive
-    val waitingForInput = control?.state == ConversationProjectionV1.ActivityState.WaitingForInput
-    val stallTimeout = task.isStallTimeout
-    val stallWarning = task.isStallWarning
-    val terminalIcon = when (task.state) {
-        AgentCoreTaskState.Sealed -> NolaIcons.Info
-        AgentCoreTaskState.Completed -> NolaIcons.Check
-        AgentCoreTaskState.Failed -> NolaIcons.Error
-        AgentCoreTaskState.Cancelled -> NolaIcons.Close
-        else -> null
-    }
-    val statusBadgeText = when {
-        stallTimeout -> stringResource(R.string.chat_task_stall_timeout)
-        stallWarning -> stringResource(R.string.chat_task_stall_warning)
-        task.cancelRequested && active -> stringResource(R.string.chat_task_status_cancelling)
-        task.state == AgentCoreTaskState.Queued -> stringResource(R.string.chat_task_status_queued)
-        task.state == AgentCoreTaskState.Running -> stringResource(R.string.chat_task_status_running)
-        task.state == AgentCoreTaskState.Waiting -> stringResource(R.string.chat_task_status_waiting)
-        task.state == AgentCoreTaskState.Suspended -> stringResource(R.string.chat_task_status_suspended)
-        task.state == AgentCoreTaskState.RetryWaiting -> stringResource(R.string.chat_task_status_retrying)
-        else -> null
-    }
-    val statusBadgeTint = when {
-        stallTimeout || (task.cancelRequested && active) -> MaterialTheme.colorScheme.error
-        stallWarning -> NolaColors.warning
-        else -> MaterialTheme.colorScheme.primary
-    }
-    val readableDetailText = if (task.hasStallAlert) task.statusMessage?.takeIf { it.isNotBlank() }
-        else task.statusMessage?.takeIf { it.isNotBlank() } ?: task.currentStep?.takeIf { it.isNotBlank() }
-    Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.md)).background(when {
-            stallTimeout -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
-            stallWarning -> NolaColors.warning.copy(alpha = 0.10f)
-            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f)
-        }),
-    ) {
-        val toggleLabel = stringResource(if (expanded) R.string.common_collapse else R.string.common_expand)
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("chat.task.card.${task.id}")
-                .clickable(role = Role.Button, onClickLabel = toggleLabel) { expanded = !expanded }.padding(horizontal = 11.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            when {
-                stallTimeout || stallWarning -> Icon(NolaIcons.Warning, statusBadgeText, Modifier.size(18.dp), tint = if (stallTimeout) MaterialTheme.colorScheme.error else NolaColors.warning)
-                waitingForInput -> Icon(NolaIcons.Info, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.tertiary)
-                active -> CircularProgressIndicator(Modifier.size(18.dp).testTag("chat.task.running.${task.id}"), strokeWidth = 2.dp)
-                terminalIcon != null -> Icon(terminalIcon, null, Modifier.size(18.dp), tint = when (task.state) {
-                    AgentCoreTaskState.Sealed -> MaterialTheme.colorScheme.onSurfaceVariant
-                    AgentCoreTaskState.Completed -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.error
-                })
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                val fallbackTaskTitle = stringResource(when (task.kind) {
-                    AgentCoreTaskKind.Agent -> R.string.chat_task_agent
-                    AgentCoreTaskKind.Tool -> R.string.chat_task_tool
-                    AgentCoreTaskKind.Skill -> R.string.chat_task_skill
-                    AgentCoreTaskKind.DataRefresh -> R.string.chat_task_data_refresh
-                })
-                val heading = if (task.isDeviceTask) task.taskHeading() ?: stringResource(R.string.verify_title)
-                    else task.lineage.title?.takeIf(String::isNotBlank) ?: fallbackTaskTitle
-                Text(
-                    heading,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                TaskAssignmentInfo(task)
-                val routingTarget = formatTaskExecutionTarget(task.executionBackend, task.resolvedModel)
-                if (statusBadgeText != null || routingTarget != null) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        statusBadgeText?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = statusBadgeTint, fontWeight = FontWeight.SemiBold) }
-                        routingTarget?.let {
-                            TaskExecutionTargetPill(
-                                text = it,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                        }
-                    }
-                }
-                if (task.awaitingCoordinatorReply && !waitingForInput) {
-                    WorkerCoordinatorNotice()
-                } else {
-                    readableDetailText?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                }
-                if (waitingForInput) ActivityStateBadge(ConversationProjectionV1.ActivityState.WaitingForInput)
-                if (task.state == AgentCoreTaskState.Sealed) Text(stringResource(R.string.chat_task_sealed), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            task.progress?.takeIf { active }?.let { Text("${(it * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            com.nola.ui.components.NolaDisclosureChevron(expanded = expanded, modifier = Modifier.size(18.dp), contentDescription = toggleLabel)
-        }
-        AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-            Column(Modifier.padding(start = 11.dp, end = 11.dp, bottom = 11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (task.lineage.childSessionId != null && loadDetail != null) TextButton(
-                    onClick = { showDetail = true }, modifier = Modifier.testTag("chat.task.detail.open.${task.id}")) { Text(stringResource(R.string.chat_task_details_open)) }
-                guidance?.pending?.lastOrNull()?.let { pending ->
-                    Text(stringResource(R.string.chat_task_guidance_pending), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                    Text(pending.content, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
-                if (active && control?.supportsGuidance == true && !control.parentRunId.isNullOrBlank() && !task.cancelRequested) {
-                    NolaTextField(
-                        value = draft, onValueChange = { draft = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall, placeholder = { Text(stringResource(R.string.chat_task_guidance_placeholder)) },
-                        trailingIcon = {
-                            IconButton(enabled = draft.isNotBlank() && !sendingGuidance, onClick = {
-                                val submitted = draft; sendingGuidance = true
-                                guidanceScope.launch {
-                                    try { if (onSendGuidance(submitted.trim()) && draft == submitted) draft = "" }
-                                    finally { sendingGuidance = false }
-                                }
-                            }) { Icon(NolaIcons.Arrow, contentDescription = stringResource(R.string.chat_task_guidance_send)) }
-                        },
-                    )
-                }
-                if (active && control?.supportsCancellation == true && !control.parentRunId.isNullOrBlank() && !task.cancelRequested) {
-                    TextButton(onClick = onCancel) { Text(stringResource(R.string.chat_task_cancel)) }
-                }
-            }
-        }
-    }
-}
 
 internal fun formatTaskExecutionTarget(
     executionBackend: String?,
     resolvedModel: String?,
 ): String? {
-    val backend = executionBackend?.trim()?.takeIf { it.isNotEmpty() }?.let { com.nola.domain.model.ExternalAgents.find(it)?.name ?: it }
+    val backend = executionBackend?.trim()?.takeIf { it.isNotEmpty() && it != "nola" }?.let { com.nola.domain.model.ExternalAgents.find(it)?.name ?: it }
     val model = resolvedModel?.trim()?.takeIf { it.isNotEmpty() }
     val parts = buildList {
         if (backend != null) add(backend)
@@ -5104,77 +4733,6 @@ internal fun formatTaskExecutionTarget(
         }
     }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
-}
-
-@Composable
-internal fun TaskExecutionTargetPill(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(NolaRadius.pill)
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f), shape)
-            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(horizontal = 7.dp, vertical = 2.dp),
-    )
-}
-
-@Composable
-internal fun AnswerSourceRowCard(index: Int, title: String, uri: String, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
-    val rowShape = RoundedCornerShape(NolaRadius.md)
-    val rowFill = if (NolaColors.isDark) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface
-    val hostLabel = remember(uri) { runCatching { Uri.parse(uri).host }.getOrNull()?.takeIf { it.isNotBlank() } }
-    Row(
-        Modifier.fillMaxWidth().clip(rowShape).background(rowFill, rowShape).border(0.75.dp, NolaColors.hairlineBorder, rowShape)
-            .padding(start = 10.dp, end = if (trailing != null) 4.dp else 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            Modifier.weight(1f).then(if (trailing != null) Modifier.heightIn(min = 42.dp) else Modifier)
-                .clickable(enabled = isExternalAnswerSource(uri), role = Role.Button, onClick = onClick).padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("[${index + 1}]", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(title, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (hostLabel != null) Text(hostLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        trailing?.invoke()
-    }
-}
-
-@Composable
-internal fun AnswerSourcesList(sources: List<AnswerSource>) {
-    val context = LocalContext.current
-    val references = sources.distinctBy { listOf(it.uri, it.section, it.page, it.lineStart, it.lineEnd) }
-    var expanded by remember(sources.firstOrNull()?.id) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("${stringResource(R.string.chat_sources_title)} ${references.size}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        references.take(if (expanded) references.size else 3).forEachIndexed { idx, src ->
-            AnswerSourceRowCard(idx, src.title, src.uri, onClick = { openAnswerSource(context, src) })
-        }
-        if (references.size > 3) TextButton(onClick = { expanded = !expanded }) {
-            Text(stringResource(if (expanded) R.string.chat_sources_fewer else R.string.chat_sources_all), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-internal fun openAnswerSource(context: android.content.Context, source: AnswerSource) {
-    if (!isExternalAnswerSource(source.uri)) return
-    runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(source.uri))
-        context.startActivity(Intent.createChooser(intent, source.title))
-    }.onFailure {
-        android.widget.Toast.makeText(context, R.string.common_open_link_failed, android.widget.Toast.LENGTH_SHORT).show()
-    }
 }
 
 private enum class MessageActionSheetStep { Actions, TeachFeedback }
@@ -5350,50 +4908,6 @@ private fun recordLearningFeedback(intelligence: PersonalIntelligenceCore, messa
 }
 
 @Composable
-private fun AnswerContextFooter(message: ConversationMessage) {
-    val basis = remember(message.meta) { message.meta?.get("nola.answerBasis").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).distinct() }
-    val learnedCount = message.meta?.get("nola.learnedCount")?.toIntOrNull() ?: 0
-    if (basis.isEmpty() && learnedCount == 0) return
-    var expanded by remember(message.id) { mutableStateOf(false) }
-    var showPersonalIntelligence by remember(message.id) { mutableStateOf(false) }
-    val sourceLabels = listOfNotNull(
-        stringResource(R.string.chat_answer_source_file).takeIf { "file" in basis },
-        stringResource(R.string.chat_answer_source_memory).takeIf { "memory" in basis },
-        stringResource(R.string.chat_answer_source_knowledge).takeIf { "knowledge" in basis },
-        stringResource(R.string.chat_answer_source_skills).takeIf { "skills" in basis },
-        stringResource(R.string.chat_answer_source_tools).takeIf { "tools" in basis },
-    )
-    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
-        @OptIn(ExperimentalLayoutApi::class)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (sourceLabels.isNotEmpty()) {
-                AnswerContextPill(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f), onClick = { expanded = !expanded }) {
-                    Icon(NolaIcons.File, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(sourceLabels.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Icon(if (expanded) NolaIcons.ChevronUp else NolaIcons.ChevronDown, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            if (learnedCount > 0) {
-                AnswerContextPill(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), onClick = { showPersonalIntelligence = true }) {
-                    Icon(NolaIcons.Check, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text(stringResource(R.string.chat_answer_memory_updates, learnedCount), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-        AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-            Column(Modifier.fillMaxWidth().padding(top = 7.dp).clip(RoundedCornerShape(NolaRadius.md)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f)).padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(stringResource(R.string.chat_answer_basis_detail), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                sourceLabels.forEach { Text("• $it", style = MaterialTheme.typography.labelMedium) }
-                message.meta?.get("nola.learnedPreview")?.takeIf(String::isNotBlank)?.let {
-                    Text("“$it”", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-    }
-    if (showPersonalIntelligence) PersonalIntelligenceDialog(onDismiss = { showPersonalIntelligence = false })
-}
-
-@Composable
 internal fun HostToolTimeline(
     events: List<HostAgentToolEvent>, modifier: Modifier = Modifier,
     activityDisclosure: MutableState<CanonicalActivityDisclosureChoices> = rememberActivityChoices("", events.firstOrNull()?.id.orEmpty()),
@@ -5549,17 +5063,6 @@ private fun ComposerCompletionRow(
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        content = content,
-    )
-}
-
-@Composable
-private fun AnswerContextPill(background: Color, onClick: () -> Unit, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
-    Row(
-        modifier = Modifier.clip(RoundedCornerShape(NolaRadius.pill)).background(background)
-            .clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 9.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
         content = content,
     )
 }

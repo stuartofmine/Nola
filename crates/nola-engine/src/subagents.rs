@@ -603,7 +603,14 @@ impl SubagentManager {
                     if snap.status == TaskStatus::Running && (snap.active_tool != last_persisted_tool || last_persisted_at.elapsed() >= Duration::from_millis(500)) {
                         last_persisted_at = Instant::now();
                         last_persisted_tool = snap.active_tool.clone();
-                        if !ev_entry.deleted.load(Ordering::SeqCst) { let _ = ev_store.put_module_record("durable_task", &ev_task_id, snap); }
+                        // Another process may have stopped the task in the meantime.
+                        if !ev_entry.deleted.load(Ordering::SeqCst) {
+                            let _ = ev_store.update_module_record("durable_task", &ev_task_id, |row: &mut SubagentTaskSnapshot| {
+                                let goes_on = row.status == TaskStatus::Running;
+                                if goes_on { *row = snap.clone(); }
+                                goes_on
+                            });
+                        }
                     }
                 };
                 let run_res = engine.run(&child_ctx, &task_prompt, cfg, |event| {
@@ -875,18 +882,6 @@ impl SubagentManager {
         Ok(snap)
     }
 
-    pub fn stop_or_mark_cancelled(&self, task_id: &str) -> Result<SubagentTaskSnapshot, String> {
-        if self.tasks.lock().unwrap().contains_key(task_id) { return self.stop(task_id); }
-        let mut snap = self.store.get_module_record::<SubagentTaskSnapshot>("durable_task", task_id).ok().flatten()
-            .ok_or_else(|| format!("unknown task '{task_id}'"))?;
-        if snap.status == TaskStatus::Running {
-            mark_snapshot_stopped(&mut snap);
-            let _ = self.store.put_module_record("durable_task", task_id, &snap);
-            self.emit_observer_snapshot(&snap);
-        }
-        Ok(snap)
-    }
-
     pub fn stop_all_for_parent(&self, parent_session_id: &str) -> usize {
         let (subtree_sessions, _) = self.collect_subtree_tasks_and_sessions(parent_session_id);
         for sid in &subtree_sessions { self.clear_parent_for(sid); }
@@ -968,6 +963,24 @@ fn mark_snapshot_stopped(snap: &mut SubagentTaskSnapshot) {
     snap.active_tool = None;
     snap.ended_at_ms.get_or_insert_with(now_ms);
     snap.last_event_summary = Some("Stopped".into());
+}
+
+/// Stops a task and what it started, in whichever process they run: each running loop reads its own sign.
+pub fn stop_task(store: &Store, task_id: &str) -> Result<SubagentTaskSnapshot, String> {
+    let task = store.get_module_record::<SubagentTaskSnapshot>("durable_task", task_id).map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("unknown task '{task_id}'"))?;
+    let (mut open, mut seen, mut first) = (vec![task], HashSet::new(), None);
+    while let Some(mut task) = open.pop() {
+        if !seen.insert(task.task_id.clone()) { continue; }
+        open.extend(store.list_module_records_matching::<SubagentTaskSnapshot>("durable_task", "$.parent_session_id", &[&task.session_id]).map_err(|e| e.to_string())?);
+        if task.status == TaskStatus::Running {
+            store.set_kv(&format!("cancel_requested:{}", task.session_id), &json!({"requested_at_ms": now_ms()})).map_err(|e| e.to_string())?;
+            mark_snapshot_stopped(&mut task);
+            store.put_module_record("durable_task", &task.task_id, &task).map_err(|e| e.to_string())?;
+        }
+        first.get_or_insert(task);
+    }
+    first.ok_or_else(|| format!("unknown task '{task_id}'"))
 }
 
 /// The private copy of the workspace a task works in.

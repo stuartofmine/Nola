@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val FOLLOW_MS = 300L
+private const val TASK_FOLLOW_MS = 1_000L
 
 /** Read an existing Core journal without selecting a chat or creating a composer. A turn that still runs is followed. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -41,6 +42,8 @@ internal fun ReadOnlyConversationHistory(
     assistantName: String? = null,
     onContinue: (suspend () -> Unit)? = null,
     onStop: (suspend (ConversationProjectionV1.ActiveRun) -> Unit)? = null,
+    /** The work goes on, also where its conversation does not name a turn. */
+    follows: Boolean = false,
 ) {
     var messages by remember(owner) { mutableStateOf(emptyList<ConversationMessage>()) }
     var window by remember(owner) { mutableStateOf<ConversationProjectionWindowV1?>(null) }
@@ -93,12 +96,14 @@ internal fun ReadOnlyConversationHistory(
 
     LaunchedEffect(owner) { read() }
     val running = window?.projection?.activeRun
-    LaunchedEffect(owner, running?.runId) {
-        while (running != null) {
-            delay(FOLLOW_MS)
-            // The next read tries again. What is on the page stays.
-            try { follow() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
-        }
+    var followed by remember(owner) { mutableStateOf(false) }
+    LaunchedEffect(owner, running?.runId, follows) {
+        // The next read tries again. What is on the page stays.
+        suspend fun next() = try { follow() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+        if (running != null) while (true) { delay(FOLLOW_MS); next() }
+        if (follows) { followed = true; while (true) { delay(TASK_FOLLOW_MS); next() } }
+        // The last words can arrive together with the end.
+        if (followed) next()
     }
     Dialog(onDismissRequest = { if (!continuing) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {

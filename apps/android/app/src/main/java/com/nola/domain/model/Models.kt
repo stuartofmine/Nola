@@ -14,7 +14,6 @@ import kotlinx.serialization.json.JsonObject
 const val HOST_TOOL_EVENTS_META_KEY = "hostToolEvents"
 const val AGENT_THINKING_META_KEY = "agentThinkingText"
 const val AGENT_TRACE_PHASE_META_KEY = "agentTracePhase"
-const val ANSWER_SOURCES_META_KEY = "agentAnswerSources"
 
 private val hostToolEventsJson = NolaJson.Default
 
@@ -50,7 +49,8 @@ data class AgentRoomContextOwner(
 data class ConversationMessage(
     val id: String = UUID.randomUUID().toString(), val conversationId: String, val role: ChatRole, val text: String,
     val createdAt: Long = System.currentTimeMillis(), val meta: Map<String, String>? = null, val replyAttribution: ReplyAttribution? = null,
-    @Transient val historicalParts: List<ConversationProjectionV1.Part.Historical> = emptyList(),
+    /** The question in pieces, with the experts that it names. */
+    @Transient val expertMentions: JsonObject? = null,
     @Transient val canonicalParts: List<ConversationProjectionV1.Part> = emptyList(),
     @Transient val replyProgress: ReplyProgress? = null,
     @Transient val replyOwnerId: String? = null,
@@ -206,22 +206,6 @@ data class HostAgentToolEvent(
     val downloadUrl: String? = null, val downloadFilename: String? = null, val screenshotWarning: String? = null,
     val sensitive: Boolean = false, val error: Boolean = false,
 )
-
-@Serializable
-data class AnswerSource(
-    val id: String, val sourceId: String, val title: String, val uri: String,
-    val mimeType: String? = null, val page: Long? = null, val lineStart: Long? = null, val lineEnd: Long? = null,
-    val section: String? = null, val memoryScope: String? = null, val memoryNamespace: String? = null,
-    val memorySource: String? = null, val memoryObservedAt: String? = null, val memoryUsageCount: Long = 0,
-    val memorySupersedesCount: Int = 0, val memoryRequiresVerification: Boolean = false, val memoryTruncated: Boolean = false,
-)
-
-fun encodeAnswerSourcesForMeta(sources: List<AnswerSource>): Map<String, String> =
-    if (sources.isEmpty()) emptyMap() else mapOf(ANSWER_SOURCES_META_KEY to hostToolEventsJson.encodeToString(sources))
-
-fun decodeAnswerSourcesFromMeta(meta: Map<String, String>?): List<AnswerSource> =
-    meta?.get(ANSWER_SOURCES_META_KEY)?.takeIf(String::isNotBlank)
-        ?.let { runCatching { hostToolEventsJson.decodeFromString<List<AnswerSource>>(it) }.getOrDefault(emptyList()) }.orEmpty()
 
 @Serializable
 private data class HostAgentToolEventSnapshot(

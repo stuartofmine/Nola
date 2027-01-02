@@ -30,7 +30,7 @@ sealed class SseEvent {
     data class AssistantTerminal(val envelope: JsonObject) : SseEvent()
     data class Trace(val event: AgentTraceEvent) : SseEvent()
     data class TurnLifecycle(val envelope: JsonObject) : SseEvent()
-    data class TaskProjection(val conversationId: String, val cursor: Long, val projection: AgentCoreTaskProjection?, val planRows: List<ConversationProgressItem>? = null) : SseEvent()
+    data class TaskProjection(val conversationId: String, val cursor: Long, val tasks: List<DelegatedTask>, val planRows: List<ConversationProgressItem>) : SseEvent()
     data class TaskStreamCheckpoint(val conversationId: String, val cursor: Long, val removed: Boolean = false) : SseEvent()
     data class PermissionRequest(
         val allowConversation: Boolean, val id: String, val toolName: String, val args: Map<String, String>,
@@ -271,20 +271,14 @@ private fun decodeLegacyHostEvent(e: JsonObject, json: Json): SseEvent {
 }
 
 internal fun decodeHostTaskFrame(owner: String, cursor: Long, value: JsonElement?): SseEvent.TaskProjection {
-    val obj = value as? JsonObject; val rows = obj?.arr("tasks"); val format = obj?.str("format")
-    if (format != null) check(format == "task_list_v1" && rows != null) { "Unsupported Host task list format" }
-    val isList = rows != null && (format == "task_list_v1" || ("order" !in obj && rows.all { r ->
-        val item = r as? JsonObject; item != null && "title" in item && "status" in item && "owner_turn_id" !in item
-    }))
-    val plan = if (isList) {
-        check(obj?.str("session_id") == owner && owner.isNotEmpty() && cursor >= 0) { "Host task list owner or cursor mismatch" }
-        rows.orEmpty().mapNotNull { r ->
-            val item = r as? JsonObject ?: return@mapNotNull null
-            if (item.str("kind") != "todo") return@mapNotNull null
-            ConversationProgressItem(item.getValue("id").jsonPrimitive.content, item.getValue("title").jsonPrimitive.content, item.getValue("status").jsonPrimitive.content)
-        }
-    } else null
-    return SseEvent.TaskProjection(owner, cursor, decodeAgentCoreTaskProjection(value, owner), plan)
+    val list = value as? JsonObject
+    check(list?.str("format") == "task_list_v1") { "Unsupported Host task list format" }
+    check(list?.str("session_id") == owner && owner.isNotEmpty() && cursor >= 0) { "Host task list owner or cursor mismatch" }
+    val plan = list?.arr("tasks").orEmpty().mapNotNull { row ->
+        val item = (row as? JsonObject)?.takeIf { it.str("kind") == "todo" } ?: return@mapNotNull null
+        ConversationProgressItem(item.getValue("id").jsonPrimitive.content, item.getValue("title").jsonPrimitive.content, item.getValue("status").jsonPrimitive.content)
+    }
+    return SseEvent.TaskProjection(owner, cursor, decodeDelegatedTasks(value), plan)
 }
 
 private fun decodeV2AgentEvent(e: JsonObject): SseEvent? {

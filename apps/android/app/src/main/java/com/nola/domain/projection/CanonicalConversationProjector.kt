@@ -1,11 +1,9 @@
 package com.nola.domain.projection
 
-import com.nola.domain.model.AnswerSource
 import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.model.HostAgentToolEvent
 import com.nola.domain.model.encodeAgentTraceProjectionForMeta
-import com.nola.domain.model.encodeAnswerSourcesForMeta
 import com.nola.domain.model.encodeHostToolEventsForMeta
 
 internal const val CONVERSATION_SURFACE_LIVE_META_KEY = "nola.surface.live"
@@ -63,33 +61,20 @@ object CanonicalConversationProjector {
             .filter { it.role != ConversationProjectionV1.Role.System }
             .map { message ->
             val text = message.parts
-                .mapNotNull { part -> when (part) {
-                    is ConversationProjectionV1.Part.Text -> part.disclosedMarkdown
-                    is ConversationProjectionV1.Part.UiAction -> part.summary
-                    is ConversationProjectionV1.Part.Historical -> part.projection.let {
-                        if (it.canonicalKind == "reasoning" && it.decodedText != null) null
-                        else it.timelineText
-                    }
-                    else -> null
-                } }.joinToString(separator = "")
+                .filterIsInstance<ConversationProjectionV1.Part.Text>()
+                .joinToString(separator = "") { it.disclosedMarkdown }
             val reasoning = message.parts
-                .mapNotNull { part -> when (part) {
-                    is ConversationProjectionV1.Part.Reasoning -> part.summary
-                    is ConversationProjectionV1.Part.Historical -> if (part.projection.canonicalKind == "reasoning") part.projection.decodedText else null
-                    else -> null
-                } }
+                .mapNotNull { (it as? ConversationProjectionV1.Part.Reasoning)?.summary }
                 .joinToString(separator = "\n")
             val tools = message.parts
                 .filterIsInstance<ConversationProjectionV1.Part.Tool>()
                 .map(::toolEvent)
-            val sources = message.parts.mapNotNull(::answerSource)
             val currentToolCallId = message.parts
                 .filterIsInstance<ConversationProjectionV1.Part.Tool>()
                 .firstOrNull { it.partId == projection.surface.currentActivityPartId }
                 ?.toolCallId
             val metadata = buildMap {
                 encodeHostToolEventsForMeta(tools)?.let(::putAll)
-                putAll(encodeAnswerSourcesForMeta(sources))
                 putAll(
                     encodeAgentTraceProjectionForMeta(
                         thinking = reasoning,
@@ -133,7 +118,7 @@ object CanonicalConversationProjector {
                 createdAt = message.createdAtMs,
                 meta = metadata.takeIf(Map<String, String>::isNotEmpty),
                 replyAttribution = message.replyAttribution,
-                historicalParts = message.parts.filterIsInstance<ConversationProjectionV1.Part.Historical>(),
+                expertMentions = message.expertMentions,
                 canonicalParts = message.parts,
             )
             }
@@ -169,112 +154,7 @@ object CanonicalConversationProjector {
         error = part.state == ConversationProjectionV1.ActivityState.Failed,
     )
 
-    private fun answerSource(part: ConversationProjectionV1.Part): AnswerSource? = when (part) {
-        is ConversationProjectionV1.Part.Source -> AnswerSource(
-            id = part.partId,
-            sourceId = part.sourceId,
-            title = part.title,
-            uri = part.uri,
-            mimeType = part.mimeType,
-        )
-        is ConversationProjectionV1.Part.Citation -> AnswerSource(
-            id = part.citationId,
-            sourceId = part.sourceId,
-            title = part.title,
-            uri = part.uri,
-            mimeType = part.mimeType,
-            page = part.page?.asLegacyLongOrNull(),
-            lineStart = part.lineStart?.asLegacyLongOrNull(),
-            lineEnd = part.lineEnd?.asLegacyLongOrNull(),
-            section = part.section,
-        )
-        else -> null
-    }
-}
-
-object CompactionSourceNavigator {
-    data class Request(
-        val conversationId: String,
-        val compactionPartId: String,
-        val sourceItemIds: List<String>,
-        val sourceFingerprint: String,
-    )
-
-    fun accepts(
-        request: Request,
-        currentConversationId: String?,
-        messages: List<ConversationMessage>,
-    ): Boolean = request.conversationId == currentConversationId &&
-        request.sourceItemIds.isNotEmpty() &&
-        messages.any { message ->
-            message.canonicalParts.any { part ->
-                part is ConversationProjectionV1.Part.Compaction &&
-                    part.partId == request.compactionPartId &&
-                    part.sourceItemIds == request.sourceItemIds &&
-                    part.sourceFingerprint == request.sourceFingerprint
-            }
-        }
-
-    fun accepts(
-        request: Request,
-        currentConversationId: String?,
-        projection: ConversationProjectionV1,
-    ): Boolean = request.conversationId == currentConversationId &&
-        request.sourceItemIds.isNotEmpty() &&
-        projection.conversationId == currentConversationId &&
-        projection.messages.any { message ->
-            message.parts.any { part ->
-                part is ConversationProjectionV1.Part.Compaction &&
-                    part.partId == request.compactionPartId &&
-                    part.sourceItemIds == request.sourceItemIds &&
-                    part.sourceFingerprint == request.sourceFingerprint
-            }
-        }
-
-    fun belongsToSnapshot(
-        window: ConversationProjectionWindowV1,
-        conversationId: String,
-        revision: Long,
-        eventSequence: Long,
-    ): Boolean = window.projection.conversationId == conversationId &&
-        window.projection.revision == revision &&
-        window.eventSequence == eventSequence
-
-    fun isCurrentLookup(
-        requestedConversationId: String,
-        currentConversationId: String?,
-        requestedLoadGeneration: Long,
-        currentLoadGeneration: Long,
-    ): Boolean = requestedConversationId == currentConversationId &&
-        requestedLoadGeneration == currentLoadGeneration
-
-    fun targetMessageId(sourceItemIds: List<String>, messages: List<ConversationMessage>): String? {
-        val sources = sourceItemIds.toSet()
-        return messages.firstOrNull { message ->
-            message.meta?.get("nola.canonicalMessageID") in sources ||
-                message.canonicalParts.any { it.partId in sources }
-        }?.id
-    }
-
-    fun mergeFetchedOlderPages(
-        pagesNewestToOldest: List<List<ConversationMessage>>,
-        current: List<ConversationMessage>,
-    ): List<ConversationMessage> {
-        val seen = mutableSetOf<String>()
-        return buildList {
-            pagesNewestToOldest.asReversed().forEach { page ->
-                page.forEach { message ->
-                    val identity = message.meta?.get("nola.canonicalMessageID") ?: message.id
-                    if (seen.add(identity)) add(message)
-                }
-            }
-            current.forEach { message ->
-                val identity = message.meta?.get("nola.canonicalMessageID") ?: message.id
-                if (seen.add(identity)) add(message)
-            }
-        }
-    }
-
-    fun canContinue(previousCursor: Long, nextCursor: Long?, hasMore: Boolean): Boolean =
-        hasMore && nextCursor != null && nextCursor < previousCursor
+    /** An older page in front of what is shown. A message that both hold stays once. */
+    fun withOlderPage(older: List<ConversationMessage>, current: List<ConversationMessage>): List<ConversationMessage> =
+        (older + current).distinctBy { it.meta?.get("nola.canonicalMessageID") ?: it.id }
 }

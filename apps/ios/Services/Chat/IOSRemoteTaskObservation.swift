@@ -57,9 +57,7 @@ final class IOSRemoteTaskObservation {
     func accept(_ event: WebAgentTaskProjectionEvent, hostID: String) {
         guard event.conversationId == conversationID, self.hostID == hostID, event.cursor >= cursor else { return }
         cursor = event.cursor
-        if latestEvent?.items != event.items || latestEvent?.projection != event.projection || latestEvent == nil {
-            latestEvent = event
-        }
+        if latestEvent?.items != event.items { latestEvent = event }
     }
 
     nonisolated static func canRetry(_ error: Error) -> Bool {

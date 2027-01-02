@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 
-/// Renders an automation execution conversation as a peer tab inside the main workspace
-/// without spawning a new OS window or polluting the left sidebar conversation list.
-struct MacAutomationSessionTabView: View {
+/// The conversation of a task that the agent handed out, here or on a paired computer.
+struct MacTaskConversation: Hashable, Sendable {
+    let id, conversationID, parentID, title: String
+}
+
+/// A conversation that is only read here, in a tab of the main window: a run of an automation, or a task of the agent.
+struct MacConversationTabView: View {
+    struct Status: Equatable { let text, tone: String; let isRunning: Bool }
+
     let conversationID: String
     let fallbackTitle: String
-    let onBackToAutomations: () -> Void
+    /// A task has its state from the conversation that handed it out. A run of an automation says it itself.
+    var task: Status? = nil
+    var isTask = false
+    let onBack: () -> Void
     var onContinueInChat: ((String) -> Void)? = nil
     @Environment(\.locale) private var locale
     @State private var history: MacConversationWindowModel
@@ -18,12 +27,13 @@ struct MacAutomationSessionTabView: View {
 
     private enum Operation { case latest, earlier, refresh }
 
-    init(conversationID: String, fallbackTitle: String, history: MacConversationWindowModel,
-         onBackToAutomations: @escaping () -> Void, onContinueInChat: ((String) -> Void)? = nil) {
+    init(conversationID: String, fallbackTitle: String, history: MacConversationWindowModel, task: Status? = nil, isTask: Bool = false,
+         onBack: @escaping () -> Void, onContinueInChat: ((String) -> Void)? = nil) {
         self.conversationID = conversationID
         self.fallbackTitle = fallbackTitle
         self._history = State(initialValue: history)
-        self.onBackToAutomations = onBackToAutomations
+        (self.task, self.isTask) = (task, isTask)
+        self.onBack = onBack
         self.onContinueInChat = onContinueInChat
     }
 
@@ -35,17 +45,25 @@ struct MacAutomationSessionTabView: View {
             return title
         }
         let trimmed = fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? relayLabel("connections.automationTabFallback") : trimmed
+        return trimmed.isEmpty ? (isTask ? String(localized: "Task") : relayLabel("connections.automationTabFallback")) : trimmed
     }
 
-    private var activeStatus: LocalizedStringKey? {
+    private var status: Status? {
+        if isTask { return task }
+        let key: String.LocalizationValue
         switch history.window?.projection.activeRun?.state {
-        case .pending: "activity.status.queued"
-        case .running: "activity.status.running"
-        case .waitingForInput: "activity.status.waiting_input"
-        case .waitingForPermission: "activity.tab.attention"
-        case .completed, .sealed, .cancelled, .failed, nil: nil
+        case .pending: key = "activity.status.queued"
+        case .running: key = "activity.status.running"
+        case .waitingForInput: key = "activity.status.waiting_input"
+        case .waitingForPermission: key = "activity.tab.attention"
+        case .completed, .sealed, .cancelled, .failed, nil: return nil
         }
+        return .init(text: String(localized: key), tone: "active", isRunning: true)
+    }
+
+    private var isRunning: Bool { status?.isRunning == true }
+    private var unavailable: String {
+        isTask ? String(localized: "Couldn’t load the messages of this task") : relayLabel("connections.automationUnavailable")
     }
 
     var body: some View {
@@ -58,7 +76,7 @@ struct MacAutomationSessionTabView: View {
                     .padding(.top, 12)
             }
             if failed && !history.messages.isEmpty {
-                MacInlineNotice(message: relayLabel("connections.automationUnavailable"), kind: .failure,
+                MacInlineNotice(message: unavailable, kind: .failure,
                                 actionTitle: String(localized: "common.retry"), action: { request(operation) })
                     .padding(.horizontal, 28)
                     .padding(.top, 12)
@@ -67,18 +85,15 @@ struct MacAutomationSessionTabView: View {
                 MacTranscriptView(
                     conversationID: conversationID,
                     messages: history.messages,
-                    isRunning: activeStatus != nil && !history.isViewingHistory,
+                    isRunning: isRunning && !history.isViewingHistory,
                     liveActivities: [],
                     searchText: "",
                     bottomClearance: 24,
-                    onSendTaskGuidance: { _, _, _ in },
-                    onRequestTaskCancellation: { _, _ in },
                     hasEarlierStoredMessages: history.hasEarlierMessages,
                     isViewingHistory: history.isViewingHistory,
                     isLoadingHistoryPage: history.isLoading,
                     onLoadEarlierHistory: { request(.earlier) },
                     onReturnToLatestHistory: { request(.latest) },
-                    onLocateCompactionSource: { await history.locateCompactionSource(request: $0) },
                     readLocalSource: { true },
                     permitsFollowupUIActions: false
                 )
@@ -86,29 +101,31 @@ struct MacAutomationSessionTabView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if failed {
                 ContentUnavailableView {
-                    Label(relayLabel("connections.automationUnavailable"), systemImage: "exclamationmark.circle")
+                    Label(unavailable, systemImage: "exclamationmark.circle")
                 } actions: {
                     Button("common.retry") { request(operation) }
                         .buttonStyle(MacActionButtonStyle())
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if history.window == nil || activeStatus != nil {
+            } else if history.window == nil || isRunning {
                 MacConversationLoadingView()
             } else {
                 ContentUnavailableView {
-                    Label(relayLabel("connections.automationNoMessages"), systemImage: "clock.arrow.circlepath")
+                    Label(isTask ? String(localized: "No messages yet") : relayLabel("connections.automationNoMessages"), systemImage: symbol)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MacDesignColor.canvas)
-        .task(id: requestID) { await readAndFollow() }
+        .task(id: "\(requestID):\(task?.isRunning == true)") { await readAndFollow() }
     }
+
+    private var symbol: String { isTask ? "arrow.triangle.branch" : "clock.arrow.circlepath" }
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(systemName: "clock.arrow.circlepath")
+            Image(systemName: symbol)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(MacDesignColor.brand)
                 .frame(width: 36, height: 36)
@@ -119,22 +136,22 @@ struct MacAutomationSessionTabView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    if let activeStatus {
-                        Text(activeStatus)
+                    if let status {
+                        Text(verbatim: status.text)
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(MacDesignColor.brand)
+                            .foregroundStyle(dispatchTone(status.tone))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
-                            .background(MacDesignColor.brand.opacity(0.12), in: Capsule())
+                            .background(dispatchTone(status.tone).opacity(0.12), in: Capsule())
                     }
                 }
-                Text(relayLabel("connections.automationReadOnly"))
+                Text(isTask ? String(localized: "Task conversation · Read only") : relayLabel("connections.automationReadOnly"))
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            Button(action: onBackToAutomations) {
-                Label(relayLabel("connections.backToAutomations"), systemImage: "arrow.uturn.backward")
+            Button(action: onBack) {
+                Label(isTask ? String(localized: "Back to Chat") : relayLabel("connections.backToAutomations"), systemImage: "arrow.uturn.backward")
                     .font(.system(size: 14, weight: .medium))
             }
             .buttonStyle(MacActionButtonStyle())
@@ -142,7 +159,7 @@ struct MacAutomationSessionTabView: View {
                 Button {
                     continueInChat()
                 } label: {
-                    Label(continueInChatLabel, systemImage: "bubble.left.and.bubble.right")
+                    Label(String(localized: "Continue in Chat"), systemImage: "bubble.left.and.bubble.right")
                         .font(.system(size: 14, weight: .medium))
                 }
                 .buttonStyle(.nolaProminent)
@@ -161,24 +178,6 @@ struct MacAutomationSessionTabView: View {
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .center)
         .background(MacDesignColor.canvas)
-    }
-
-    private var continueInChatLabel: String {
-        let lang = (locale.language.languageCode?.identifier ?? Locale.preferredLanguages.first ?? "en").lowercased()
-        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return "在對話中繼續" }
-        if lang.hasPrefix("zh") { return "在对话中继续" }
-        if lang.hasPrefix("ja") { return "チャットで続ける" }
-        if lang.hasPrefix("ko") { return "대화에서 계속하기" }
-        if lang.hasPrefix("de") { return "Im Chat fortsetzen" }
-        if lang.hasPrefix("es") { return "Continuar en el chat" }
-        if lang.hasPrefix("fr") { return "Continuer dans le chat" }
-        if lang.hasPrefix("ru") { return "Продолжить в чате" }
-        if lang.hasPrefix("pt") { return "Continuar no chat" }
-        if lang.hasPrefix("ar") { return "المتابعة في المحادثة" }
-        if lang.hasPrefix("it") { return "Continua nella chat" }
-        if lang.hasPrefix("hi") { return "चैट में जारी रखें" }
-        if lang.hasPrefix("id") || lang.hasPrefix("in") { return "Lanjutkan di Obrolan" }
-        return "Continue in Chat"
     }
 
     private func continueInChat() {
@@ -207,7 +206,7 @@ struct MacAutomationSessionTabView: View {
     private func readAndFollow() async {
         failed = false
         do {
-            // Automation sessions are deliberately excluded from the chat directory.
+            // These conversations are deliberately not in the chat directory.
             // Read the selected Core window directly and subscribe only while the run is active.
             switch operation {
             case .earlier:
@@ -217,7 +216,7 @@ struct MacAutomationSessionTabView: View {
             case .latest, .refresh:
                 try await history.select(conversationID: conversationID)
             }
-            while !Task.isCancelled, !history.isViewingHistory, activeStatus != nil {
+            while !Task.isCancelled, !history.isViewingHistory, isRunning {
                 if history.isLoading {
                     try await Task.sleep(for: .milliseconds(120))
                     continue
@@ -230,5 +229,52 @@ struct MacAutomationSessionTabView: View {
             guard !Task.isCancelled else { return }
             failed = true
         }
+    }
+}
+
+/// Opens the conversation of a task, and shows the state that the chat it belongs to has for it.
+struct MacTaskTab: View {
+    let model: MacWorkspaceModel
+    let task: MacTaskConversation
+    let onBack: () -> Void
+    @State private var history: MacConversationWindowModel?
+    @State private var status: MacConversationTabView.Status?
+    @State private var failure: String?
+    @State private var changes = 0
+
+    var body: some View {
+        Group {
+            if let history {
+                MacConversationTabView(conversationID: task.conversationID, fallbackTitle: task.title, history: history,
+                                       task: status, isTask: true, onBack: onBack)
+            } else if let failure {
+                ContentUnavailableView {
+                    Label(failure, systemImage: "exclamationmark.circle")
+                } actions: {
+                    Button("common.retry", action: open).buttonStyle(MacActionButtonStyle())
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).background(MacDesignColor.canvas)
+            } else {
+                MacConversationLoadingView().onAppear(perform: open)
+            }
+        }
+        .task(id: changes) { await followStatus() }
+        .onCoreChange([.activity]) { changes += 1 }
+    }
+
+    private func followStatus() async {
+        while !Task.isCancelled {
+            let entry = try? await model.inspectorProgress(conversationID: task.parentID).0
+            guard !Task.isCancelled else { return }
+            if let item = entry?.tasks.first(where: { $0.id == task.id }) {
+                status = item.status_text.map { .init(text: $0, tone: item.tone ?? "", isRunning: item.isActive) }
+                if !item.isActive { return }
+            }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        }
+    }
+
+    private func open() {
+        do { (history, failure) = (try model.taskConversationWindow(task), nil) } catch { failure = error.localizedDescription }
     }
 }

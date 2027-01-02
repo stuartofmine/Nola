@@ -18,6 +18,8 @@ import com.nola.data.remote.mobile_crypto.MobileCrypto
 import com.nola.data.remote.sse.SseEvent
 import com.nola.data.repository.*
 import com.nola.domain.model.*
+import com.nola.domain.projection.ConversationProjectionV1Decoder
+import com.nola.domain.projection.ConversationProjectionWindowV1
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.*
 import kotlinx.serialization.json.*
@@ -277,18 +279,8 @@ class WebAgentProvider @Inject constructor(
         webHostApi.cancelAdmittedRemoteSubmission(cfg.hostBaseUrl, cfg.token, identity, cfg.pinnedCertificateSha256)
     }
 
-    suspend fun cancelAgentTask(conversationId: String, parentRunId: String, taskId: String, configuration: Config): JsonObject {
-        val intent = buildJsonObject {
-            put("hostId", configuration.expectedHostId); put("conversationId", conversationId)
-            put("parentRunId", parentRunId); put("taskId", taskId)
-        }
-        return requestRemoteTaskCancellation(intent) { receiptOnly ->
-            webHostApi.taskCancellationCommand(configuration.hostBaseUrl, configuration.token, intent, receiptOnly, configuration.pinnedCertificateSha256)
-        }
-    }
-
-    suspend fun taskGuidanceCommand(intent: JsonObject, receiptOnly: Boolean, configuration: Config): JsonObject =
-        webHostApi.taskGuidanceCommand(configuration.hostBaseUrl, configuration.token, intent, receiptOnly, configuration.pinnedCertificateSha256)
+    internal suspend fun conversationWindow(id: String, before: Long?, configuration: Config): ConversationProjectionWindowV1 =
+        ConversationProjectionV1Decoder.decodeWindow(webHostApi.conversationWindow(configuration, id, before))
 
     fun taskProjectionEvents(
         conversationId: String, afterCursor: Long, configuration: Config, expectedSourceStoreEpoch: String?,

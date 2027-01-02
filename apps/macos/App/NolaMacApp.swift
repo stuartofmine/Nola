@@ -1913,6 +1913,10 @@ extension MacMainChatNavigationHandoff {
         handoff(.automationConversation(id: conversationID, title: resolvedTitle ?? ""), openWindow: openWindow)
     }
 
+    static func openTaskConversation(_ task: MacTaskConversation, openWindow: OpenWindowAction? = nil) {
+        handoff(.task(task), openWindow: openWindow)
+    }
+
     static func openConversationInMainWorkspace(
         conversationID: String,
         openWindow: OpenWindowAction? = nil

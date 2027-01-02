@@ -47,6 +47,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.isSelected
@@ -107,7 +108,6 @@ import com.nola.ui.screen.chat.ChatStreamingMarkdownSourceKey
 import com.nola.ui.screen.chat.ChatUiState
 import com.nola.ui.screen.chat.ConversationAccessSheet
 import com.nola.ui.screen.chat.ConversationResourcesPanel
-import com.nola.ui.screen.chat.HistoricalPartRuntimeEntryPoint
 import com.nola.ui.screen.chat.attachmentMessageMeta
 import com.nola.ui.screen.chat.requireIsolatedProductTestUser
 import com.nola.ui.screen.models.MODEL_ROW_TEST_TAG_PREFIX
@@ -197,7 +197,7 @@ class RealModelE2EAndroidTest {
         }
 
         val appCtx = context.applicationContext
-        val runtime = EntryPointAccessors.fromApplication(appCtx, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val runtime = EntryPointAccessors.fromApplication(appCtx, com.nola.data.local.CoreChangesEntryPoint::class.java).applicationRuntime()
         val secureTokens = SecureTokenStore(appCtx)
         val preferences = PreferenceDataStore(appCtx, secureTokens)
         val memoryProfile = MemoryProfileDataStore(appCtx, secureTokens, runtime)
@@ -434,7 +434,7 @@ class RealModelE2EAndroidTest {
         requireIsolatedProductTestUser(context)
         waitForWorkspaceReady()
         val runtime = EntryPointAccessors.fromApplication(
-            context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java,
+            context.applicationContext, com.nola.data.local.CoreChangesEntryPoint::class.java,
         ).applicationRuntime()
         val now = System.currentTimeMillis()
         fun create(title: String, knowledge: String? = null): String {
@@ -660,7 +660,7 @@ class RealModelE2EAndroidTest {
         }
         toggle.assertIsOn()
         if (mcpEndpoint != null) {
-            val app = EntryPointAccessors.fromApplication(context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+            val app = EntryPointAccessors.fromApplication(context.applicationContext, com.nola.data.local.CoreChangesEntryPoint::class.java).applicationRuntime()
             val serverId = app.listMcpServers().single { it.name == server }.serverId
             val allowed = JsonArray(listOf(JsonPrimitive(serverId)))
             val catalog = app.mobileMcpHost(buildJsonObject {
@@ -710,7 +710,7 @@ class RealModelE2EAndroidTest {
         name.assert(hasText(server))
         url.assert(hasText(savedUrl))
         // Change the same endpoint through Core while its editor holds an unsaved draft.
-        val runtime = EntryPointAccessors.fromApplication(context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val runtime = EntryPointAccessors.fromApplication(context.applicationContext, com.nola.data.local.CoreChangesEntryPoint::class.java).applicationRuntime()
         val original = runtime.mcpEditorSnapshots().single { it.server.name == server }
         val externalUrl = "https://example.org/changed"
         val staleDraft = "https://example.org/unsaved"
@@ -750,7 +750,7 @@ class RealModelE2EAndroidTest {
         assumeTrue("Requires the isolated mobile E2E model endpoint", port != null)
         requireIsolatedProductTestUser(context)
         val app = context.applicationContext
-        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val runtime = EntryPointAccessors.fromApplication(app, com.nola.data.local.CoreChangesEntryPoint::class.java).applicationRuntime()
         val secure = SecureTokenStore(app)
         val preferences = PreferenceDataStore(app, secure)
         val store = MemoryProfileDataStore(app, secure, runtime)
@@ -1037,7 +1037,7 @@ class RealModelE2EAndroidTest {
         assumeTrue("Requires an isolated AVD with seeded Contacts, calendar and reminder providers", port != null)
         requireIsolatedProductTestUser(context)
         val app = context.applicationContext
-        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val runtime = EntryPointAccessors.fromApplication(app, com.nola.data.local.CoreChangesEntryPoint::class.java).applicationRuntime()
         val secure = SecureTokenStore(app)
         val preferences = PreferenceDataStore(app, secure)
         val store = MemoryProfileDataStore(app, secure, runtime)
@@ -1169,7 +1169,7 @@ class RealModelE2EAndroidTest {
         assumeTrue("Requires a disposable AVD", !args.getString("isolatedAvdRunId").isNullOrBlank())
         requireIsolatedProductTestUser(context)
         val app = context.applicationContext
-        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val runtime = EntryPointAccessors.fromApplication(app, com.nola.data.local.CoreChangesEntryPoint::class.java).applicationRuntime()
         val prefs = EntryPointAccessors.fromApplication(app,
             com.nola.ui.screen.chat.ChatArtifactHostEntryPoint::class.java).preferenceDataStore()
         waitForWorkspaceReady()
@@ -1232,7 +1232,7 @@ class RealModelE2EAndroidTest {
         assumeTrue("Requires a disposable AVD", !args.getString("isolatedAvdRunId").isNullOrBlank())
         requireIsolatedProductTestUser(context)
         val runtime = EntryPointAccessors.fromApplication(
-            context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java,
+            context.applicationContext, com.nola.data.local.CoreChangesEntryPoint::class.java,
         ).applicationRuntime()
         waitForWorkspaceReady()
         check(runtime.chatgptPlanStatus().state == "signed_out")
@@ -1288,7 +1288,7 @@ class RealModelE2EAndroidTest {
         require(args.getString("isolatedUserId") == "0")
         requireIsolatedProductTestUser(context)
         val app = context.applicationContext
-        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val runtime = EntryPointAccessors.fromApplication(app, com.nola.data.local.CoreChangesEntryPoint::class.java).applicationRuntime()
         val store = MemoryProfileDataStore(app, SecureTokenStore(app), runtime)
         val prefs = EntryPointAccessors.fromApplication(app,
             com.nola.ui.screen.chat.ChatArtifactHostEntryPoint::class.java).preferenceDataStore()
@@ -2040,7 +2040,7 @@ class RealModelE2EAndroidTest {
 
     private fun verifyPairedBotAndEditor() {
         val runtime = EntryPointAccessors.fromApplication(
-            context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java,
+            context.applicationContext, com.nola.data.local.CoreChangesEntryPoint::class.java,
         ).applicationRuntime()
         val botCopy = com.nola.ui.components.BotEditorStrings(context)
         val id = "bot-mobile-partner"
@@ -2192,7 +2192,7 @@ class RealModelE2EAndroidTest {
             try { file.readText().trim() } finally { file.delete() }
         }
         val runtime = EntryPointAccessors.fromApplication(
-            context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java
+            context.applicationContext, com.nola.data.local.CoreChangesEntryPoint::class.java
         ).applicationRuntime()
         assertEquals(AndroidAgentPermissionMode.WorkspaceAuto, runtime.conversationPermissionMode(owner))
         waitForWorkspaceReady()
@@ -2313,7 +2313,7 @@ class RealModelE2EAndroidTest {
 
     private fun verifyAndroidModelEditing() {
         val app = context.applicationContext
-        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val runtime = EntryPointAccessors.fromApplication(app, com.nola.data.local.CoreChangesEntryPoint::class.java).applicationRuntime()
         val secure = SecureTokenStore(app)
         val store = MemoryProfileDataStore(app, secure, runtime)
         runBlocking {
@@ -2451,7 +2451,7 @@ class RealModelE2EAndroidTest {
         assumeTrue("The paired disposable Host must be disconnected", args.getString("offlineHost") == "true")
         requireIsolatedProductTestUser(context)
         val runtime = EntryPointAccessors.fromApplication(
-            context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java
+            context.applicationContext, com.nola.data.local.CoreChangesEntryPoint::class.java
         ).applicationRuntime()
         val localRouting = runtime.subagentRoutingConfig()
         lateinit var models: com.nola.ui.screen.models.ModelsViewModel
@@ -2503,7 +2503,7 @@ class RealModelE2EAndroidTest {
 
     private fun verifyEmbeddedGoalScheduling() {
         val runtime = EntryPointAccessors.fromApplication(
-            context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java
+            context.applicationContext, com.nola.data.local.CoreChangesEntryPoint::class.java
         ).applicationRuntime()
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
@@ -2538,6 +2538,7 @@ class RealModelE2EAndroidTest {
                                 sessionTitle = "核对发布计划", state = state, load = viewModel::loadConversationProgress,
                                 pendingControl = viewModel::pendingGoalControl, submitControl = viewModel::submitGoalControl,
                                 discardControl = viewModel::discardPendingGoalControl, onClose = { activity.finish() },
+                                loadTask = viewModel::loadTaskConversation,
                             )
                         }
                     }
@@ -3096,7 +3097,7 @@ class RealModelE2EAndroidTest {
             fixture != null && InstrumentationRegistry.getArguments().getString("realLlmToolCalls") == "true")
         requireIsolatedProductTestUser(context)
         val app = context.applicationContext
-        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val runtime = EntryPointAccessors.fromApplication(app, com.nola.data.local.CoreChangesEntryPoint::class.java).applicationRuntime()
         val secure = SecureTokenStore(app)
         val preferences = PreferenceDataStore(app, secure)
         val store = MemoryProfileDataStore(app, secure, runtime)
@@ -3197,7 +3198,7 @@ class RealModelE2EAndroidTest {
     private fun checkAutomationEditor() {
         requireIsolatedProductTestUser(context)
         val app = context.applicationContext
-        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val runtime = EntryPointAccessors.fromApplication(app, com.nola.data.local.CoreChangesEntryPoint::class.java).applicationRuntime()
         val store = MemoryProfileDataStore(app, SecureTokenStore(app), runtime)
         val client = io.ktor.client.HttpClient(io.ktor.client.engine.cio.CIO)
         try {

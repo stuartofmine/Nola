@@ -103,7 +103,7 @@ internal fun decodeWebHostChatHistory(
         ConversationMessage(
             id = messageId, conversationId = localId, canonicalParts = attachments,
             role = role,
-            text = text, createdAt = row.getValue("createdAtMs").jsonPrimitive.long, meta = meta,
+            text = text, expertMentions = row["expert_mentions"] as? JsonObject, createdAt = row.getValue("createdAtMs").jsonPrimitive.long, meta = meta,
             replyAttribution = ReplyAttribution.parseOptionalFromMessageJson(row),
             replyProgress = if (complete) ReplyProgress.decode(row["reply_progress"]) else null,
             replyOwnerId = run?.let { "$it:assistant" },

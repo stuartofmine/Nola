@@ -149,30 +149,6 @@ nonisolated public struct AgentCoreCapabilityOrigin: Decodable, Equatable, Senda
     }
 }
 
-nonisolated public struct AgentCoreSourceEvidence: Decodable, Equatable, Sendable {
-    public let kind: String
-    public let usage: ChatMemoryUsageEvidence?
-    private enum CodingKeys: String, CodingKey { case kind, usage }
-    private struct AnyKey: CodingKey {
-        let stringValue: String
-        let intValue: Int? = nil
-        init?(stringValue: String) { self.stringValue = stringValue }
-        init?(intValue: Int) { return nil }
-    }
-    public init(from decoder: Decoder) throws {
-        let keys = try decoder.container(keyedBy: AnyKey.self)
-        guard Set(keys.allKeys.map(\.stringValue)) == Set(["kind", "usage"]) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Evidence contains only typed redacted usage"))
-        }
-        let v = try decoder.container(keyedBy: CodingKeys.self)
-        kind = try v.decode(String.self, forKey: .kind)
-        guard kind == "memory" else {
-            throw DecodingError.dataCorruptedError(forKey: .kind, in: v, debugDescription: "Unknown evidence kind")
-        }
-        usage = try v.decode(ChatMemoryUsageEvidence.self, forKey: .usage)
-    }
-}
-
 nonisolated public enum AgentCoreTextReview: String, Codable, Equatable, Sendable { case pending, approved, rejected, interrupted }
 
 nonisolated public struct AgentCoreToolPermission: Decodable, Equatable, Sendable {

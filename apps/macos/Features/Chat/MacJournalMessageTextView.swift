@@ -105,18 +105,6 @@ struct MacJournalReaderSelection: Identifiable {
     let presentation: MacJournalBodyPresentation
 }
 
-struct MacHistoricalReaderSelection: Identifiable {
-    let id = UUID()
-    let selections: [MacHistoricalPartSelection]
-    let reader: MacHistoricalPartDetailModel.Reader?
-}
-
-enum MacMessageReaderSelection: Identifiable {
-    case body(MacJournalReaderSelection)
-    case historical(MacHistoricalReaderSelection)
-    var id: UUID { switch self { case .body(let value): value.id; case .historical(let value): value.id } }
-}
-
 /// Modal residency belongs to the message, never a regroupable Part child.
 @MainActor
 struct MacMessageReaderPresenter: ViewModifier {
@@ -127,13 +115,8 @@ struct MacMessageReaderPresenter: ViewModifier {
         return content
             .sheet(item: Binding(get: { owner.readerEpoch == epoch ? owner.readerSelection : nil },
                 set: { owner.updateReader($0, replacing: presentedID, epoch: epoch) })) { selection in
-                switch selection {
-                case .body(let value):
-                    MacJournalTextReader(reference: value.reference, partID: value.partID,
-                        content: value.content, presentation: value.presentation)
-                case .historical(let value):
-                    MacHistoricalPartDetailsView(selections: value.selections, reader: value.reader)
-                }
+                MacJournalTextReader(reference: selection.reference, partID: selection.partID,
+                    content: selection.content, presentation: selection.presentation)
             }
             .onDisappear { owner.invalidateReaders(epoch: epoch) }
     }
@@ -170,12 +153,12 @@ final class MacJournalPresentationOwner {
     var completedToolExpansions: [String: Bool] = [:]
     var processChoices: [String: Bool] = [:]
     private(set) var readerEpoch = UUID()
-    private(set) var readerSelection: MacMessageReaderSelection?
-    func openReader(_ selection: MacMessageReaderSelection, epoch: UUID) {
+    private(set) var readerSelection: MacJournalReaderSelection?
+    func openReader(_ selection: MacJournalReaderSelection, epoch: UUID) {
         guard epoch == readerEpoch else { return }
         readerSelection = selection
     }
-    func updateReader(_ selection: MacMessageReaderSelection?, replacing expectedID: UUID?, epoch: UUID) {
+    func updateReader(_ selection: MacJournalReaderSelection?, replacing expectedID: UUID?, epoch: UUID) {
         guard epoch == readerEpoch, readerSelection?.id == expectedID else { return }
         readerSelection = selection
     }
@@ -184,19 +167,13 @@ final class MacJournalPresentationOwner {
         readerEpoch = UUID(); readerSelection = nil
     }
 
-    var bodyReader: MacJournalReaderSelection? {
-        get { if case .body(let value)? = readerSelection { value } else { nil } }
-    }
-    var historicalReader: MacHistoricalReaderSelection? {
-        get { if case .historical(let value)? = readerSelection { value } else { nil } }
-    }
     func retainProcessExpansion(partIDs: [String], in segmentPartIDs: [String]) {
         guard !segmentPartIDs.isEmpty, partIDs.allSatisfy({ segmentPartIDs.contains($0) }),
               !segmentPartIDs.contains(where: { processChoices[$0] == false }) else { return }
         for partID in partIDs { processChoices[partID] = true }
     }
     var activityCoverage = MacJournalActivityCoverage()
-    var referenceCoverage = MacJournalReferenceCoverage()
+    var attachmentCoverage = MacJournalAttachmentCoverage()
     @ObservationIgnored private var desired: MacJournalMessageReference?
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -222,7 +199,7 @@ final class MacJournalPresentationOwner {
             processChoices = [:]
             invalidateReaders()
             activityCoverage = MacJournalActivityCoverage()
-            referenceCoverage = MacJournalReferenceCoverage()
+            attachmentCoverage = MacJournalAttachmentCoverage()
             bodies = [:]
             mountedBodies = [:]
             bodyOrder = []
@@ -247,25 +224,18 @@ final class MacJournalPresentationOwner {
                     activityCoverage.adopt(identity: next.cursor.identity,
                         partIDs: Set(values.compactMap { part in
                             switch part.metadata {
-                            case .reasoning, .step, .tool, .error, .skill, .modelAttempt, .task: part.part_id
+                            case .reasoning, .tool, .error: part.part_id
                             default: nil
                             }
-                        }), taskIDs: Set(values.compactMap { part in
-                            if case .task(let task) = part.metadata { return task.task_id }; return nil
                         }), failurePartIDs: Set(values.compactMap { part in
                             if case .error = part.metadata { return part.part_id }; return nil
                         }))
                     if activityCoverage != self.activityCoverage { self.activityCoverage = activityCoverage }
-                    var referenceCoverage = self.referenceCoverage
-                    referenceCoverage.adopt(identity: next.cursor.identity,
-                        sourceIDs: Set(values.compactMap { part in
-                            if case .source(let source) = part.metadata { return source.source_id }; return nil
-                        }), citationIDs: Set(values.compactMap { part in
-                            if case .citation(let citation) = part.metadata { return citation.citation_id }; return nil
-                        }), attachmentIDs: Set(values.compactMap { part in
-                            if case .attachment(let attachment) = part.metadata { return attachment.attachment_id }; return nil
-                        }))
-                    if referenceCoverage != self.referenceCoverage { self.referenceCoverage = referenceCoverage }
+                    var attachmentCoverage = self.attachmentCoverage
+                    attachmentCoverage.adopt(identity: next.cursor.identity, attachmentIDs: Set(values.compactMap { part in
+                        if case .attachment(let attachment) = part.metadata { return attachment.attachment_id }; return nil
+                    }))
+                    if attachmentCoverage != self.attachmentCoverage { self.attachmentCoverage = attachmentCoverage }
                     self.error = nil
                     if self.desired == next { return }
                 } catch {
@@ -600,19 +570,6 @@ nonisolated enum MacJournalPreviewLoadState: Equatable {
 }
 
 nonisolated enum MacJournalActivityTitle {
-    static func symbol(state: String) -> String {
-        switch state {
-        case "completed": "checkmark.circle"
-        case "failed": "exclamationmark.circle"
-        case "cancelled", "cancelling": "xmark.circle"
-        case "stall_warning", "stall_timeout": "exclamationmark.triangle"
-        case "pending", "queued": "clock"
-        case "waiting", "waiting_for_input", "waiting_for_permission", "suspended", "retry_waiting": "pause.circle"
-        case "sealed": "circle.dotted"
-        default: "questionmark.circle"
-        }
-    }
-
     static func hasDetails(title: MacJournalText, bodies: [MacAssistantJournalContentReference]) -> Bool {
         bodies.contains { body in
             guard body.utf8_bytes != "0" else { return false }
@@ -628,10 +585,9 @@ nonisolated enum MacJournalActivityTitle {
         hasDetails || !["completed", "sealed", "cancelled"].contains(state)
     }
 
-    static func label(isReasoning: Bool, isRunning: Bool = false, inlineTitle: String?) -> String {
-        // Reasoning is a typed protocol activity. Its wire title is not UI copy.
-        if isReasoning { return isRunning ? String(localized: "Thinking") : String(localized: "Thinking Process") }
-        return inlineTitle.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Step")
+    /// Reasoning is a typed activity. The title on the wire is not text for a person.
+    static func label(isRunning: Bool) -> String {
+        isRunning ? String(localized: "Thinking") : String(localized: "Thinking Process")
     }
 }
 
@@ -872,35 +828,6 @@ nonisolated struct MacTurnActivitySummary {
     }
 }
 
-/// Reference metadata is a compact footer; prose and interactive surfaces keep
-/// their committed flow. All canonical reference IDs remain in coverage.
-nonisolated struct MacJournalSourceGrouping {
-    var parts: [MacAssistantJournalPart] = []
-    var referenceIDs = Set<String>()
-    init(_ journal: [MacAssistantJournalPart]) {
-        var seen = Set<String>()
-        for part in journal {
-            let uri: MacJournalText
-            let fallback: String
-            switch part.metadata {
-            case .source(let source): uri = source.uri; fallback = source.source_id
-            case .citation(let citation):
-                uri = citation.uri; fallback = citation.source_id
-                // Distinct pinpoint citations retain their own locations/ranges.
-                if citation.location != nil || citation.byte_range != nil {
-                    referenceIDs.insert(part.part_id); parts.append(part); continue
-                }
-            default: continue
-            }
-            referenceIDs.insert(part.part_id)
-            let key: String
-            if case .inline(let value) = uri, !value.isEmpty { key = "uri:" + value }
-            else { key = "source:" + fallback }
-            if seen.insert(key).inserted { parts.append(part) }
-        }
-    }
-}
-
 nonisolated enum MacJournalRunStatus {
     static func attentionState(_ outcome: String?) -> String? {
         guard let outcome, ["failed", "blocked", "incomplete"].contains(outcome) else { return nil }
@@ -934,11 +861,8 @@ nonisolated struct MacJournalCompletedToolGrouping {
                     flush()
                     continue
                 }
-                // Contiguous completion is not ownership: never fold a cell's
-                // children together with another cell or a model-owned call,
-                // and keep semantic stages cleanly separated.
-                if let previous = run.last, case .tool(let prior) = previous.metadata,
-                   prior.execution_source != tool.execution_source || runStage != stage { flush() }
+                // Keep the kinds of work cleanly separated.
+                if runStage != stage { flush() }
                 if runStage == nil { runStage = stage }
                 run.append(part)
             } else if case .reasoning(let activity) = part.metadata, !activity.isRunning {
@@ -954,8 +878,7 @@ nonisolated struct MacJournalCompletedToolGrouping {
 enum MacJournalTextRead {
     /// Explicit user export only. Keep one snapshot pinned for every metadata
     /// page and body range; clipboard callers publish only the complete result.
-    static func markdown(_ reference: MacJournalMessageReference, historicalFallback: String,
-                         answerOnly: Bool = false) async throws -> String {
+    static func markdown(_ reference: MacJournalMessageReference, answerOnly: Bool = false) async throws -> String {
         try Task.checkCancellation()
         let task = Task.detached(priority: .userInitiated) {
             let port = try MacJournalPortPool.port(for: reference.databaseURL)
@@ -965,7 +888,7 @@ enum MacJournalTextRead {
                 try port.assistantJournalParts(snapshot: snapshot, afterPartID: after)
             }, range: { partID, content, offset in
                 try port.assistantJournalRange(snapshot: snapshot, partID: partID, content: content, offsetBytes: offset)
-            }) ?? historicalFallback
+            })
         }
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
@@ -973,7 +896,7 @@ enum MacJournalTextRead {
     /// One immutable source snapshot serves every page and body range.
     nonisolated static func publicMarkdown(at cursor: MacAssistantJournalCursor, answerOnly: Bool = false,
         parts readParts: (String?) async throws -> MacAssistantJournalPartPage,
-        range readRange: (String, MacAssistantJournalContentReference, String) async throws -> MacAssistantJournalTextRange) async throws -> String? {
+        range readRange: (String, MacAssistantJournalContentReference, String) async throws -> MacAssistantJournalTextRange) async throws -> String {
         var after: String?
         var seen = Set<String>()
         var markdown: [(position: UInt64, id: String, content: MacAssistantJournalContentReference)] = []
@@ -984,12 +907,11 @@ enum MacJournalTextRead {
             guard page.at == cursor else { throw MacRemoteHostError.invalidResponse }
             for part in page.parts {
                 guard part.identity == cursor.identity, seen.insert(part.part_id).inserted else { throw MacRemoteHostError.invalidResponse }
-                if case .historical(let value) = part.metadata, value.canonical_kind == "text" { return nil }
                 if answerOnly, MacJournalPartFlow.activityKind(part) == .tool {
                     guard let position = UInt64(part.order_key.position) else { throw MacRemoteHostError.invalidResponse }
                     lastTool = max(position, lastTool ?? 0)
                 }
-                guard case .text(let text) = part.metadata, text.visibility == "public", part.order_key.section == "transcript",
+                guard case .text(let text) = part.metadata, text.visibility == "public",
                       let content = part.bodies.first(where: { $0.field == "markdown" }) else { continue }
                 guard let position = UInt64(part.order_key.position) else { throw MacRemoteHostError.invalidResponse }
                 markdown.append((position, part.part_id, content))
@@ -1070,19 +992,15 @@ enum MacJournalTextRead {
                 }
                 next = page.next_part_id
             } while next != nil
-            let ordered = try values.values.map { part -> (Int, UInt64, MacAssistantJournalPart) in
-                let sections = ["transcript": 0, "tasks": 1, "skills": 2, "model_attempts": 3]
-                guard let section = sections[part.order_key.section], let position = UInt64(part.order_key.position) else {
-                    throw MacRemoteHostError.invalidResponse
-                }
-                return (section, position, part)
+            let ordered = try values.values.map { part -> (UInt64, MacAssistantJournalPart) in
+                guard let position = UInt64(part.order_key.position) else { throw MacRemoteHostError.invalidResponse }
+                return (position, part)
             }.sorted { left, right in
                 if left.0 != right.0 { return left.0 < right.0 }
-                if left.1 != right.1 { return left.1 < right.1 }
-                return left.2.part_id.utf8.lexicographicallyPrecedes(right.2.part_id.utf8)
+                return left.1.part_id.utf8.lexicographicallyPrecedes(right.1.part_id.utf8)
             }
             try Task.checkCancellation()
-            return ordered.map { $0.2 }
+            return ordered.map { $0.1 }
         }
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
@@ -1180,11 +1098,8 @@ struct MacJournalMessageTextView: View {
     @Environment(\.uiSurfaceContext) private var uiSurfaceContext
     let reference: MacJournalMessageReference
     var deliveryState: MacChatMessage.DeliveryState? = nil
-    var onActivitiesLoaded: (MacAssistantJournalIdentity, Set<String>, Set<String>) -> Void = { _, _, _ in }
-    var onSendTaskGuidance: (String, String) -> Void = { _, _ in }
-    var onRequestTaskCancellation: (String) -> Void = { _ in }
-    var taskGuidance: [String: AgentCoreTaskGuidanceQueue] = [:]
-    var onReferencesLoaded: (MacAssistantJournalIdentity, Set<String>, Set<String>, Set<String>) -> Void = { _, _, _, _ in }
+    var onActivitiesLoaded: (MacAssistantJournalIdentity, Set<String>) -> Void = { _, _ in }
+    var onAttachmentsLoaded: (MacAssistantJournalIdentity, Set<String>) -> Void = { _, _ in }
     var presentationOwner: MacJournalPresentationOwner?
     @State private var localOwner = MacJournalPresentationOwner()
     @State private var terminalOutcome: (owner: MacJournalOwnerKey, value: String)?
@@ -1207,8 +1122,6 @@ struct MacJournalMessageTextView: View {
     @ViewBuilder private func journalParts(_ visibleParts: [MacAssistantJournalPart],
         allParts: [MacAssistantJournalPart], reference loadedReference: MacJournalMessageReference,
         inlineReasoning: Bool = false) -> some View {
-        // Owned reads still use canonical Parts. Reference metadata is grouped
-        // separately; prose, tools and interactive surfaces keep their flow.
         let grouping = MacJournalCompletedToolGrouping(inlineReasoning ? allParts : [])
         // Opening the process should immediately reveal the latest reasoning.
         // Keep earlier rounds available independently, without loading their bodies.
@@ -1225,26 +1138,15 @@ struct MacJournalMessageTextView: View {
                 if MacJournalActivityTitle.showsReasoning(state: activity.state,
                     hasDetails: MacJournalActivityTitle.hasDetails(title: activity.title, bodies: part.bodies)) {
                     let showInline = part.part_id == activeReasoningID
-                    MacJournalActivityView(reference: loadedReference, part: part, activity: activity, isReasoning: true,
+                    MacJournalReasoningView(reference: loadedReference, part: part, activity: activity,
                         inlineDetails: showInline, defaultExpanded: showInline)
                 }
-            } else if case .step(let activity) = part.metadata {
-                MacJournalActivityView(reference: loadedReference, part: part, activity: activity, isReasoning: false)
             } else if case .tool(let tool) = part.metadata {
                 if MacExecutionStage.from(capabilityID: tool.capability_id, executionStage: tool.executionStage) == .compacting {
                     MacJournalCompactionRow(tool: tool)
                 } else { MacJournalToolView(reference: loadedReference, part: part, tool: tool) }
             } else if case .error(let failure) = part.metadata {
                 MacJournalFailureView(reference: loadedReference, part: part, failure: failure)
-            } else if case .skill(let skill) = part.metadata {
-                MacJournalSkillView(reference: loadedReference, part: part, skill: skill, delivery: effectiveDelivery)
-            } else if case .modelAttempt(let attempt) = part.metadata {
-                MacJournalModelAttemptView(reference: loadedReference, part: part, attempt: attempt)
-            } else if case .task(let task) = part.metadata {
-                MacJournalTaskView(reference: loadedReference, part: part, task: task,
-                    guidance: taskGuidance[task.task_id], onSendGuidance: onSendTaskGuidance,
-                    onRequestCancellation: onRequestTaskCancellation)
-                    .id(loadedReference.ownerKey)
             } else if case .uiSurface(let value) = part.metadata {
                 if value.surface.identity.owner.conversation_id == loadedReference.cursor.identity.conversation_id,
                    value.surface.identity.owner.message_id == loadedReference.cursor.identity.assistant_message_id,
@@ -1254,19 +1156,8 @@ struct MacJournalMessageTextView: View {
                         .id(value.surface.identity)
                 }
             } else if case .attachment(let attachment) = part.metadata {
-                MacJournalSourceView(reference: loadedReference, part: part,
-                    title: attachment.name, uri: attachment.uri, mime: attachment.mime_type,
-                    operation: attachment.operation, isAttachment: true)
-            } else if case .source(let source) = part.metadata {
-                MacJournalSourceView(reference: loadedReference, part: part,
-                    title: source.title, uri: source.uri, mime: source.mime_type)
-            } else if case .citation(let citation) = part.metadata {
-                MacJournalSourceView(reference: loadedReference, part: part,
-                    title: citation.title, uri: citation.uri, mime: citation.mime_type, location: citation.location)
-            } else if case .historical(let historical) = part.metadata {
-                MacJournalHistoricalPartView(reference: loadedReference, part: part, historical: historical)
-                    .id(MacHistoricalJournalPartViewKey(owner: loadedReference.ownerKey, partID: part.part_id,
-                        canonicalRevision: historical.canonical_revision))
+                MacJournalAttachmentView(reference: loadedReference, part: part,
+                    title: attachment.name, uri: attachment.uri, mime: attachment.mime_type, operation: attachment.operation)
             } else if case .text(let text) = part.metadata,
                MacJournalPartFlow.rendersPublicTextPart(part, runDelivery: effectiveDelivery),
                let content = part.bodies.first(where: { $0.field == "markdown" }) {
@@ -1282,9 +1173,7 @@ struct MacJournalMessageTextView: View {
         // for every row when a long journal projection is published.
         let projection = selectedProjection
         let ordered = projection?.parts ?? []
-        let sources = MacJournalSourceGrouping(ordered)
         let renderable = ordered.filter { part in
-            guard !sources.referenceIDs.contains(part.part_id) else { return false }
             if case .tool(let value) = part.metadata {
                 return !MacToolTraceDisplayPolicy.isProtocolPlumbingTool(value.capability_id)
             }
@@ -1293,7 +1182,7 @@ struct MacJournalMessageTextView: View {
             }
             return true
         }
-        let waiting = effectiveDelivery == .running && owner.error == nil && sources.parts.isEmpty
+        let waiting = effectiveDelivery == .running && owner.error == nil
             && !renderable.contains { part in
                 if case .text = part.metadata {
                     return part.bodies.contains { $0.field == "markdown" && $0.utf8_bytes != "0" }
@@ -1319,10 +1208,6 @@ struct MacJournalMessageTextView: View {
                             }
                         }
                     } else { journalParts(segment.parts, allParts: ordered, reference: loadedReference) }
-                }
-                if !sources.parts.isEmpty {
-                    MacJournalReferenceFooter(reference: loadedReference, parts: sources.parts)
-                        .id(loadedReference.ownerKey)
                 }
             }
             if let state = MacJournalRunStatus.attentionState(outcome) {
@@ -1367,20 +1252,11 @@ struct MacJournalMessageTextView: View {
             if let loaded {
                 onActivitiesLoaded(loaded.cursor.identity, Set(parts.compactMap { part in
                     switch part.metadata {
-                    case .reasoning, .step, .tool, .error, .skill, .modelAttempt, .task: return part.part_id
+                    case .reasoning, .tool, .error: return part.part_id
                     default: return nil
                     }
-                }), Set(parts.compactMap { part in
-                    if case .task(let task) = part.metadata { return task.task_id }
-                    return nil
                 }))
-                onReferencesLoaded(loaded.cursor.identity, Set(parts.compactMap { part in
-                    if case .source(let source) = part.metadata { return source.source_id }
-                    return nil
-                }), Set(parts.compactMap { part in
-                    if case .citation(let citation) = part.metadata { return citation.citation_id }
-                    return nil
-                }), Set(parts.compactMap { part in
+                onAttachmentsLoaded(loaded.cursor.identity, Set(parts.compactMap { part in
                     if case .attachment(let attachment) = part.metadata { return attachment.attachment_id }
                     return nil
                 }))
@@ -1425,53 +1301,13 @@ struct MacJournalMessageTextView: View {
 }
 
 @MainActor
-private struct MacJournalReferenceFooter: View {
-    let reference: MacJournalMessageReference
-    let parts: [MacAssistantJournalPart]
-    @State private var showsAll = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Text("Sources", tableName: "Chat")
-                Text(parts.count, format: .number)
-            }.font(.caption).foregroundStyle(.secondary)
-            ForEach(Array(parts.prefix(showsAll ? parts.count : 3).enumerated()), id: \.element.part_id) { index, part in
-                switch part.metadata {
-                case .source(let value):
-                    MacJournalSourceView(reference: reference, part: part, title: value.title,
-                        uri: value.uri, mime: value.mime_type, referenceNumber: index + 1)
-                case .citation(let value):
-                    MacJournalSourceView(reference: reference, part: part, title: value.title,
-                        uri: value.uri, mime: value.mime_type, location: value.location, referenceNumber: index + 1)
-                default: EmptyView()
-                }
-            }
-            if parts.count > 3 {
-                Button { showsAll.toggle() } label: {
-                    (showsAll ? Text("Show fewer sources", tableName: "Chat") : Text("Show all sources", tableName: "Chat"))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .frame(minHeight: 28).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.journal.sources.toggle")
-                    .accessibilityValue(showsAll ? Text("Expanded", tableName: "Chat") : Text("Collapsed", tableName: "Chat"))
-            }
-        }.accessibilityElement(children: .contain)
-            .accessibilityIdentifier("chat.journal.references")
-    }
-}
-
-@MainActor
-private struct MacJournalSourceView: View {
+private struct MacJournalAttachmentView: View {
     let reference: MacJournalMessageReference
     let part: MacAssistantJournalPart
     let title: MacJournalText
     let uri: MacJournalText
     let mime: MacJournalText?
-    var location: MacAssistantJournalMetadata.Location?
     var operation: MacJournalText?
-    var isAttachment = false
-    var referenceNumber: Int? = nil
     @State private var showsDetails = false
     @State private var resolvedTitle: String?
     @State private var resolvedTitleKey: MacJournalFieldReadKey?
@@ -1502,20 +1338,12 @@ private struct MacJournalSourceView: View {
                 MacJournalArtifactList(reference: reference, artifacts: [
                     .init(uri: address, name: name ?? URL(string: address)?.host ?? address,
                         mimeType: mime.flatMap(inline), operation: operation.flatMap(inline))
-                ], referenceStyle: !isAttachment, referenceNumber: referenceNumber, onDetails: { showsDetails = true })
+                ], onDetails: { showsDetails = true })
             } else if let name {
-                Text(verbatim: name).font(isAttachment ? .body : .caption).foregroundStyle(.secondary)
+                Text(verbatim: name).font(.body).foregroundStyle(.secondary)
                 if let operation = operation.flatMap(inline) {
                     Text(verbatim: operation).font(.caption).foregroundStyle(.secondary)
                 }
-            }
-            if let location {
-                HStack {
-                    if let page = location.page { Text("Page"); Text(verbatim: page) }
-                    if let line = location.line_start { Text("Line"); Text(verbatim: line) }
-                    if let end = location.line_end { Text(verbatim: "– " + end) }
-                }.font(.caption).foregroundStyle(.secondary)
-                if let section = location.section.flatMap(inline) { Text(verbatim: section).font(.caption) }
             }
         }
         .contextMenu {
@@ -1529,14 +1357,13 @@ private struct MacJournalSourceView: View {
                     if let address { Text(verbatim: address).font(.caption).textSelection(.enabled) }
                     ForEach(part.bodies, id: \.field) { content in
                         MacJournalTextPreview(reference: reference, partID: part.part_id, content: content, isFinal: true,
-                            presentation: content.field == "source_evidence" ? .structured("evidence") : .plain,
-                            usesMonospacedText: false)
+                            presentation: .plain, usesMonospacedText: false)
                     }
                 }.padding(16)
             }.frame(width: 440, height: 300)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(isAttachment ? "chat.journal.attachment" : "chat.journal.source")
+        .accessibilityIdentifier("chat.journal.attachment")
         .onChange(of: reference.ownerKey) { _, _ in showsDetails = false }
         .task(id: titleReadKey) {
             let key = titleReadKey
@@ -1569,86 +1396,6 @@ private struct MacJournalSourceView: View {
     private func inline(_ value: MacJournalText) -> String? {
         if case .inline(let text) = value { return text }
         return nil
-    }
-}
-
-@MainActor
-private struct MacJournalTaskView: View {
-    let reference: MacJournalMessageReference
-    let part: MacAssistantJournalPart
-    let task: MacAssistantJournalMetadata.Task
-    let guidance: AgentCoreTaskGuidanceQueue?
-    let onSendGuidance: (String, String) -> Void
-    let onRequestCancellation: (String) -> Void
-    @Environment(\.macTranscriptReadOnly) private var readOnly
-    @State private var draft = ""
-    private var terminal: Bool { task.isTerminal }
-    private var taskTitle: String {
-        let trimmed = task.display_key.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (!trimmed.isEmpty && trimmed != task.task_id && trimmed != "task.background") ? trimmed
-            : String(localized: "Task")
-    }
-
-    private var isStallCondition: Bool {
-        task.state == "stall_warning" || task.state == "stall_timeout"
-            || task.display_key.localizedCaseInsensitiveContains("stall_warning")
-            || task.display_key.localizedCaseInsensitiveContains("stall_timeout")
-            || part.bodies.contains { $0.field.localizedCaseInsensitiveContains("stall") }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label {
-                    Text(verbatim: taskTitle)
-                } icon: {
-                    Image(systemName: isStallCondition ? "exclamationmark.triangle.fill" : "list.bullet.rectangle")
-                        .foregroundStyle(isStallCondition ? MacDesignColor.warning : .primary)
-                }
-                Spacer(minLength: 8)
-                MacJournalStatusText(state: task.state)
-            }
-            if isStallCondition {
-                Label(task.state == "stall_timeout" || task.display_key.localizedCaseInsensitiveContains("stall_timeout")
-                        ? String(localized: "Task timed out due to inactivity", table: "Chat")
-                        : String(localized: "Task appears stalled", table: "Chat"),
-                    systemImage: "exclamationmark.triangle.fill")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(MacDesignColor.warning)
-            }
-            if let fraction = task.progress?.fraction { ProgressView(value: fraction) }
-            ForEach(part.bodies, id: \.field) { content in
-                MacJournalTextPreview(reference: reference, partID: part.part_id, content: content,
-                    isFinal: terminal, presentation: .plain)
-            }
-            if let guidance, !guidance.pending.isEmpty {
-                ForEach(guidance.pending) { message in
-                    Text(verbatim: message.content).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-            }
-            if !readOnly, task.acceptsInteraction {
-                HStack {
-                    if task.supportsGuidance {
-                    TextField(String(localized: "Task guidance", table: "Chat"), text: $draft)
-                    Button {
-                        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard task.acceptsInteraction, task.supportsGuidance, !message.isEmpty else { return }
-                        onSendGuidance(task.task_id, message)
-                        draft = ""
-                    } label: { Image(systemName: "arrow.up") }
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityLabel(Text("Task guidance", tableName: "Chat"))
-                    }
-                    if task.supportsCancellation {
-                    Button { onRequestCancellation(task.task_id) } label: {
-                        Text("Cancel task", tableName: "Chat")
-                    }.disabled(task.cancel_requested)
-                    }
-                }
-            }
-            // Controls send exact Task IDs to the existing admission port;
-            // display state never synthesizes an execution lease or owner.
-        }.accessibilityIdentifier("chat.journal.task")
     }
 }
 
@@ -1690,168 +1437,6 @@ private struct MacJournalStatusText: View {
         MacFlowingStatusText(text: Text(label), isRunning: state == "running" || state == "cancelling")
             .font(.system(size: 11, weight: .medium)).foregroundStyle(s.tint)
             .padding(.horizontal, 8).padding(.vertical, 3).background(s.bg, in: Capsule())
-    }
-}
-
-@MainActor
-private struct MacJournalSkillView: View {
-    let reference: MacJournalMessageReference
-    let part: MacAssistantJournalPart
-    let skill: MacAssistantJournalMetadata.Skill
-    let delivery: MacChatMessage.DeliveryState?
-    @State private var showsDetails = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                MacJournalSkillHeader(value: .init(skill: skill, delivery: delivery)).equatable()
-                Button { showsDetails.toggle() } label: {
-                    Image(systemName: "info.circle").frame(width: 28, height: 28)
-                }.buttonStyle(.plain).foregroundStyle(.secondary)
-                    .accessibilityLabel(Text("Details"))
-                    .accessibilityIdentifier("chat.journal.skill.details")
-                    .popover(isPresented: $showsDetails) {
-                        MacJournalSkillDetails(skillID: skill.skill_id, runID: skill.run_id, mode: skill.mode,
-                            modelTurns: skill.model_turns, toolCalls: skill.tool_calls, elapsedMillis: skill.elapsed_millis)
-                            .padding(16).frame(width: 280)
-                    }
-            }
-            ForEach(part.bodies, id: \.field) { content in
-                MacJournalTextPreview(reference: reference, partID: part.part_id, content: content,
-                    isFinal: skill.state != "running" || (delivery != nil && delivery != .running), presentation: .plain)
-            }
-        }.accessibilityIdentifier("chat.journal.skill")
-            .onChange(of: reference.ownerKey) { _, _ in showsDetails = false }
-    }
-}
-
-/// Cursor/body changes are deliberately absent from static Skill chrome.
-nonisolated struct MacJournalSkillHeaderValue: Equatable {
-    let title: String
-    let state: String
-    let modelTurns: String
-    let toolCalls: String
-    let elapsedMillis: String
-
-    init(skill: MacAssistantJournalMetadata.Skill, delivery: MacChatMessage.DeliveryState? = nil) {
-        if case .inline(let name) = skill.display_name, !name.isEmpty, name != skill.skill_id { title = name }
-        else { title = skill.skill_id }
-        if skill.state == "running", let delivery, delivery != .running {
-            state = delivery == .cancelled ? "cancelled" : "incomplete"
-        } else { state = skill.state }
-        modelTurns = skill.model_turns
-        toolCalls = skill.tool_calls
-        elapsedMillis = skill.elapsed_millis
-    }
-}
-
-@MainActor
-private struct MacJournalSkillHeader: View, Equatable {
-    let value: MacJournalSkillHeaderValue
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Image(systemName: "sparkles")
-                Text(verbatim: value.title)
-                Spacer(minLength: 8)
-                MacJournalStatusText(state: value.state)
-            }
-        }.transaction { $0.animation = nil }
-    }
-}
-
-@MainActor
-struct MacJournalSkillDetails: View, Equatable {
-    let skillID: String
-    let runID: String
-    let mode: String
-    var modelTurns: String? = nil
-    var toolCalls: String? = nil
-    var elapsedMillis: String? = nil
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let modelTurns {
-                LabeledContent { Text(verbatim: modelTurns) } label: { Text("Model turns", tableName: "Chat") }
-            }
-            if let toolCalls {
-                LabeledContent { Text(verbatim: toolCalls) } label: { Text("Tool calls", tableName: "Chat") }
-            }
-            if let elapsedMillis, let duration = Self.duration(elapsedMillis) {
-                Text(verbatim: duration).foregroundStyle(.secondary)
-            }
-        }.font(.caption).textSelection(.enabled).transaction { $0.animation = nil }
-    }
-
-    static func duration(_ milliseconds: String) -> String? {
-        guard let value = Int64(milliseconds), value >= 0 else { return nil }
-        let formatter = DateComponentsFormatter()
-        formatter.allowedUnits = [.hour, .minute, .second]
-        formatter.unitsStyle = .abbreviated
-        formatter.maximumUnitCount = 2
-        return formatter.string(from: Double(value) / 1000)
-    }
-}
-
-@MainActor
-private struct MacJournalModelAttemptView: View {
-    let reference: MacJournalMessageReference
-    let part: MacAssistantJournalPart
-    let attempt: MacAssistantJournalMetadata.ModelAttempt
-
-    private var presentation: AppleModelAttemptPresentation {
-        .init(state: attempt.state, provider: attempt.provider, model: attempt.model,
-            successorAttemptID: attempt.fallback_attempt_id, successorProvider: attempt.fallback_provider,
-            successorModel: attempt.fallback_model)
-    }
-
-    private var failureSummary: String? { MacJournalFailurePresentation.message(for: attempt.failure_code) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: "cpu")
-                Text(verbatim: presentation.modelName)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                if !presentation.hasSuccessor {
-                    Text(presentation.title()).font(.caption)
-                        .foregroundStyle(presentation.isFailure ? MacDesignColor.danger : Color.secondary)
-                }
-            }
-            if let failureSummary {
-                Text(verbatim: failureSummary).textSelection(.enabled)
-            } else { attemptBodies }
-            if presentation.hasSuccessor {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(presentation.title())
-                    if let nextModel = presentation.successorModelName { Text(verbatim: nextModel) }
-                }.font(.callout).foregroundStyle(.secondary)
-            }
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let provider = attempt.provider { Text(verbatim: provider) }
-                    Text(verbatim: attempt.attempt_id)
-                    Text(verbatim: attempt.failure_code)
-                    if let status = attempt.http_status { Text("HTTP \(status)") }
-                    if let fallback = attempt.fallback_attempt_id { Text(verbatim: fallback) }
-                    if let provider = attempt.fallback_provider { Text(verbatim: provider) }
-                    if failureSummary != nil { attemptBodies }
-                }.font(.caption).textSelection(.enabled)
-            } label: { Text("Diagnostic details", tableName: "Chat") }
-            .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
-            // A recorded retryable failure does not authorize an automatic
-            // retry; the next committed attempt owns that transition.
-        }.accessibilityIdentifier("chat.journal.modelAttempt")
-    }
-
-    private var attemptBodies: some View {
-        ForEach(part.bodies, id: \.field) { content in
-            MacJournalTextPreview(reference: reference, partID: part.part_id, content: content,
-                isFinal: attempt.state != "running", presentation: .plain)
-        }
     }
 }
 
@@ -2240,12 +1825,6 @@ struct MacJournalToolView: View {
                         presentation: .toolField(content.field))
                 }
             }
-            if let fullOutput = tool.full_output {
-                GroupBox("Full output") {
-                    Text(verbatim: "\(fullOutput.message_id) / \(fullOutput.part_id) / \(fullOutput.tool_call_id)")
-                        .font(.caption).textSelection(.enabled)
-                }
-            }
         }.padding(.top, 6)
     }
 
@@ -2550,11 +2129,10 @@ struct MacJournalProcessView<Content: View>: View {
 }
 
 @MainActor
-private struct MacJournalActivityView: View {
+private struct MacJournalReasoningView: View {
     let reference: MacJournalMessageReference
     let part: MacAssistantJournalPart
     let activity: MacAssistantJournalMetadata.Activity
-    let isReasoning: Bool
     var inlineDetails = false
     var defaultExpanded = true
     @Environment(\.journalPresentationOwner) private var owner
@@ -2576,7 +2154,7 @@ private struct MacJournalActivityView: View {
         VStack(alignment: .leading, spacing: 0) {
             if inlineDetails {
                 details
-            } else if isReasoning || hasDetails {
+            } else {
                 Button {
                     var next = expansion
                     next.setExpanded(!expanded)
@@ -2596,12 +2174,12 @@ private struct MacJournalActivityView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(expanded ? Text("Expanded", tableName: "Chat") : Text("Collapsed", tableName: "Chat"))
-                .accessibilityIdentifier(isReasoning ? "chat.journal.reasoning.toggle" : "chat.journal.step.toggle")
+                .accessibilityIdentifier("chat.journal.reasoning.toggle")
                 ReasoningReveal(expanded: expanded) { details }
-            } else { activityLabel }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityIdentifier(isReasoning ? "chat.journal.reasoning" : "chat.journal.step")
+        .accessibilityIdentifier("chat.journal.reasoning")
         .onChange(of: activity.isRunning, initial: true) { _, running in
             expansion.observe(isRunning: running)
         }
@@ -2637,19 +2215,8 @@ private struct MacJournalActivityView: View {
 
     private var activityLabel: some View {
         HStack(spacing: 6) {
-            if isReasoning {
-                if activity.isRunning {
-                    MacBreathingStatusLight(diameter: 10)
-                }
-            } else if activity.isRunning {
-                MacBreathingStatusLight(diameter: 10)
-            } else { Image(systemName: MacJournalActivityTitle.symbol(state: activity.state)) }
-            Text(MacJournalActivityTitle.label(isReasoning: isReasoning, isRunning: activity.isRunning,
-                inlineTitle: { if case .inline(let title) = activity.title { return title }; return nil }()))
-                .lineLimit(2)
-            if !isReasoning && ["pending", "waiting_for_permission", "waiting_for_input", "failed", "cancelled"].contains(activity.state) {
-                MacJournalStatusText(state: activity.state)
-            }
+            if activity.isRunning { MacBreathingStatusLight(diameter: 10) }
+            Text(MacJournalActivityTitle.label(isRunning: activity.isRunning)).lineLimit(2)
         }
         .font(.body)
         .foregroundStyle(.secondary)
@@ -2726,8 +2293,8 @@ private struct MacJournalTextPreview: View {
                 Button {
                     owner?.retainProcessExpansion(partIDs: [partID], in: processPartIDs)
                     if let epoch {
-                        owner?.openReader(.body(.init(reference: reference, partID: partID,
-                            content: content, presentation: presentation)), epoch: epoch)
+                        owner?.openReader(.init(reference: reference, partID: partID,
+                            content: content, presentation: presentation), epoch: epoch)
                     }
                 }
                     label: { Text("history.reader.open", tableName: "Chat") }
@@ -2762,10 +2329,7 @@ struct MacJournalArtifactList: View {
     }
     let reference: MacJournalMessageReference
     let artifacts: [MacCorePartArtifact]
-    var referenceStyle = false
-    var referenceNumber: Int? = nil
     var onDetails: (() -> Void)? = nil
-    @State private var hoveredReference: Int?
     @State private var localOwner: MacJournalOwnerKey?
     @State private var proofFailed = false
     @State private var proofRetry = 0
@@ -2774,16 +2338,10 @@ struct MacJournalArtifactList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(artifacts.enumerated()), id: \.offset) { index, artifact in
-                let destination = MacJournalArtifactDestination.resolve(artifact.uri, localJournal: !referenceStyle && localOwner == reference.ownerKey)
+            ForEach(Array(artifacts.enumerated()), id: \.offset) { _, artifact in
+                let destination = MacJournalArtifactDestination.resolve(artifact.uri, localJournal: localOwner == reference.ownerKey)
                 Group {
-                    if referenceStyle, case .web(let url) = destination {
-                        Link(destination: url) { referenceLabel(artifact, highlighted: hoveredReference == index) }
-                            .buttonStyle(.plain)
-                    } else if referenceStyle {
-                        Button { open(destination) } label: { referenceLabel(artifact, highlighted: hoveredReference == index) }
-                            .buttonStyle(.plain).disabled(destination == nil)
-                    } else if case .some(.localFile(let url)) = destination, Self.isImageArtifact(artifact, url: url) {
+                    if case .some(.localFile(let url)) = destination, Self.isImageArtifact(artifact, url: url) {
                         MacJournalArtifactImageThumbnail(url: url, name: artifact.name,
                             onOpen: { open(destination) },
                             fallback: { artifactLabelButton(artifact: artifact, destination: destination) }
@@ -2791,11 +2349,6 @@ struct MacJournalArtifactList: View {
                     } else if case .some(.localFile(let url)) = destination, AppleVideoFile.plays(url.path, mimeType: artifact.mimeType) {
                         MacJournalArtifactVideoCard(url: url, name: artifact.name, onOpen: { open(destination) })
                     } else { artifactLabelButton(artifact: artifact, destination: destination) }
-                }
-                .onHover { next in
-                    if next && MacTranscriptScrollActivity.isScrolling { return }
-                    let target: Int? = next ? index : nil
-                    if hoveredReference != target { hoveredReference = target }
                 }
                 .help(artifact.uri)
                 .contextMenu {
@@ -2818,9 +2371,8 @@ struct MacJournalArtifactList: View {
             let key = reference.ownerKey
             localOwner = nil
             proofFailed = false
-            // Web references need no local-file provenance lookup, especially
-            // when a research reply has dozens of citations.
-            if referenceStyle || artifacts.allSatisfy({ if case .web = MacJournalArtifactDestination.resolve($0.uri, localJournal: false) { return true }; return false }) { return }
+            // A link needs no local-file provenance lookup.
+            if artifacts.allSatisfy({ if case .web = MacJournalArtifactDestination.resolve($0.uri, localJournal: false) { return true }; return false }) { return }
             do {
                 let local = try await MacJournalTextRead.isLocal(reference)
                 try Task.checkCancellation()
@@ -2882,17 +2434,6 @@ struct MacJournalArtifactList: View {
         }
     }
 
-    private func referenceLabel(_ artifact: MacCorePartArtifact, highlighted: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if let referenceNumber { Text(verbatim: "[\(referenceNumber)]").monospacedDigit() }
-            Text(verbatim: artifact.name).lineLimit(2).underline(highlighted || AppleInlineReferenceStyle.safeWebURL(artifact.uri) != nil)
-            if let host = AppleInlineReferenceStyle.safeWebURL(artifact.uri)?.host() {
-                Text(verbatim: host).lineLimit(1).truncationMode(.middle)
-            }
-        }
-        .font(.caption).foregroundStyle(highlighted ? Color.primary : Color(nsColor: .secondaryLabelColor))
-        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(Rectangle())
-    }
 }
 
 @MainActor

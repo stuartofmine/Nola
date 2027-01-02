@@ -1087,7 +1087,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             };
         }
         let read_post = method == Method::Post && match suffix {
-            "messages" => is_messages_read_post_with_accept(&body, accepts_sse) && !is_task_guidance_post(&body, accepts_sse)
+            "messages" => is_messages_read_post_with_accept(&body, accepts_sse)
                 && !is_assistant_journal_operation(&body),
             "events" | "tasks" | "ui-surface-preview" | "ui-surface-revision" | "ui-surface-changes" => true,
             "configuration" => body.str_any(&["operation"]) == Some("read") && has_expected_host_id(&body),
@@ -1984,12 +1984,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if body.str_non_empty(&["expected_host_id","hostId"]).is_some_and(|v| v != host_id) {
                 return reply_err(req, 409, "host_identity_mismatch", crypto_tok);
             }
-            if body.get("identity").is_none() && !is_paired_task_cancellation_body(&body) {
+            if body.get("identity").is_none() {
                 // Stop also means what the host would send next, even right between two replies.
                 let _ = crate::runtime_state::queue::Queue::new(&store, conversation_runtime, &id).hold(false, None);
             }
-            if let Some(expected) = body.get("expected_run_id").filter(|v| !v.is_null() && body.get("identity").is_none()
-                && body.str_non_empty(&["task_id", "taskId"]).is_none()) {
+            if let Some(expected) = body.get("expected_run_id").filter(|v| !v.is_null() && body.get("identity").is_none()) {
                 let Some(run) = expected.as_str().filter(|s| !s.is_empty()) else {
                     return reply_err(req, 400, "invalid_argument", crypto_tok);
                 };
@@ -1997,9 +1996,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     return reply_err(req, 409, "stale_run", crypto_tok);
                 }
                 return reply(req, 200, &json!({"ok": true, "cancelled": true}));
-            }
-            if is_paired_task_cancellation_body(&body) {
-                return reply_pair(req, handle_paired_task_cancellation(&store, &suite, conversation_runtime, Some(subagent_manager), host_id, &id, None, &body));
             }
             if let Some(identity) = body.get("identity") {
                 let run = identity["submission_id"].as_str().unwrap_or_default();
@@ -2546,24 +2542,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             stream_conversation_task_events(req, store.clone(), conv_id, after_cursor, oneshot, timeout_ms, raw_path.starts_with("/api/mobile/") || has_after_cursor,
                 Some(task_locale), crypto_tok.map(ToString::to_string));
         }
-        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.contains("/tasks/") && p.ends_with("/stop") => {
-            let rest = p.trim_start_matches("/api/chat/conversations/").trim_end_matches("/stop");
-            let Some((raw_conv, raw_task)) = rest.split_once("/tasks/") else {
-                return reply(req, 400, &json!({"ok": false, "error": "invalid_task_stop_path"}));
-            };
-            let (conv_id, task_id) = (percent_decode_path(raw_conv), percent_decode_path(raw_task));
-            let paired = is_paired_task_cancellation_body(&body) || raw_path.starts_with("/api/mobile/");
-            let (status, receipt) = handle_paired_task_cancellation(
-                &store, &suite, conversation_runtime, Some(subagent_manager), host_id, &conv_id, Some(&task_id), &body,
-            );
-            let payload = if paired || status != 200 || receipt.str_any(&["status"]) == Some("stopped") {
-                receipt
-            } else {
-                json!({"ok": true, "stopped": receipt["terminal"], "cancelled": receipt["state"] == "cancelled",
-                       "cancelRequested": receipt["cancelRequested"], "conversationId": conv_id, "taskId": task_id})
-            };
-            reply(req, status, &payload);
-        }
         (Method::Get, p) | (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/progress") => {
             let wire_id = strip_id(p, "/api/chat/conversations/", "/progress");
             let expected_host = query_or_body_str(query, &body, "expected_host_id");
@@ -2862,10 +2840,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 reply_ok(req, &resource_preview(&conv_id, meta), crypto_tok)
             }
         }
-        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/messages/receipt") => {
-            let conv_id = conv_path_id(p, "/messages/receipt");
-            reply_ok(req, &handle_task_guidance_http(&store, host_id, &conv_id, &body, true), crypto_tok);
-        }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/messages") => {
             let conv_id = conv_path_id(p, "/messages");
             let is_mobile = raw_path.starts_with("/api/mobile/");
@@ -2875,12 +2849,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Err((code, msg)) => reply(req, 400, &json!({"error": code, "message": msg})),
                 };
             }
-            if body.str_any(&["operation"]) == Some("task_child_window") {
-                let child_conv_id = body.pointer("/destination/child_conversation_id")
-                    .or_else(|| body.pointer("/destination/childConversationID")).or_else(|| body.get("child_conversation_id"))
-                    .or_else(|| body.get("conversation_id")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(&conv_id);
+            if body.str_any(&["operation"]) == Some("window") {
                 let query_args = json!({
-                    "conversation_id": child_conv_id, "before_ordinal": body.get("before_ordinal").cloned().unwrap_or(Value::Null),
+                    "conversation_id": conv_id, "before_ordinal": body.get("before_ordinal").cloned().unwrap_or(Value::Null),
                     "limit": body.get("limit").cloned().unwrap_or_else(|| json!(80)), "locale": reader_locale(&req).code()
                 });
                 return match crate::daemon::dispatch_command(&store, &suite, "load_conversation_projection_window_v1", &query_args) {
@@ -2892,10 +2863,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                     Err((code, msg)) => reply(req, 400, &json!({"error": code, "message": msg})),
                 };
-            }
-            if is_task_guidance_post(&body, accepts_sse) {
-                let receipt_only = body.bool_any(&["receipt_only", "receiptOnly"]).unwrap_or(false);
-                return reply_ok(req, &handle_task_guidance_http(&store, host_id, &conv_id, &body, receipt_only), crypto_tok);
             }
             if is_messages_read_post_with_accept(&body, accepts_sse) {
                 // Paired clients rendering history do not consume the raw event journal.

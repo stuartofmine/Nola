@@ -149,7 +149,6 @@ internal fun loadAndroidCanonicalTerminalSeal(
             seal.string("core_session_id") == coreSessionId &&
             result.string("conversation_id") == descriptor.conversationId &&
             result.string("run_id") == descriptor.submissionId &&
-            result.hasValidRunResultStructure() &&
             result.getValue("value").jsonObject.string("kind") in
             setOf("answered", "action_completed", "delegation_accepted", "incomplete", "blocked", "cancelled", "failed") &&
             resultDigest?.matches(Regex("[0-9a-f]{64}")) == true &&

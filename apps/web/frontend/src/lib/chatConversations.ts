@@ -30,8 +30,8 @@ export function parsePermissionProfile(value: unknown): ChatPermissionProfile {
 export interface ChatConversation {
     handoff?: { active: boolean; expires_at_ms: number };
     permissionProfile?: ChatPermissionProfile;
-    expertContextOwner?: {roomId:string;participantId:string;agentId:string;agentRevision:number|null;isCurrent:boolean};
-    expertParentConversationId?: string;
+    /** The conversation that handed out the task of this one, which is then only to read. */
+    taskOf?: string;
     isPinned: boolean;
     /** Filed away by someone. Core takes it back when a new message is sent. */
     isArchived?: boolean;
@@ -84,14 +84,6 @@ export function parseChatConversation(value: unknown): ChatConversation {
     if (typeof object.isPinned !== 'boolean') throw new Error('chatConversations.invalidResponse');
     if (![object.revision, object.configurationRevision].every(value => Number.isSafeInteger(value) && Number(value) >= 1)) throw new Error('chatConversations.invalidResponse');
     if (['conversationId', 'title', 'createdAt', 'updatedAt', 'selectedModelSource', 'selectedModelId', 'executionBackend'].some(key => typeof object[key] !== 'string') || !(object.conversationId as string).trim()) throw new Error('chatConversations.invalidResponse');
-    let expertContextOwner: ChatConversation['expertContextOwner'];
-    if (object.expertContextOwner !== undefined) {
-        const owner = object.expertContextOwner as Record<string,unknown> | null;
-        if (!owner || ['roomId','participantId','agentId'].some(key=>typeof owner[key] !== 'string' || !(owner[key] as string).trim()) ||
-            typeof owner.isCurrent !== 'boolean' || !(owner.agentRevision === null || Number.isSafeInteger(owner.agentRevision) && Number(owner.agentRevision)>0)) throw new Error('chatConversations.invalidResponse');
-        expertContextOwner = owner as unknown as NonNullable<ChatConversation['expertContextOwner']>;
-    }
-    if (object.expertParentConversationId !== undefined && (typeof object.expertParentConversationId !== 'string' || !object.expertParentConversationId.trim() || object.expertParentConversationId === object.conversationId || !expertContextOwner)) throw new Error('chatConversations.invalidResponse');
     const rawWorkspaceRoot = typeof object.workspace_root === 'string'
         ? object.workspace_root.trim()
         : typeof object.workspaceRoot === 'string'
@@ -145,7 +137,7 @@ export function parseChatConversation(value: unknown): ChatConversation {
         : typeof object.bot_enabled === 'boolean'
           ? object.bot_enabled
           : undefined;
-    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(rawBotId ? { botId: rawBotId } : {}), ...(rawBotName ? { botName: rawBotName } : {}), ...(rawBotAvatarColor ? { botAvatarColor: rawBotAvatarColor } : {}), ...(rawBotAvatarImage ? { botAvatarImage: rawBotAvatarImage } : {}), ...(rawBotModelOverride ? { botModelOverride: rawBotModelOverride } : {}), ...(rawBotReasoningEffort ? { botReasoningEffort: rawBotReasoningEffort } : {}), ...(rawBotEnabled !== undefined ? { botEnabled: rawBotEnabled } : {}), isArchived: object.isArchived === true, ...(Number.isSafeInteger(object.idleSinceMs) ? { idleSinceMs: Number(object.idleSinceMs) } : {}), ...(rawPreview ? { preview: rawPreview } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
+    return {...(typeof object.taskOf === 'string' && object.taskOf ? { taskOf: object.taskOf } : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(rawBotId ? { botId: rawBotId } : {}), ...(rawBotName ? { botName: rawBotName } : {}), ...(rawBotAvatarColor ? { botAvatarColor: rawBotAvatarColor } : {}), ...(rawBotAvatarImage ? { botAvatarImage: rawBotAvatarImage } : {}), ...(rawBotModelOverride ? { botModelOverride: rawBotModelOverride } : {}), ...(rawBotReasoningEffort ? { botReasoningEffort: rawBotReasoningEffort } : {}), ...(rawBotEnabled !== undefined ? { botEnabled: rawBotEnabled } : {}), isArchived: object.isArchived === true, ...(Number.isSafeInteger(object.idleSinceMs) ? { idleSinceMs: Number(object.idleSinceMs) } : {}), ...(rawPreview ? { preview: rawPreview } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
         handoff: parseHandoffBadge(object.handoff),
         permissionProfile: isPermissionProfile(object.permissionProfile) ? object.permissionProfile : undefined,
         revision: object.revision as number, configurationRevision: object.configurationRevision as number };

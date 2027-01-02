@@ -182,7 +182,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `adopt_observed_remote_run` | 修改 |
 | `answering_for_paired_computer` | 读取 |
 | `append_content_chunk` | 修改 |
-| `apply_pending_task_notice` | 修改 |
 | `archive_directory_revision` | 读取 |
 | `assistant_defaults` | 读取 |
 | `assistant_defaults_set` | 修改 |
@@ -264,13 +263,10 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `load_conversation_projection_window_v1` | 读取 |
 | `load_conversation_settings` | 读取 |
 | `load_conversation_source_owner` | 读取 |
-| `load_conversation_task_projection_v1` | 读取 |
 | `load_goal_control_observation` | 读取 |
 | `load_prepared_in_place_resend` | 读取 |
 | `load_run_identity` | 读取 |
 | `load_session_projection` | 读取 |
-| `load_task_child_conversation_window` | 读取 |
-| `load_task_guidance_receipt` | 读取 |
 | `local_assistant_journal_head` | 读取 |
 | `local_assistant_run_terminal_seal` | 读取 |
 | `local_run_assistant_journal_heads` | 读取 |
@@ -331,10 +327,8 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `read_conversation_export_range` | 读取 |
 | `read_conversation_part_derivation` | 读取 |
 | `read_conversation_resource_chunk` | 读取 |
-| `read_conversation_text_range` | 读取 |
 | `read_conversation_tool_source_range` | 读取 |
 | `read_conversation_tool_sources` | 读取 |
-| `read_historical_part` | 读取 |
 | `read_local_assistant_run_terminal_manifest` | 读取 |
 | `read_permission_configuration` | 读取 |
 | `read_remote_submission_intent` | 读取 |
@@ -349,7 +343,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `release_agent_command_lease` | 修改 |
 | `release_assistant_journal_snapshot` | 修改 |
 | `rename_conversation` | 修改 |
-| `request_owned_cancellation` | 修改 |
 | `request_run_cancellation` | 修改 |
 | `resolve_chat_model` | 读取 |
 | `resolve_model_reasoning` | 读取 |
@@ -377,7 +370,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `stage_assistant_journal_content` | 修改 |
 | `stage_assistant_run_terminal_manifest` | 修改 |
 | `step_goal` | 修改 |
-| `submit_task_guidance` | 修改 |
 | `submit_ui_interaction` | 修改 |
 | `toolset_create` | 修改 |
 | `toolset_delete` | 修改 |

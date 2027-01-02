@@ -15,11 +15,7 @@ struct IOSCanonicalMessageSurface: View {
     var readOnlyHistoryOwner: String?
     private var manager: ChatManager? { container.chatManager }
     private var reference: AppleUISurfaceReference? {
-        switch part {
-        case .uiSurface(let value): value.surface
-        case .historical(_, _, let value): value.uiSurfaceReference
-        default: nil
-        }
+        if case .uiSurface(let value) = part { value.surface } else { nil }
     }
     private func accepts(_ identity: AppleUISurfaceIdentity) -> Bool {
         identity == reference?.identity && identity.owner.conversation_id == (readOnlyHistoryOwner ?? conversationID?.uuidString)
@@ -59,7 +55,6 @@ struct IOSCanonicalMessageSurface: View {
         return await manager.submitUIInteraction(input)
     }
 
-
     /// The same way to a picture as in the text of a reply, and the same full-screen view.
     private var pictures: AppleUIPictures {
         let host = hostContext, pin = host?.pinnedCertificateSHA256 ?? boundPinnedSHA256, conversation = host?.conversationID ?? conversationID?.uuidString
@@ -76,23 +71,17 @@ struct IOSCanonicalMessageSurface: View {
     }
     var body: some View {
         Group {
-            switch part {
-            case .uiSurface(let value):
-                if belongs(value.surface), !allowsInteraction {
-                    AppleUIReadOnlyReferencedSurfaceView<AgentCoreJSONValue>(reference: value.surface, summary: value.summary,
-                        notice: readOnlyHistoryOwner == nil ? String(localized: "chat.expert.ui.read_only") : String(localized: "a2ui.history.readOnly"), readRevision: readUIRevision)
-                        .id(value.surface.identity)
-                } else if belongs(value.surface) {
+            if case .uiSurface(let value) = part, belongs(value.surface) {
+                if allowsInteraction {
                     AppleUIReferencedSurfaceView<AgentCoreJSONValue>(reference: value.surface, summary: value.summary,
                         readChanges: readUIChanges, preview: previewUI, readRevision: readUIRevision,
                         pendingSubmission: pendingUI, submit: submitUI)
                         .id(value.surface.identity)
+                } else {
+                    AppleUIReadOnlyReferencedSurfaceView<AgentCoreJSONValue>(reference: value.surface, summary: value.summary,
+                        notice: readOnlyHistoryOwner == nil ? String(localized: "chat.expert.ui.read_only") : String(localized: "a2ui.history.readOnly"), readRevision: readUIRevision)
+                        .id(value.surface.identity)
                 }
-            case .historical(_, _, let history):
-                if let reference = history.uiSurfaceReference, belongs(reference) {
-                    AppleUIHistoryView<AgentCoreJSONValue>(reference: reference, load: readUIRevision)
-                }
-            default: EmptyView()
             }
         }
         .environment(\.appleUIPictures, pictures)

@@ -177,7 +177,6 @@ extension ChatManager {
         beginAgentTrace(conversationId: generationConversationId, assistantMessageID: turnIdentity.assistantMessageID)
         logger.log(.info, "ChatManager", "Processing message", metadata: ["provider": model.isLocal ? "local" : "cloud", "conversationId": generationConversationId?.uuidString ?? "", "messageLength": String(message.count)])
 
-        var responseBasis: Set<String> = ((Int(userMessageMeta?["attachmentCount"] ?? "") ?? 0) > 0 || !attachments.isEmpty) ? ["file"] : []
         latestResponseMeta = [:]
         enteredStreamingPhase = true
 
@@ -218,7 +217,7 @@ extension ChatManager {
                 conversationID: owner.uuidString, conversationTitle: submittedConfiguration.title ?? "",
                 identity: turnIdentity, userText: expertMentions == nil ? message : (displayMessage ?? message),
                 userContentJSON: try String(decoding: AppleJSONCodec.encoder.encode(canonicalUserMessageMeta), as: UTF8.self),
-                queuedMessageID: queuedMessageID,
+                selectedExperts: selectedExperts, expertMentions: expertMentions, queuedMessageID: queuedMessageID,
                 contextCheckpointID: nil, createdAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
             ))
             canonicalRemoteTurnStore = remoteStore
@@ -356,16 +355,8 @@ extension ChatManager {
                         if receipt.rejection_code == IOSStaleMessageEdit.code { throw IOSStaleMessageEdit() }
                         throw IOSApplicationRuntimeError.rejected(sourceDispatchError ?? receipt.rejection_code ?? "The original submission was cancelled before admission")
                     }
-                case .coreTurnTerminal(let terminal, let trace):
+                case .coreTurnTerminal(let terminal):
                     if terminal.status != .completed { advanceAfterSeal = nil }
-                    if let trace { agentTraceContext.adopt(trace); _ = applyAgentTrace(trace) }
-                case .coreTaskUpdated(let envelope):
-                    guard currentConversationId == generationConversationId else { continue }
-                    if webAgentTaskProjectionReducer.apply(envelope, expectedSessionId: envelope.sessionId, expectedTurnId: envelope.turnId) == .applied {
-                        agentTaskProjection = webAgentTaskProjectionReducer.projection
-                    }
-                case .corePermissionProjectionUpdated, .coreMemoryRuntimeProjectionUpdated:
-                    break
                 case .contextUsageUpdated(let usage):
                     guard UUID(uuidString: usage.sessionID) == generationConversationId, let journalConsumer else { throw IOSApplicationRuntimeError.rejected("Context usage wakeup has no admitted owner") }
                     _ = try await journalConsumer.recoverContextUsage()
@@ -392,45 +383,10 @@ extension ChatManager {
                         await refreshCommittedAssistant()
                         guard myGeneration == activeGenerationId else { throw CancellationError() }
                     }
-                case .assistantRunTerminalSealed(let hint):
-                    guard let journalConsumer else { throw IOSApplicationRuntimeError.applicationUnavailable }
-                    try await journalConsumer.receiveHint(hint, terminal: true)
-                    guard myGeneration == activeGenerationId else { throw CancellationError() }
-                    // Settle once after the stream has also delivered its final
-                    // diagnostics and completion flags. The seal is durable now.
-                case .trace(let trace):
-                    agentTraceContext.adopt(trace); _ = applyAgentTrace(trace)
-                case .permissionRequest(let request, _), .delegatedPermissionRequest(let request):
-                    if case .permissionRequest(_, let trace) = event { agentTraceContext.adopt(trace); _ = applyAgentTrace(trace) }
-                    guard sourceAdmitted, request.hostId == bound.identity.source_host_id, request.clientId == bound.identity.client_id,
-                          request.sessionId == bound.identity.conversation_id, request.canonicalRunID == bound.identity.submission_id,
-                          request.protocolVersion == WebAgentProvider.hostPermissionProtocolVersion, request.nonce?.isEmpty == false,
-                          let expiresAt = request.expiresAt, expiresAt >= Int64(Date().timeIntervalSince1970) else {
-                        throw NolaError.llm(.invalidResponse(reason: "The host permission request did not match the paired host identity."))
-                    }
-                    processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
-                    startHostPermissionInteraction(
-                        request, conversationId: generationConversationId, isCurrent: { myGeneration == self.activeGenerationId },
-                        send: { try await journalProvider.submitHostPermissionDecision($0) },
-                        onSubmitted: { [weak self] decision in
-                            guard let self else { return }
-                            if case .provideInstruction = decision { return }
-                            self.applyAgentTrace(AgentTraceAdapter.permissionResolved(requestId: request.id, toolName: request.toolName, allowed: decision.isAllowed, context: &self.agentTraceContext))
-                        }
-                    )
-                case .deviceToolRequest(let request, let trace):
+                case .deviceToolRequest(let request):
                     guard sourceAdmitted else { throw IOSApplicationRuntimeError.invalidResponse }
-                    try await dispatchHostDeviceTool(request, trace: trace, owner: bound.identity,
+                    try await dispatchHostDeviceTool(request, owner: bound.identity,
                         model: model, journalProvider: journalProvider, myGeneration: myGeneration)
-                case .externalSessionStarted(let backendID, let sessionID):
-                    guard let conversationID = generationConversationId, let store = container.conversationStore,
-                          var conversation = try store.getConversation(conversationId: conversationID),
-                          conversation.executionBackend == backendID else {
-                        throw NolaError.llm(.invalidResponse(reason: "The host returned an external session for a different execution unit."))
-                    }
-                    conversation.externalExecutionSessions[backendID] = sessionID
-                    conversation.lastActiveAt = Date()
-                    try store.updateConversationConfiguration(conversation)
                 case .v2SessionStarted(let sessionId):
                     v2SessionID = sessionId.isEmpty ? conversationID : sessionId
                     processingState = .streaming(progress: 0.05)
@@ -559,11 +515,7 @@ extension ChatManager {
             var meta = latestResponseMeta
             meta["model"] = model.name
             if let encoded = HostAgentToolEvent.encodeForConversationMeta(hostToolEvents) { meta[HostAgentToolEvent.conversationMetaKey] = encoded }
-            if let encoded = ChatSourceReference.encodeForConversationMeta(sourceReferences) { meta[ChatSourceReference.conversationMetaKey] = encoded }
-            if let encoded = AgentCoreTaskProjectionMeta.encode(agentTaskProjection, assistantMessageId: turnIdentity.visibleAssistantMessageID) { meta[AgentCoreTaskProjectionMeta.conversationMetaKey] = encoded }
             meta.merge(ChatAgentTraceMeta.values(thinking: finalThinking, phase: agentTraceProjection.phase), uniquingKeysWith: { _, latest in latest })
-            if !hostToolEvents.isEmpty { responseBasis.insert("tools") }
-            if !responseBasis.isEmpty { meta["nola.answerBasis"] = responseBasis.sorted().joined(separator: ",") }
             meta["nola.canonicalMessageID"] = turnIdentity.assistantMessageID
             latestResponseMeta = meta
             Task.detached { [weak self] in await self?.autoNameConversationIfNeeded(conversationId: conversationID) }
@@ -631,7 +583,7 @@ extension ChatManager {
         }
     }
 
-    func dispatchHostDeviceTool(_ request: HostDeviceToolRequest, trace: AgentTraceEvent?,
+    func dispatchHostDeviceTool(_ request: HostDeviceToolRequest,
                                 owner: IOSRemoteSubmissionIdentity, model: ModelInfo,
                                 journalProvider: WebAgentProvider, myGeneration: UInt64) async throws {
         guard request.hostId == owner.source_host_id, request.clientId == owner.client_id,
@@ -663,8 +615,7 @@ extension ChatManager {
             }
             ability = lent
         }
-        if let trace { agentTraceContext.adopt(trace); _ = applyAgentTrace(trace) }
-        else { applyAgentTrace(AgentTraceAdapter.web(.deviceToolRequest(request, trace: trace), context: &agentTraceContext)) }
+        applyAgentTrace(AgentTraceAdapter.web(.deviceToolRequest(request), context: &agentTraceContext))
         let displayRequest = HostAgentPermissionRequest(
             id: request.id, allowConversation: false, toolName: request.toolName,
             argsPreview: request.argsPreview, match: (ability ?? .dataSources).rawValue,

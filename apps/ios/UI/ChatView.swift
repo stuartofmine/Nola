@@ -408,7 +408,6 @@ struct ChatView: View {
             if !messageSlots.elementsEqual(next, by: { $0 === $1 }) { messageSlots = next }
         }
     }
-    @State private var taskResultDestination: AppleTaskChildDestination?
     @State private var openingHistory: Task<Void, Never>?
     @State private var afterTurnRefresh: Task<Void, Never>?
     @State private var conversationLoadRecovery = ChatConversationLoadRecovery()
@@ -970,9 +969,8 @@ struct ChatView: View {
             processingState = update.state
             errorPresentation.observe(update.state, conversationID: update.conversationID)
         }
-        observeOnMain(Publishers.Merge3(mgr.$agentCoreSnapshot.map { _ in () },
-                                        mgr.$remotePermissionConfigurations.map { _ in () },
-                                        mgr.$permissionConfigurationOwner.map { _ in () })) { _ in
+        observeOnMain(Publishers.Merge(mgr.$remotePermissionConfigurations.map { _ in () },
+                                       mgr.$permissionConfigurationOwner.map { _ in () })) { _ in
             guard permissionReadyForSubmission else { return }
             permissionApplicationStatus = mgr.permissionConfigurationStatus(conversationID: mgr.currentConversationId)
         }
@@ -980,10 +978,6 @@ struct ChatView: View {
         observeOnMain(mgr.$committedJournalPresentation) { update in
             guard let update, mgr.ownsCommittedJournalPresentation(update), let id = mgr.currentConversationId else { return }
             ChatMessageDraftReducer.applyJournalPresentation(update, in: &messages, conversationID: id.uuidString)
-        }
-        observeOnMain(mgr.$agentTaskProjection) { projection in
-            guard let id = mgr.currentConversationId, projection == mgr.agentTaskProjection else { return }
-            ChatMessageDraftReducer.applyTaskProjection(projection, in: &messages, conversationID: id.uuidString)
         }
         let journalChanges = Publishers.Merge(
             mgr.$committedAssistantJournalContent.compactMap { $0.map { [$0] } },
@@ -997,10 +991,7 @@ struct ChatView: View {
                     $0.message.role == .assistant && $0.message.metadata["nola.canonicalMessageID"] == assistantID
                 }
                 slot?.update { row in
-                    guard ChatMessageDraftReducer.applyJournalContent(content, in: &row, conversationID: id.uuidString)
-                    else { return false }
-                    ChatMessageDraftReducer.applyTaskProjection(mgr.agentTaskProjection, in: &row, conversationID: id.uuidString)
-                    return true
+                    ChatMessageDraftReducer.applyJournalContent(content, in: &row, conversationID: id.uuidString)
                 }
             }
         }
@@ -1121,12 +1112,6 @@ struct ChatView: View {
         }
     }
 
-    private func receiveTaskResultDestination(_ notification: Notification) {
-        guard let destination = notification.object as? AppleTaskChildDestination,
-              UUID(uuidString: destination.parentConversationID) == container.chatManager.currentConversationId else { return }
-        taskResultDestination = destination
-    }
-
     private func receiveConversationRewound(_ notification: Notification) {
         guard let owner = notification.object as? UUID else { return }
         responseStateObservers.removeValue(forKey: owner)?.cancel()
@@ -1194,19 +1179,16 @@ struct ChatView: View {
 
     private func observeAssistantDraftStream(execution: ChatManager, assistantId: UUID, afterUserId: UUID) -> AnyCancellable {
         let reasoningState = Publishers.CombineLatest(execution.$thinking.removeDuplicates(), execution.$thinkingFinished.removeDuplicates())
-        let responseState = Publishers.CombineLatest4(
+        return Publishers.CombineLatest4(
             execution.$currentResponse.removeDuplicates(), reasoningState, execution.$hostToolEvents.removeDuplicates(),
             execution.$agentTraceProjection.removeDuplicates(by: { $0.isVisuallyEquivalent(to: $1) })
         )
-        return Publishers.CombineLatest(responseState, execution.$agentTaskProjection.removeDuplicates())
             .coalescingChatFrames()
-            .sink { response, tasks in
-                let (content, reasoning, events, projection) = response
+            .sink { content, reasoning, events, projection in
                 updateAssistantDraft(
                     assistantId: assistantId, afterUserId: afterUserId, content: content,
                     thinking: reasoning.0, thinkingFinished: reasoning.1, hostToolEvents: events,
-                    traceActivities: projection.activities, tracePhase: projection.phase,
-                    taskProjection: tasks.tasks.isEmpty ? nil : tasks
+                    traceActivities: projection.activities, tracePhase: projection.phase
                 )
             }
     }
@@ -1423,10 +1405,6 @@ struct ChatView: View {
             }
             .onChange(of: processingState.blocksInput) { _, _ in refreshExpertSourceOwner() }
             .onAppear(perform: prepareChatPresentation)
-            .navigationDestination(item: $taskResultDestination) { destination in
-                IOSTaskChildResultView(destination: destination)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .chatTaskResultRequested), perform: receiveTaskResultDestination)
             .onReceive(NotificationCenter.default.publisher(for: FileConversationDraftRepository.writeStatusChanged),
                        perform: recordDraftWriteStatus)
             .onDisappear {
@@ -1782,9 +1760,6 @@ struct ChatView: View {
                 hostConnectionPhase: hostConnectionPhase,
                 pendingHostPermissionRequest: displayedPermissionRequest,
                 hasPendingUserQuestion: hasPendingUserQuestion,
-                onLoadCompactionSource: { request in
-                    await loadCompactionSource(request)
-                },
                 onSuggestion: { suggestion in
                     let previous = inputText
                     let next = ComposerSuggestion.inserting(suggestion, into: previous)
@@ -3943,11 +3918,13 @@ struct ChatView: View {
 
         let userMessageId = prepared.identity.visibleUserMessageID
         let assistantMessageId = prepared.identity.visibleAssistantMessageID
-        let stageTurn: @MainActor @Sendable () -> Void = {
+        var writtenTo = mentionSegments
+        writtenTo?.selectedExperts = selectedExperts
+        let stageTurn: @MainActor @Sendable () -> Void = { [writtenTo] in
             guard responseAssistantIDs[conversationId] != assistantMessageId else { return }
             let pair = [
                 ChatMessage(id: userMessageId, role: .user, content: userMessage, includeInContext: true,
-                            metadata: userAttachmentMeta ?? [:]),
+                            metadata: userAttachmentMeta ?? [:], expertMentions: writtenTo),
                 ChatMessage(id: assistantMessageId, role: .assistant, content: "", includeInContext: true)
             ]
             responseAssistantIDs[conversationId] = assistantMessageId
@@ -4036,7 +4013,6 @@ struct ChatView: View {
                     hostToolEvents: execution.hostToolEvents,
                     traceActivities: execution.agentTraceProjection.activities,
                     tracePhase: execution.agentTraceProjection.phase,
-                    taskProjection: execution.agentTaskProjection.tasks.isEmpty ? nil : execution.agentTaskProjection,
                     metadata: execution.latestResponseMeta
                 )
                 applyCommittedAssistantProjection(execution.committedAssistantProjection)
@@ -4073,7 +4049,6 @@ struct ChatView: View {
                             hostToolEvents: execution.hostToolEvents,
                             traceActivities: execution.agentTraceProjection.activities,
                             tracePhase: execution.agentTraceProjection.phase,
-                            taskProjection: execution.agentTaskProjection.tasks.isEmpty ? nil : execution.agentTaskProjection,
                             metadata: execution.latestResponseMeta
                         )
                     } else if container.chatManager.currentConversationId == conversationId {
@@ -4113,7 +4088,6 @@ struct ChatView: View {
                     || !execution.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || !execution.hostToolEvents.isEmpty
                     || !execution.agentTraceProjection.activities.isEmpty
-                    || !execution.agentTaskProjection.tasks.isEmpty
                 let routeChanged = error is IOSChatModelChanged
                 let rejectedBeforeDispatch = routeChanged || (!hasPartialProgress
                     && execution.committedAssistantProjection == nil
@@ -4143,8 +4117,7 @@ struct ChatView: View {
                         thinkingFinished: true,
                         hostToolEvents: execution.hostToolEvents,
                         traceActivities: execution.agentTraceProjection.activities,
-                        tracePhase: execution.agentTraceProjection.phase,
-                        taskProjection: execution.agentTaskProjection.tasks.isEmpty ? nil : execution.agentTaskProjection
+                        tracePhase: execution.agentTraceProjection.phase
                     )
                     if container.chatManager.currentConversationId == conversationId {
                         errorPresentation.observe(.error(displayedError), conversationID: conversationId)
@@ -4312,7 +4285,6 @@ struct ChatView: View {
         hostToolEvents: [HostAgentToolEvent]? = nil,
         traceActivities: [AgentTraceActivity]? = nil,
         tracePhase: String? = nil,
-        taskProjection: AgentCoreTaskProjection? = nil,
         metadata: [String: String]? = nil
     ) {
         // Keep the submission-owned draft even while another conversation is
@@ -4323,7 +4295,7 @@ struct ChatView: View {
                 in: &submitted, assistantID: assistantId, afterUserID: userId,
                 content: content, thinking: thinking, thinkingFinished: thinkingFinished,
                 hostToolEvents: hostToolEvents, traceActivities: traceActivities,
-                tracePhase: tracePhase, taskProjection: taskProjection, metadata: metadata
+                tracePhase: tracePhase, metadata: metadata
             )
             submittedTurns[owner] = submitted
         }
@@ -4344,7 +4316,6 @@ struct ChatView: View {
                 hostToolEvents: hostToolEvents,
                 traceActivities: traceActivities,
                 tracePhase: tracePhase,
-                taskProjection: taskProjection,
                 metadata: metadata
             )
         }
@@ -4418,11 +4389,11 @@ struct ChatView: View {
               historyBeforeOrdinal == cursor, historySequence == sequence,
               messageSlots.first?.message.id == first, !processingState.blocksInput else { return false }
         guard page.eventSequence == sequence else { openHistory(for: owner); return false }
-        guard !page.hasMore || ChatCompactionSourceNavigator.canContinue(
+        guard !page.hasMore || ChatHistoryPages.canContinue(
             previousCursor: cursor, nextCursor: page.beforeOrdinal, hasMore: page.hasMore
         ) else { throw CocoaError(.fileReadCorruptFile) }
         let older = IOSConversationProjectionPresenter.messages(from: page.projection)
-        messages = ChatCompactionSourceNavigator.mergingFetchedOlderPages([older], into: messages)
+        messages = ChatHistoryPages.mergingFetchedOlderPages([older], into: messages)
         historyBeforeOrdinal = page.beforeOrdinal
         hasMoreHistory = page.hasMore
         container.chatManager.refreshJournalPresentations(page.assistantJournalHeads)
@@ -4435,7 +4406,7 @@ struct ChatView: View {
         Task { @MainActor in
             do {
                 while owner == container.chatManager.currentConversationId {
-                    if let target = ChatCompactionSourceNavigator.targetMessageID(sourceItemIDs: [hit.messageID, hit.partID], messages: messages) {
+                    if let target = ChatHistoryPages.targetMessageID(ids: [hit.messageID, hit.partID], messages: messages) {
                         searchScrollTargetMessageID = target
                         return
                     }
@@ -4584,83 +4555,6 @@ struct ChatView: View {
             }
             container.logger.log(.error, "ChatView", "Failed to load messages", metadata: ["error": error.localizedDescription])
         }
-    }
-
-    @MainActor
-    private func loadCompactionSource(_ request: IOSCompactionSourceRequest) async -> ChatCompactionSourceLookupResult {
-        guard let conversationID = container.chatManager.currentConversationId,
-              request.conversationID == conversationID,
-              let projectionStore = container.conversationStore as? ConversationProjectionStore,
-              ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: messages)
-        else { return .failed }
-        if let target = ChatCompactionSourceNavigator.targetMessageID(sourceItemIDs: request.sourceItemIDs, messages: messages) {
-            return .found(target)
-        }
-
-        let isLocal = container.conversationStore is LocalConversationStore
-        let runtime = container.applicationRuntime
-        func fetchWindow(beforeOrdinal: Int64?) async throws -> IOSConversationProjectionWindowV1 {
-            if isLocal {
-                return try await runtime.loadConversationProjectionWindowV1Async(
-                    id: conversationID.uuidString, beforeOrdinal: beforeOrdinal, limit: 80, contentByteLimit: 512_000)
-            }
-            return try projectionStore.loadConversationProjectionWindow(
-                conversationId: conversationID, beforeOrdinal: beforeOrdinal, limit: 80, contentByteLimit: 512_000)
-        }
-
-        let initialWindow: IOSConversationProjectionWindowV1
-        do { initialWindow = try await fetchWindow(beforeOrdinal: nil) }
-        catch {
-            container.logger.log(.error, "ChatView", "Failed to establish compacted source history snapshot", metadata: ["error": error.localizedDescription])
-            return .failed
-        }
-        let initialMessages = IOSConversationProjectionPresenter.messages(from: initialWindow.projection)
-        guard !Task.isCancelled, container.chatManager.currentConversationId == conversationID,
-              ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: messages) else { return .failed }
-
-        let expectedRevision = initialWindow.projection.revision
-        let expectedEventSequence = initialWindow.eventSequence
-        var requestFoundInSnapshot = ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: initialMessages)
-        var nextCursor = initialWindow.beforeOrdinal, canLoadMore = initialWindow.hasMore
-        var stagedOlderPages: [[ChatMessage]] = [], stagedJournalHeads: [IOSAssistantJournalCursor] = []
-        var stagedBeforeOrdinal = initialWindow.beforeOrdinal, stagedHasMore = initialWindow.hasMore
-
-        func commitStaged() {
-            messages = ChatCompactionSourceNavigator.mergingFetchedOlderPages(stagedOlderPages, into: messages)
-            historySequence = expectedEventSequence; historyBeforeOrdinal = stagedBeforeOrdinal; hasMoreHistory = stagedHasMore
-            container.chatManager.refreshJournalPresentations(stagedJournalHeads)
-        }
-
-        while canLoadMore, let cursor = nextCursor {
-            guard container.chatManager.currentConversationId == conversationID,
-                  ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: messages) else { return .failed }
-            do {
-                let window = try await fetchWindow(beforeOrdinal: cursor)
-                let older = IOSConversationProjectionPresenter.messages(from: window.projection)
-                guard !Task.isCancelled, container.chatManager.currentConversationId == conversationID,
-                      ChatCompactionSourceNavigator.belongsToSnapshot(window, revision: expectedRevision, eventSequence: expectedEventSequence),
-                      ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: messages) else { return .failed }
-                stagedOlderPages.append(older)
-                stagedJournalHeads.append(contentsOf: window.assistantJournalHeads)
-                requestFoundInSnapshot = requestFoundInSnapshot || ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: older)
-                stagedBeforeOrdinal = window.beforeOrdinal; stagedHasMore = window.hasMore
-                if let target = ChatCompactionSourceNavigator.targetMessageID(sourceItemIDs: request.sourceItemIDs, messages: older) {
-                    guard requestFoundInSnapshot else { return .failed }
-                    commitStaged(); return .found(target)
-                }
-                guard ChatCompactionSourceNavigator.canContinue(previousCursor: cursor, nextCursor: window.beforeOrdinal, hasMore: window.hasMore) else {
-                    guard requestFoundInSnapshot else { return .failed }
-                    commitStaged(); return .exhausted
-                }
-                canLoadMore = window.hasMore; nextCursor = window.beforeOrdinal
-                await Task.yield()
-            } catch {
-                guard !Task.isCancelled, container.chatManager.currentConversationId == conversationID else { return .failed }
-                container.logger.log(.error, "ChatView", "Failed to load compacted source history", metadata: ["error": error.localizedDescription])
-                return .failed
-            }
-        }
-        return .exhausted
     }
 
     private func refreshContextUsage() {

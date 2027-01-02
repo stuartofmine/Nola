@@ -221,19 +221,6 @@ nonisolated struct AppleUISurfacePart: Codable, Hashable, Sendable {
     }
 }
 
-/// Canonical user action. The envelope is retained as data, never rendered or executed.
-nonisolated struct AppleUIActionPart<JSON: JournalJSONValue>: Decodable, Equatable, Sendable {
-    let partID: String
-    let revision: UInt64
-    let surface: AppleUISurfaceReference
-    let envelope: JSON
-    let summary: String
-    private enum CodingKeys: String, CodingKey {
-        case partID = "part_id"
-        case revision, surface, envelope, summary
-    }
-}
-
 nonisolated struct AppleUIReadChangesCommand: Encodable, Sendable {
     let type = "read_ui_surface_changes"
     let identity: AppleUISurfaceIdentity

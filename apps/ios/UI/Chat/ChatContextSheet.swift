@@ -78,7 +78,6 @@ struct ChatContextSheet: View {
     }
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.locale) private var locale
 
     let botTurnActive: Bool
     let botContextLoad: (@MainActor @Sendable () async throws -> AppleBotContextResponse)?
@@ -123,9 +122,6 @@ struct ChatContextSheet: View {
     @State private var notesConflict = false
     @State private var confirmsDiscard = false
     @State private var showContextDiagnostics = false
-    @State private var delegatedTasks: [AppleInspectorTaskList.Item] = []
-    @State private var planTodos: [IOSPlanTodoNode] = []
-    @State private var selectedFocusTaskID: String? = nil
 
     init(
         conversationID: UUID?, conversationTitle: String,
@@ -252,10 +248,6 @@ struct ChatContextSheet: View {
             .listRowSeparatorTint(DesignTokens.borderColor)
         }
         .nolaGroupedSurface()
-        .task(id: selectedContextPane == .overview ? conversationID : nil) {
-            guard selectedContextPane == .overview, conversationID != nil else { return }
-            await observeDelegationTree()
-        }
         .navigationTitle(NSLocalizedString("chat.context.title", value: "Context", comment: "Chat context title"))
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $showContextFileImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
@@ -294,8 +286,7 @@ struct ChatContextSheet: View {
         .onChange(of: conversationID) { _, _ in
             documentImportTask?.cancel(); documentImportTask = nil; contextImportOwner = nil; showContextFileImporter = false
             selectedContextPane = .overview
-            delegatedTasks = []; planTodos = []
-            captureCleanBaselines(); errorMessage = nil; noticeMessage = nil; selectedFocusTaskID = nil
+            captureCleanBaselines(); errorMessage = nil; noticeMessage = nil
         }
     }
 
@@ -303,9 +294,6 @@ struct ChatContextSheet: View {
 
     @ViewBuilder
     private var overviewPaneSections: some View {
-        if !delegatedTasks.isEmpty || !planTodos.isEmpty {
-            focusAndDelegationOverviewSection
-        }
         if let botContextLoad, let conversationID {
             Section {
                 AppleBotContextDisclosure(revision: String(botTurnActive)) {
@@ -696,239 +684,7 @@ struct ChatContextSheet: View {
             if !Task.isCancelled, owner == conversationID, !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
         }
     }
-
-    // MARK: - Focus & Delegation Tree
-
-    @ViewBuilder
-    private var focusAndDelegationOverviewSection: some View {
-        let runningTasks = delegatedTasks.filter(\.isActive)
-        let activeTask = selectedFocusTaskID.flatMap { id in delegatedTasks.first { $0.id == id } } ?? runningTasks.first
-        let activeTodo = planTodos.first { $0.status == "in_progress" || $0.status == "running" } ?? planTodos.first { $0.status == "pending" }
-        let doneTodos = planTodos.filter { $0.status == "completed" || $0.status == "done" }.count
-        let focusEyebrow = activeTask != nil
-            ? NSLocalizedString("inspector.focus.subagent", value: "Current Focus · SUBAGENT", comment: "Subagent focus")
-            : (activeTodo != nil
-               ? NSLocalizedString("inspector.focus.plan", value: "Current Focus · Plan Step", comment: "Plan focus")
-               : NSLocalizedString("inspector.focus.main", value: "Current Focus · Main Session", comment: "Main focus"))
-        let focusTitle = activeTask?.focusTitle(locale: locale) ?? activeTodo?.content ?? (conversationTitle.isEmpty ? "Nola" : conversationTitle)
-        let focusDetail = activeTask.flatMap { task in task.current_step.flatMap { !$0.isEmpty && $0 != focusTitle ? $0 : nil } }
-
-        Section {
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Circle().fill(activeTask?.isActive == true ? DesignTokens.actionColor : Color.secondary.opacity(0.45)).frame(width: 7, height: 7)
-                        Text(focusEyebrow).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                        Spacer()
-                        if let expert = activeTask?.displayedExpertName, !expert.isEmpty {
-                            Text("@\(expert)").font(.caption2.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
-                                .padding(.horizontal, 7).padding(.vertical, 2).background(DesignTokens.rowFillColor, in: Capsule())
-                        }
-                    }
-                    Text(focusTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(3)
-                    AppleTaskAssignmentLabel(detail: activeTask?.assignmentDetail(locale: locale))
-                    if activeTask?.awaitingCoordinator == true {
-                        IOSCoordinatorWaitStatus()
-                    } else if let focusDetail {
-                        Text(focusDetail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                    if !planTodos.isEmpty {
-                        let ratio = CGFloat(doneTodos) / CGFloat(max(1, planTodos.count))
-                        HStack(spacing: 8) {
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(Color.secondary.opacity(0.14))
-                                    Capsule().fill(DesignTokens.actionColor).frame(width: max(6, geo.size.width * ratio))
-                                }
-                            }.frame(height: 4)
-                            Text("\(doneTodos)/\(planTodos.count)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                    .strokeBorder(activeTask?.isActive == true ? DesignTokens.actionColor.opacity(0.4) : Color.primary.opacity(0.08), lineWidth: 1))
-                .accessibilityIdentifier("ios-inspector-focus-card")
-
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 10) {
-                        Text(verbatim: "n").font(.caption.weight(.bold)).foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
-                            .frame(width: 26, height: 26)
-                            .background(DesignTokens.choiceSelectedFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous).strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(NSLocalizedString("inspector.main_session", value: "Main Session · Nola", comment: "Main session node")).font(.caption.weight(.semibold))
-                            Text(runningTasks.isEmpty
-                                 ? NSLocalizedString("inspector.main_session.ready", value: "Coordinator ready · Can delegate directly to configured experts", comment: "Main session ready")
-                                 : String(format: NSLocalizedString("inspector.main_session.coordinating", value: "Coordinating %d subtasks", comment: "Coordinating subagents"), runningTasks.count))
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if !delegatedTasks.isEmpty {
-                            Text(runningTasks.isEmpty ? "\(delegatedTasks.count)" : "\(runningTasks.count) / \(delegatedTasks.count)")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(runningTasks.isEmpty ? Color.secondary : DesignTokens.actionColor)
-                                .padding(.horizontal, 7).padding(.vertical, 2).background(DesignTokens.rowFillColor, in: Capsule())
-                        }
-                    }
-                    .padding(12)
-                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-
-                    if !delegatedTasks.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(delegatedTasks) { task in
-                                let isFocused = activeTask?.id == task.id
-                                let title = task.focusTitle(locale: locale)
-                                HStack(alignment: .center, spacing: 8) {
-                                    Rectangle().fill(DesignTokens.borderColor).frame(width: 10, height: 1.5)
-                                    Button { selectedFocusTaskID = task.id } label: {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 6) {
-                                                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                                                Spacer(minLength: 4)
-                                                if !task.awaitingCoordinator {
-                                                    Text(task.localizedStateLabel).font(.caption2).foregroundStyle(task.isActive ? DesignTokens.actionColor : .secondary)
-                                                }
-                                            }
-                                            AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
-                                            if let expert = task.displayedExpertName, !expert.isEmpty {
-                                                Text(String(format: NSLocalizedString("inspector.subagent.delegated_from_main", value: "@%@ · Delegated from main session", comment: "Subagent delegated from main session"), expert))
-                                                    .font(.caption2).foregroundStyle(.secondary)
-                                            }
-                                            if let routingPill = task.routingPillText {
-                                                Text(routingPill).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                                                    .lineLimit(1).truncationMode(.middle).padding(.horizontal, 6).padding(.vertical, 1.5)
-                                                    .background(DesignTokens.rowFillColor, in: Capsule())
-                                                    .accessibilityIdentifier("ios-inspector-subagent-routing-" + task.id)
-                                            }
-                                            if task.awaitingCoordinator {
-                                                IOSCoordinatorWaitStatus(showsHint: false)
-                                            } else if let step = task.current_step, !step.isEmpty, step != title {
-                                                Text(step).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                                            }
-                                            if task.isActive, !task.awaitingCoordinator, let rawProgress = task.progress {
-                                                ProgressView(value: min(max(rawProgress, 0), 1)).progressViewStyle(.linear).tint(DesignTokens.actionColor)
-                                            }
-                                        }
-                                        .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
-                                            .stroke(isFocused ? DesignTokens.actionColor.opacity(0.55) : DesignTokens.borderColor, lineWidth: isFocused ? 1.25 : 0.75))
-                                    }.buttonStyle(.plain)
-                                }
-                            }
-                        }
-                        .padding(.leading, 12).padding(.top, 6)
-                        .overlay(alignment: .leading) { Rectangle().fill(DesignTokens.borderColor).frame(width: 1.5).padding(.leading, 12).padding(.vertical, 4) }
-                    }
-                }.accessibilityIdentifier("ios-inspector-delegation-tree")
-            }.padding(.vertical, 4)
-        } header: {
-            Text(NSLocalizedString("inspector.focus_and_subagents", value: "Current Focus & Subagent Delegation", comment: "Focus and subagents section header"))
-        }
-    }
-
-    @MainActor
-    private func observeDelegationTree() async {
-        if let conversationID, let execution = container.chatManager.executionForConversation(conversationID),
-           execution.selectedModelInfo?.isWebBackend == true || execution.remoteSubmissionProviders[conversationID.uuidString] != nil {
-            for await event in execution.remoteTaskObservation.$latestEvent.values {
-                guard !Task.isCancelled else { return }
-                guard let event, event.conversationId == conversationID.uuidString else { delegatedTasks = []; planTodos = []; continue }
-                if let items = event.items {
-                    delegatedTasks = items.filter { $0.kind != "todo" }.map {
-                        AppleInspectorTaskList.Item(
-                            id: $0.id, owner_session_id: event.conversationId, state: $0.status, current_step: $0.summary,
-                            kind: $0.kind, title: $0.title, expert_name: $0.role, execution_backend: $0.execution_backend,
-                            resolved_model: $0.resolved_model, reasoning_effort: $0.reasoning_effort,
-                            waiting_for_coordinator: $0.waiting_for_coordinator, verify_check_number: $0.verify_check_number,
-                            assignment: $0.assignment, claimed_by_node_id: $0.claimed_by_node_id, model_source: $0.model_source)
-                    }
-                    planTodos = items.filter { $0.kind == "todo" }.map { IOSPlanTodoNode(id: $0.id, content: $0.title, status: $0.status) }
-                } else if let projection = event.projection {
-                    delegatedTasks = projection.orderedTasks.map {
-                        AppleInspectorTaskList.Item(
-                            id: $0.id, owner_session_id: $0.ownerSessionId, state: $0.state.rawValue, current_step: $0.currentStep,
-                            kind: $0.kind.rawValue, title: $0.lineage?.title, execution_backend: $0.executionBackend,
-                            resolved_model: $0.resolvedModel, reasoning_effort: $0.reasoningEffort, progress: $0.progress,
-                            waiting_for_coordinator: $0.waitingForCoordinator, verify_check_number: $0.verifyCheckNumber,
-                            assignment: $0.assignment, claimed_by_node_id: $0.claimedByNodeID, model_source: $0.modelSource)
-                    }
-                    planTodos = []
-                }
-            }
-            return
-        }
-        await loadDelegationTree()
-        while !Task.isCancelled && delegatedTasks.contains(where: \.isActive) {
-            do { try await Task.sleep(for: .seconds(2)) } catch { break }
-            guard !Task.isCancelled else { break }
-            await loadDelegationTree()
-        }
-    }
-
-    @MainActor
-    private func loadDelegationTree() async {
-        guard let conversationID else { delegatedTasks = []; planTodos = []; return }
-        let runtime = container.applicationRuntime, convKey = conversationID.uuidString
-        let loaded: ([AppleInspectorTaskList.Item], [IOSPlanTodoNode]) = await Task.detached(priority: .userInitiated) {
-            guard let response = try? runtime.executeAgentCommand(.object([
-                "type": .string("load_conversation_task_projection_v1"),
-                "conversation_id": .string(convKey),
-                "locale": .string(Locale.preferredLanguages.first ?? "en"),
-            ])),
-                  case .object(let root) = response, root["conversation_id"]?.stringScalar == convKey else { return ([], []) }
-            let tasksOut = root["task_projection"].flatMap { value -> [AppleInspectorTaskList.Item]? in
-                guard let data = try? AppleJSONCodec.encoder.encode(value),
-                      let projection = try? AppleJSONCodec.decoder.decode(AppleInspectorTaskList.self, from: data) else { return nil }
-                return projection.items(for: convKey)
-            } ?? []
-            var todosOut: [IOSPlanTodoNode] = []
-            if case .array(let rawTodos)? = root["todos"] {
-                for (idx, item) in rawTodos.enumerated() {
-                    guard case .object(let obj) = item else { continue }
-                    let content = obj["content"]?.stringScalar ?? obj["title"]?.stringScalar ?? ""
-                    if !content.isEmpty {
-                        todosOut.append(.init(id: obj["id"]?.stringScalar ?? "todo-\(idx)", content: content, status: obj["status"]?.stringScalar ?? "pending"))
-                    }
-                }
-            }
-            return (tasksOut, todosOut)
-        }.value
-        guard !Task.isCancelled else { return }
-        delegatedTasks = loaded.0; planTodos = loaded.1
-    }
 }
-
-private extension AppleInspectorTaskList.Item {
-    var awaitingCoordinator: Bool { isActive && waiting_for_coordinator == true }
-
-    func focusTitle(locale: Locale) -> String {
-        for candidate in [displayTitle(locale: locale), lineage?.title, displayedExpertName] {
-            if let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return text }
-        }
-        return NSLocalizedString("inspector.subagent.default_title", value: "Subagent Task", comment: "Default delegated subagent task title")
-    }
-
-    var localizedStateLabel: String {
-        switch state.lowercased() {
-        case "queued", "pending": NSLocalizedString("chat.task.state.queued", value: "Queued", comment: "Queued task state")
-        case "running", "in_progress", "executing": NSLocalizedString("chat.task.state.running", value: "Running", comment: "Running task state")
-        case "waiting": NSLocalizedString("chat.task.state.waiting", value: "Waiting", comment: "Waiting task state")
-        case "suspended", "interrupted": NSLocalizedString("chat.task.state.suspended", value: "Suspended", comment: "Suspended task state")
-        case "completed", "done": NSLocalizedString("chat.task.state.completed", value: "Completed", comment: "Completed task state")
-        case "failed", "error": NSLocalizedString("chat.task.state.failed", value: "Failed", comment: "Failed task state")
-        case "cancelled", "canceled": NSLocalizedString("chat.task.state.cancelled", value: "Cancelled", comment: "Cancelled task state")
-        case "sealed", "stopped": NSLocalizedString("chat.task.state.sealed", value: "Execution ended", comment: "Sealed task state")
-        case "retry_waiting": NSLocalizedString("chat.task.state.retry_waiting", value: "Waiting to retry", comment: "Retry waiting task state")
-        default: state
-        }
-    }
-}
-
-private struct IOSPlanTodoNode: Identifiable, Sendable { let id, content, status: String }
 
 struct GitHubSkillSourceLink: View {
     let reference: String?

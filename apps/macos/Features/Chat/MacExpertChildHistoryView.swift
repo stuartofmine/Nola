@@ -73,7 +73,6 @@ struct MacExpertChildHistoryView: View {
             if let reader {
                 MacTranscriptView(conversationID: presentation.child.conversationID,
                     messages: reader.messages, isRunning: false, liveActivities: [], searchText: "", bottomClearance: 0,
-                    onSendTaskGuidance: { _, _, _ in }, onRequestTaskCancellation: { _, _ in },
                     hasEarlierStoredMessages: reader.hasMore, isLoadingHistoryPage: reader.isLoading,
                     onLoadEarlierHistory: { Task { await reader.load(earlier: true) } },
                     readUIChanges: { identity, revision in

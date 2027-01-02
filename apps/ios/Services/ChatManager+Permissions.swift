@@ -21,7 +21,6 @@ extension ChatManager {
             let intent = try store.remoteSubmissionIntent(conversationID: conversationID.uuidString)
             let knownRun = execution.observedRemoteRun?.run_id
                 ?? (intent?.phase == "admitted" ? intent?.identity.submission_id : nil)
-                ?? execution.agentCoreSnapshot?.turnId
             let facts = try IOSPermissionConfigurationOwner.read(conversationID: conversationID.uuidString,
                 hostID: provider?.journalSourceHostID, clientID: provider?.observationClientID,
                 unresolvedRunID: knownRun, sourceUnconfirmed: execution.remoteObservationUnresolved ||
@@ -89,19 +88,9 @@ extension ChatManager {
             case .pending: return "pending"
             case .active: return "active"
             }
-        case .local(let runID):
-            guard execution.agentCoreSnapshot?.turnId == runID else { return "pending" }
+        // Core on this phone reads the saved permission again before every step.
+        case .local: return "active"
         }
-        let currentRun = execution.agentCoreSnapshot?.turnId
-        let targetRevision = permissionConfigurationRunIDs[owner].flatMap {
-            $0 == currentRun ? permissionConfigurationRevisions[owner] : nil
-        }
-        guard let snapshot = execution.agentCoreSnapshot,
-              snapshot.sessionId.flatMap(UUID.init(uuidString:)) == owner,
-              let policy = snapshot.permissions?.activePolicy,
-              policy.runID == snapshot.turnId, policy.profile == mode,
-              policy.configurationRevision >= (targetRevision ?? 0) else { return "pending" }
-        return "active"
     }
 
     public func resolveHostPermissionRequest(requestId: String, _ decision: HostAgentPermissionDecision) {
@@ -237,13 +226,11 @@ extension ChatManager {
                 expectedRevision: expectedRevision, expectedRunID: policyOwner.runID, expectedSourceHostID: sourceHostID,
                 profile: mode.rawValue, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)))
             guard let committed = try store.getConversation(conversationId: conversationID),
-                  committed.permissionMode == mode, let revision = committed.configurationRevision else {
+                  committed.permissionMode == mode, committed.configurationRevision != nil else {
                 throw IOSApplicationRuntimeError.rejected("Permission save was not confirmed; your selection is retained")
             }
-            permissionConfigurationRevisions[conversationID] = revision
             permissionCommittedModes[conversationID] = committed.permissionMode
             execution.permissionCommittedModes[conversationID] = committed.permissionMode
-            permissionConfigurationRunIDs[conversationID] = policyOwner.runID
         } else {
             let saved = try container.applicationRuntime.patchConversationControlState(
                 conversationID: conversationID.uuidString,
@@ -253,7 +240,6 @@ extension ChatManager {
                   saved.control.permissionProfile == mode.rawValue else { throw IOSConversationPermissionError() }
             permissionCommittedModes[conversationID] = mode
             execution.permissionCommittedModes[conversationID] = mode
-            permissionConfigurationRunIDs[conversationID] = policyOwner.runID
         }
     }
 

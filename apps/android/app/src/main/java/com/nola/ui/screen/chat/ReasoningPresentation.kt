@@ -7,12 +7,7 @@ internal fun executionAnswer(parts: List<ConversationProjectionV1.Part>, fallbac
     // Only legacy messages with no Parts at all use the flattened body. A
     // tool-only turn can have metadata there, or a review may withhold text.
     if (parts.isEmpty()) return fallback
-    val text = parts.filterIsInstance<ConversationProjectionV1.Part.Text>()
-    if (text.size == 1) return text.single().disclosedMarkdown
-    if (text.isNotEmpty()) return text.joinToString("") { it.disclosedMarkdown }
-    return parts.asSequence().filterIsInstance<ConversationProjectionV1.Part.Historical>()
-        .filter { it.projection.canonicalKind == "text" }
-        .joinToString("") { it.projection.timelineText.orEmpty() }
+    return parts.filterIsInstance<ConversationProjectionV1.Part.Text>().joinToString("") { it.disclosedMarkdown }
 }
 
 /** Message liveness wins over stale part state when restoring history. */

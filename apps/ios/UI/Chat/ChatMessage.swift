@@ -54,16 +54,16 @@ nonisolated struct ChatMessage: Identifiable, Equatable, Sendable {
     let hostToolEvents: [HostAgentToolEvent]
     let traceActivities: [AgentTraceActivity]
     let tracePhase: String?
-    let taskProjection: AgentCoreTaskProjection?
     let canonicalParts: [IOSConversationProjectionV1.Part]
     let canonicalJournalCursor: IOSAssistantJournalCursor?
-    let sourceReferences: [ChatSourceReference]
     let canonicalEventSequence: UInt64?
     let canonicalMessageRevision: UInt64?
     let metadata: [String: String]
     let replyAttribution: AppleReplyAttribution?
     /// Flat Host snapshots carry Core offsets; journal messages own ordered parts instead.
     let replyProgress: AppleReplyProgress?
+    /// The experts that a question names, as Core found them in its words.
+    let expertMentions: AppleExpertMentions?
 
     init(
         id: UUID = UUID(),
@@ -75,15 +75,14 @@ nonisolated struct ChatMessage: Identifiable, Equatable, Sendable {
         hostToolEvents: [HostAgentToolEvent] = [],
         traceActivities: [AgentTraceActivity] = [],
         tracePhase: String? = nil,
-        taskProjection: AgentCoreTaskProjection? = nil,
         canonicalParts: [IOSConversationProjectionV1.Part] = [],
         canonicalJournalCursor: IOSAssistantJournalCursor? = nil,
-        sourceReferences: [ChatSourceReference] = [],
         canonicalEventSequence: UInt64? = nil,
         canonicalMessageRevision: UInt64? = nil,
         metadata: [String: String] = [:],
         replyAttribution: AppleReplyAttribution? = nil,
-        replyProgress: AppleReplyProgress? = nil
+        replyProgress: AppleReplyProgress? = nil,
+        expertMentions: AppleExpertMentions? = nil
     ) {
         self.id = id
         self.role = role
@@ -97,27 +96,18 @@ nonisolated struct ChatMessage: Identifiable, Equatable, Sendable {
         self.hostToolEvents = resolvedHostToolEvents
         self.traceActivities = traceActivities
         self.tracePhase = tracePhase
-        self.taskProjection = taskProjection
-            ?? AgentCoreTaskProjectionMeta.decode(from: metadata, assistantMessageId: id)
         self.canonicalParts = canonicalParts
         self.canonicalJournalCursor = canonicalJournalCursor
-        self.sourceReferences = sourceReferences
         self.canonicalEventSequence = canonicalEventSequence
         self.canonicalMessageRevision = canonicalMessageRevision
         self.metadata = metadata
         self.replyAttribution = replyAttribution
         self.replyProgress = replyProgress
+        self.expertMentions = expertMentions.flatMap { $0.runs(in: content) == nil ? nil : $0 }
     }
 }
 
 extension ChatMessage {
-    var expertMentions: AppleExpertMentions? {
-        for case .historical(_, _, let part) in canonicalParts where part.canonicalKind == "text" {
-            if let mentions = part.expertMentions, mentions.runs(in: content) != nil { return mentions }
-        }
-        return nil
-    }
-
     var withholdsLatestCanonicalText: Bool {
         for part in canonicalParts.reversed() {
             guard case .text(let text) = part else { continue }
@@ -140,7 +130,7 @@ extension ChatMessage {
 
     var compactionNotes: [CompactionNote] {
         canonicalParts.compactMap { part in
-            guard case .journalDetail(let id, _, "context.compacted", let title, _) = part else { return nil }
+            guard case .compaction(let id, _, let title) = part else { return nil }
             return CompactionNote(id: id, title: title)
         }
     }
@@ -243,7 +233,6 @@ struct ChatAssistantPresentation {
         var visible: [Part] = []
         for part in message.canonicalParts {
             switch part {
-            case .source, .citation: continue
             case .text(let text):
                 hasCanonicalText = true
                 guard text.isDisclosed, text.markdown.contains(where: { !$0.isWhitespace }) else { continue }
@@ -346,12 +335,12 @@ enum ChatMessageDraftReducer {
                     includeInContext: old.includeInContext, thinking: rendered.thinking,
                     thinkingFinished: rendered.thinkingFinished, hostToolEvents: rendered.hostToolEvents,
                     traceActivities: old.traceActivities, tracePhase: rendered.tracePhase,
-                    taskProjection: old.taskProjection, canonicalParts: rendered.canonicalParts,
+                    canonicalParts: rendered.canonicalParts,
                     canonicalJournalCursor: rendered.canonicalJournalCursor,
-                    sourceReferences: rendered.sourceReferences,
                     canonicalEventSequence: rendered.canonicalEventSequence,
                     canonicalMessageRevision: rendered.canonicalMessageRevision,
-                    metadata: metadata, replyAttribution: rendered.replyAttribution ?? old.replyAttribution
+                    metadata: metadata, replyAttribution: rendered.replyAttribution ?? old.replyAttribution,
+                    expertMentions: rendered.expertMentions
                 )
             }
             guard rendered.role == .assistant, let cursor = old.canonicalJournalCursor,
@@ -365,9 +354,8 @@ enum ChatMessageDraftReducer {
                 includeInContext: old.includeInContext, thinking: old.thinking,
                 thinkingFinished: old.thinkingFinished || rendered.thinkingFinished,
                 hostToolEvents: old.hostToolEvents, traceActivities: old.traceActivities,
-                tracePhase: rendered.tracePhase ?? old.tracePhase, taskProjection: old.taskProjection,
+                tracePhase: rendered.tracePhase ?? old.tracePhase,
                 canonicalParts: old.canonicalParts, canonicalJournalCursor: cursor,
-                sourceReferences: old.sourceReferences,
                 canonicalEventSequence: rendered.canonicalEventSequence,
                 canonicalMessageRevision: rendered.canonicalMessageRevision,
                 metadata: metadata, replyAttribution: rendered.replyAttribution ?? old.replyAttribution
@@ -391,41 +379,6 @@ enum ChatMessageDraftReducer {
                   let existingSeq = UInt64(existing.sequence),
                   let headSeq = UInt64(head.sequence) else { return true }
             return headSeq > existingSeq
-        }
-    }
-
-    /// Attach complete Core task handles only to their exact journal Run owner.
-    /// This remains active after model streaming has ended and on cold reload.
-    @MainActor static func applyTaskProjection(
-        _ projection: AgentCoreTaskProjection, in messages: inout [ChatMessage], conversationID: String
-    ) {
-        guard !projection.tasks.isEmpty else { return }
-        for index in messages.indices where messages[index].role == .assistant {
-            let current = messages[index]
-            guard let identity = current.canonicalJournalCursor?.identity,
-                  IOSCommittedAssistantProjection.sameConversation(identity.conversation_id, conversationID),
-                  current.metadata["nola.canonicalMessageID"] == identity.assistant_message_id,
-                  projection.revision >= (current.taskProjection?.revision ?? 0) else { continue }
-            // The caller supplies the Core projection validated for this conversation.
-            // Core session IDs are not Conversation IDs; the journal Run is
-            // the exact message owner within that already-scoped projection.
-            let tasks = projection.orderedTasks.filter {
-                $0.ownerTurnId == identity.run_id && $0.isValid
-            }
-            guard !tasks.isEmpty else { continue }
-            let scoped = AgentCoreTaskProjection(revision: projection.revision, order: tasks.map(\.id),
-                tasks: Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) }),
-                guidance: projection.guidance?.filter { key, _ in tasks.contains { $0.id == key } })
-            guard scoped != current.taskProjection else { continue }
-            messages[index] = ChatMessage(id: current.id, role: current.role, content: current.content,
-                includeInContext: current.includeInContext, thinking: current.thinking,
-                thinkingFinished: current.thinkingFinished, hostToolEvents: current.hostToolEvents,
-                traceActivities: current.traceActivities, tracePhase: current.tracePhase,
-                taskProjection: scoped,
-                canonicalParts: current.canonicalParts, canonicalJournalCursor: current.canonicalJournalCursor,
-                sourceReferences: current.sourceReferences, canonicalEventSequence: current.canonicalEventSequence,
-                canonicalMessageRevision: current.canonicalMessageRevision, metadata: current.metadata,
-                replyAttribution: current.replyAttribution)
         }
     }
 
@@ -458,9 +411,7 @@ enum ChatMessageDraftReducer {
             thinkingFinished: reasoningFinished,
             hostToolEvents: content.parts.compactMap(IOSConversationProjectionPresenter.toolEvent),
             traceActivities: current.traceActivities, tracePhase: current.tracePhase,
-            taskProjection: current.taskProjection,
             canonicalParts: content.parts, canonicalJournalCursor: cursor,
-            sourceReferences: IOSConversationProjectionPresenter.sourceReferences(from: content.parts),
             canonicalEventSequence: current.canonicalEventSequence,
             canonicalMessageRevision: current.canonicalMessageRevision, metadata: current.metadata,
             replyAttribution: current.replyAttribution)
@@ -495,13 +446,11 @@ enum ChatMessageDraftReducer {
                 thinkingFinished: journal?.thinkingFinished ?? rendered.thinkingFinished,
                 hostToolEvents: journal?.hostToolEvents ?? rendered.hostToolEvents,
                 traceActivities: old?.traceActivities ?? [], tracePhase: rendered.tracePhase,
-                taskProjection: old?.taskProjection,
                 canonicalParts: journal?.canonicalParts ?? rendered.canonicalParts,
                 canonicalJournalCursor: journal?.canonicalJournalCursor,
-                sourceReferences: journal?.sourceReferences ?? rendered.sourceReferences,
                 canonicalEventSequence: update.eventSequence, canonicalMessageRevision: projected.revision,
-                metadata: metadata,
-                replyAttribution: rendered.replyAttribution ?? old?.replyAttribution)
+                metadata: metadata, replyAttribution: rendered.replyAttribution ?? old?.replyAttribution,
+                expertMentions: rendered.expertMentions)
             if let index { messages[index] = next } else { messages.append(next) }
         }
     }
@@ -535,10 +484,9 @@ enum ChatMessageDraftReducer {
             thinking: current.thinking.isEmpty ? rendered.thinking : current.thinking,
             thinkingFinished: current.thinkingFinished || rendered.thinkingFinished,
             hostToolEvents: current.hostToolEvents, traceActivities: current.traceActivities,
-            tracePhase: current.tracePhase, taskProjection: current.taskProjection,
+            tracePhase: current.tracePhase,
             canonicalParts: current.canonicalJournalCursor == nil ? rendered.canonicalParts : current.canonicalParts,
             canonicalJournalCursor: current.canonicalJournalCursor,
-            sourceReferences: current.canonicalJournalCursor == nil ? rendered.sourceReferences : current.sourceReferences,
             canonicalEventSequence: snapshot.eventSequence,
             canonicalMessageRevision: snapshot.message.revision, metadata: metadata,
             replyAttribution: rendered.replyAttribution ?? current.replyAttribution
@@ -557,16 +505,14 @@ enum ChatMessageDraftReducer {
         hostToolEvents: [HostAgentToolEvent]? = nil,
         traceActivities: [AgentTraceActivity]? = nil,
         tracePhase: String? = nil,
-        taskProjection: AgentCoreTaskProjection? = nil,
         metadata: [String: String]? = nil
     ) -> Bool {
         if let index = messages.lastIndex(where: { $0.id == assistantID }) {
             let current = messages[index]
-            // Once the journal owns the content, a draft may still add trace or task information.
+            // Once the journal owns the content, a draft may still add trace information.
             if current.canonicalJournalCursor != nil, metadata == nil,
                traceActivities == nil || traceActivities == current.traceActivities,
-               tracePhase == nil || tracePhase == current.tracePhase,
-               taskProjection == nil || taskProjection == current.taskProjection {
+               tracePhase == nil || tracePhase == current.tracePhase {
                 return false
             }
             var resolvedMetadata = metadata ?? current.metadata
@@ -588,10 +534,8 @@ enum ChatMessageDraftReducer {
                 hostToolEvents: current.canonicalJournalCursor != nil ? current.hostToolEvents : hostToolEvents ?? current.hostToolEvents,
                 traceActivities: traceActivities ?? current.traceActivities,
                 tracePhase: tracePhase ?? current.tracePhase,
-                taskProjection: taskProjection ?? current.taskProjection,
                 canonicalParts: current.canonicalParts,
                 canonicalJournalCursor: current.canonicalJournalCursor,
-                sourceReferences: current.sourceReferences,
                 canonicalEventSequence: current.canonicalEventSequence,
                 canonicalMessageRevision: current.canonicalMessageRevision,
                 metadata: resolvedMetadata,
@@ -610,7 +554,6 @@ enum ChatMessageDraftReducer {
             hostToolEvents: hostToolEvents ?? [],
             traceActivities: traceActivities ?? [],
             tracePhase: tracePhase,
-            taskProjection: taskProjection,
             metadata: metadata ?? [:]
         )
         if let userIndex = messages.firstIndex(where: { $0.id == userID }) {

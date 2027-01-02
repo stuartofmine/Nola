@@ -891,7 +891,6 @@ private struct IOSHostHandoffTranscriptHost: View {
             hostConnectionPhase: .connected,
             pendingHostPermissionRequest: nil,
             hasPendingUserQuestion: session.pending?.kind == "user_question",
-            onLoadCompactionSource: { _ in .exhausted },
             onSuggestion: { _ in },
             onPrimaryAction: {},
             onHostPermissionDecision: { _, _ in },

@@ -73,7 +73,7 @@ nonisolated extension ModelInfo {
         workspace.currentConversationId = conversationID
         execution.prepareAgentTrace(conversationId: conversationID, canonicalAssistantMessageID: identity.assistantMessageID)
         execution.thinking = ""; execution.thinkingFinished = false; execution.currentResponse = ""
-        execution.hostToolEvents = []; execution.sourceReferences = []
+        execution.hostToolEvents = []
         return Prepared(conversationID: conversationID, identity: identity, execution: execution, draft: submittedDraft,
                         configurationRevision: configurationRevision, expectedModel: expectedModel)
     }
@@ -183,7 +183,6 @@ public final class ChatManager: ObservableObject {
     @Published public var thinking: String = ""
     @Published public var thinkingFinished: Bool = false
     @Published public var hostToolEvents: [HostAgentToolEvent] = []
-    @Published public var sourceReferences: [ChatSourceReference] = []
     @Published var committedAssistantProjection: IOSCommittedAssistantProjection?
     @Published var committedAssistantJournalContent: IOSJournalMessageContent?
     @Published var committedAssistantJournalBatch: [IOSJournalMessageContent] = []
@@ -214,13 +213,10 @@ public final class ChatManager: ObservableObject {
     @Published public internal(set) var pendingHostPermissionConversationId: UUID?
     public var hybridDeviceToolsEnabled = false
     public var hybridDeviceCapabilities: Set<String> = []
-    @Published public internal(set) var agentCoreSnapshot: AgentCoreSnapshot?
     @Published var runtimeSnapshotByConversation: [String: AppleConversationRuntimeSnapshot] = [:]
-    @Published var permissionConfigurationRevisions: [UUID: Int64] = [:]
     @Published var remotePermissionConfigurations: [UUID: IOSRemotePermissionConfiguration] = [:]
     var permissionPolicyObservationTasks: [UUID: Task<Void, Never>] = [:]
     var remotePermissionCommitRevisions: [UUID: Int64] = [:]
-    var permissionConfigurationRunIDs: [UUID: String] = [:]
     @Published var permissionConfigurationOwner: IOSPermissionConfigurationOwner = .unknown
     var permissionOwnerProjectionRunID: String?
     var permissionCommittedModes: [UUID: ApplePermissionMode] = [:]
@@ -237,7 +233,6 @@ public final class ChatManager: ObservableObject {
     var activeCoreAgentTurnTask: Task<IOSCoreAgentTurnResult, Error>?
     var coreAgentApprovalContinuations: [String: CheckedContinuation<AgentCorePermissionDecision, Never>] = [:]
     var coreAgentUserQuestionContinuations: [String: CheckedContinuation<String?, Never>] = [:]
-    @Published public internal(set) var agentTaskProjection = AgentCoreTaskProjection()
     @Published public internal(set) var localAgentPermissionRequest: IOSAgentPermissionRequest?
     @Published public internal(set) var localAgentScopedResourceRequest: IOSAgentPermissionRequest?
     var localAgentPermissionQueue: [IOSAgentPermissionRequest] = []
@@ -311,7 +306,6 @@ public final class ChatManager: ObservableObject {
     @Published public internal(set) var remoteSubmissionPending = false
     var agentTraceReducer = AgentTraceReducer()
     var agentTraceContext = AgentTraceContext(conversationId: "")
-    var webAgentTaskProjectionReducer = AgentCoreTaskProjectionReducer()
     let agentCoreHostExecutor: IOSAgentHostExecutor
     let agentCorePermissionBroker = IOSAgentPermissionBroker()
     var cancellationInFlight = false
@@ -327,8 +321,6 @@ public final class ChatManager: ObservableObject {
                 return
             }
             remoteRunObserver.cancel(); remoteTaskObservation.cancel()
-            agentTaskProjection = AgentCoreTaskProjection()
-            webAgentTaskProjectionReducer = AgentCoreTaskProjectionReducer()
             remoteRecoveryGeneration &+= 1
             observedRemoteRun = nil; permissionConfigurationOwner = .unknown
             remoteSubmissionPending = false
@@ -342,7 +334,6 @@ public final class ChatManager: ObservableObject {
                 guard let self, self.currentConversationId == selectedID else { return }
                 if let selectedID, self.selectedModelInfo?.isWebBackend != true {
                     self.refreshPermissionOwnerProjection(conversationID: selectedID)
-                    self.refreshIdleLocalTasks()
                 }
                 await self.restoreActiveLocalRunIfNeeded()
             }
@@ -656,9 +647,9 @@ public final class ChatManager: ObservableObject {
             pendingV2UserQuestions = []; v2UiSurfaces = []; v2SessionID = nil; v2CompactionSummary = nil
             localAgentPermissionRequest = nil; localAgentScopedResourceRequest = nil
             committedAssistantProjection = nil; committedAssistantJournalContent = nil; committedAssistantJournalBatch = []; committedJournalPresentation = nil
-            agentTraceProjection = AgentRunProjection(); agentTaskProjection = AgentCoreTaskProjection()
-            agentCoreSnapshot = nil; permissionConfigurationOwner = .inactive; latestResponseMeta = [:]
-            modelRetry = nil; thinkingFinished = false; sourceReferences = []
+            agentTraceProjection = AgentRunProjection()
+            permissionConfigurationOwner = .inactive; latestResponseMeta = [:]
+            modelRetry = nil; thinkingFinished = false
             hostPermissionSubmissionError = nil; submittingHostPermissionRequestID = nil; modelFallbackNotice = nil
             remoteObservationUnresolved = false
             remoteSubmissionPending = false; remoteRunObservationError = nil
@@ -701,7 +692,6 @@ public final class ChatManager: ObservableObject {
         bindEq(session.$thinking, to: \.thinking)
         bindEq(session.$thinkingFinished, to: \.thinkingFinished)
         bind(session.$hostToolEvents, to: \.hostToolEvents)
-        bind(session.$sourceReferences, to: \.sourceReferences)
         bind(session.$committedAssistantProjection, to: \.committedAssistantProjection)
         bind(session.$committedAssistantJournalContent, to: \.committedAssistantJournalContent)
         bind(session.$committedAssistantJournalBatch, to: \.committedAssistantJournalBatch)
@@ -712,8 +702,6 @@ public final class ChatManager: ObservableObject {
         bind(session.$hostPermissionSubmissionError, to: \.hostPermissionSubmissionError)
         bind(session.$pendingHostPermissionRequest, to: \.pendingHostPermissionRequest)
         bind(session.$pendingHostPermissionConversationId, to: \.pendingHostPermissionConversationId)
-        bind(session.$agentCoreSnapshot, to: \.agentCoreSnapshot)
-        bind(session.$agentTaskProjection, to: \.agentTaskProjection)
         bind(session.$localAgentPermissionRequest, to: \.localAgentPermissionRequest)
         bind(session.$localAgentScopedResourceRequest, to: \.localAgentScopedResourceRequest)
         bindEq(session.$modelFallbackNotice, to: \.modelFallbackNotice)
@@ -935,7 +923,6 @@ public final class ChatManager: ObservableObject {
             conversationExecutions.removeValue(forKey: convId)?.retireForConversationDeletion()
             conversationExecutionAccessOrder.removeAll { $0 == convId }
             permissionPolicyObservationTasks.removeValue(forKey: convId)?.cancel()
-            permissionConfigurationRevisions.removeValue(forKey: convId)
             permissionCommittedModes.removeValue(forKey: convId)
             runtimeSnapshotByConversation.removeValue(forKey: convId.uuidString.lowercased())
             inspectorDisplayCache[convId.uuidString] = nil

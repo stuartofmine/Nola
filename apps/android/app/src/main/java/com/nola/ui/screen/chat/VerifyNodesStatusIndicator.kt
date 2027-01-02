@@ -36,7 +36,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.nola.R
-import com.nola.core.AgentCoreTaskHandle
+import com.nola.core.DelegatedTask
 import com.nola.core.TaskAssignment
 import com.nola.data.remote.dto.VerifyDecision
 import com.nola.data.remote.dto.VerifyNodes
@@ -402,11 +402,11 @@ internal fun numberedVerifyCheck(number: Int?): String? {
 }
 
 @Composable
-internal fun AgentCoreTaskHandle.taskHeading(): String? =
+internal fun DelegatedTask.taskHeading(): String? =
     assignment?.displayName ?: numberedVerifyCheck(verifyCheckNumber) ?: displayTitle
 
 @Composable
-internal fun TaskAssignmentInfo(task: AgentCoreTaskHandle) {
+internal fun TaskAssignmentInfo(task: DelegatedTask) {
     TaskAssignmentInfo(task.assignment, task.claimedByNodeId, task.modelSource, task.verifyCheckNumber)
 }
 

@@ -40,7 +40,6 @@ import com.nola.R
 import com.nola.core.NolaJson
 import com.nola.data.local.CorePresentationPolicy
 import com.nola.data.local.CorePresentationPolicy.ReplyActivity
-import com.nola.domain.model.AnswerSource
 import com.nola.domain.model.HostAgentToolEvent
 import com.nola.domain.model.ReplyProgress
 import com.nola.domain.projection.*
@@ -82,7 +81,6 @@ internal fun CanonicalActivityCards(
     thinkingFinished: Boolean = false,
     modelRetry: String? = null,
     compacting: Boolean = false,
-    allowWaiting: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val visible = remember(parts) {
@@ -130,7 +128,7 @@ internal fun CanonicalActivityCards(
         executing = compactingNow || retry != null || tool?.active == true,
         answer = hasStreamingText && !(reasoning == null && thinking),
         thinking = thinking,
-        history = canExpand || !allowWaiting || visible.isNotEmpty() || hostEvents.isNotEmpty(),
+        history = canExpand || visible.isNotEmpty() || hostEvents.isNotEmpty(),
     )
     val expanded = CorePresentationPolicy.replyDetailsOpen(
         live = isLive, answered = answered,
@@ -143,7 +141,7 @@ internal fun CanonicalActivityCards(
         else fromStep = phase == ReplyActivity.Thinking || phase == ReplyActivity.Executing
     }
     val label = if (isLive && fromStep && phase == ReplyActivity.Answer) reasoningReplyLabel(finished = false) else when (phase) {
-        ReplyActivity.Waiting -> if (allowWaiting) pendingReplyLabel() else return
+        ReplyActivity.Waiting -> pendingReplyLabel()
         ReplyActivity.Thinking -> reasoningReplyLabel(finished = false)
         ReplyActivity.Input -> tool?.takeIf { it.attention } ?: ReplyActivityLabel(stringResource(
             if (interaction == ConversationProjectionV1.ActivityState.WaitingForInput) R.string.canonical_waiting_input
@@ -161,8 +159,8 @@ internal fun CanonicalActivityCards(
             // A restored history can end with an unsealed automatic compaction.
             // It is not a finished result and may no longer be running.
             visible.isNotEmpty() -> {
-                val completed = visible.lastOrNull { it !is ConversationProjectionV1.Part.Tool ||
-                    it.state == ConversationProjectionV1.ActivityState.Completed } ?: return
+                val completed = visible.filterIsInstance<ConversationProjectionV1.Part.Tool>()
+                    .lastOrNull { it.state == ConversationProjectionV1.ActivityState.Completed } ?: return
                 ReplyActivityLabel(LocalContext.current.canonicalCompactionLabel(completed))
             }
             hostEvents.isNotEmpty() -> {
@@ -246,7 +244,6 @@ internal fun CanonicalActivityCards(
                                 part.summary.orEmpty(),
                                 finished = phase != ReplyActivity.Thinking || reasoningIsFinished(part.state, isLive),
                             )
-                            is ConversationProjectionV1.Part.Compaction -> ReplyActivityLine(ReplyActivityLabel(LocalContext.current.canonicalCompactionLabel(part)))
                             is ConversationProjectionV1.Part.Tool -> if (part.isCompactionStatus()) {
                                 if (part.state == ConversationProjectionV1.ActivityState.Completed) ReplyActivityLine(ReplyActivityLabel(LocalContext.current.canonicalCompactionLabel(part)))
                             } else {
@@ -289,14 +286,13 @@ internal fun ConversationProjectionV1.Part.Tool.isCompactionStatus(): Boolean =
 internal fun Context.hostCompactionLabel(event: HostAgentToolEvent) =
     compactionLabel(event.args["tokens_before"]?.toString(), event.args["tokens_after"]?.toString(), event.resultSummary)
 
-private fun Context.canonicalCompactionLabel(part: ConversationProjectionV1.Part): String {
-    val tool = part as? ConversationProjectionV1.Part.Tool
-    val input = tool?.input as? JsonObject
+private fun Context.canonicalCompactionLabel(part: ConversationProjectionV1.Part.Tool): String {
+    val input = part.input as? JsonObject
     val fields = (input?.get("value") as? JsonObject) ?: input
     return compactionLabel(
         (fields?.get("tokens_before") as? JsonPrimitive)?.contentOrNull,
         (fields?.get("tokens_after") as? JsonPrimitive)?.contentOrNull,
-        tool?.summary ?: (part as? ConversationProjectionV1.Part.Compaction)?.summary,
+        part.summary,
     )
 }
 
@@ -341,17 +337,18 @@ internal fun CanonicalErrorPart(
 
 // The live journal mirrors the summary into {summary, is_error} and a preview.
 // Keep actual outputs (including arbitrary text from tools) byte-for-byte intact.
-private fun CanonicalToolCardFacts.localized(locale: Locale): CanonicalToolCardFacts {
+private fun ConversationProjectionV1.Part.Tool.localized(locale: Locale): ConversationProjectionV1.Part.Tool {
     if (origin.kind != "builtin" && origin.kind != "core") return this
     val raw = summary ?: return this
     val label = BuiltinToolNames.summary(capabilityId, raw, locale)
     if (label == raw) return this
-    val mirrored = result is JsonObject && result.keys == setOf("summary", "is_error") &&
+    val result = output as? JsonObject
+    val mirrored = result?.keys == setOf("summary", "is_error") &&
         result["summary"] == JsonPrimitive(raw) && (result["is_error"] as? JsonPrimitive)?.booleanOrNull != null
     return copy(
         summary = label,
-        result = if (mirrored) JsonPrimitive(label) else result,
-        preview = if (preview == raw) label else preview,
+        output = if (mirrored) JsonPrimitive(label) else output,
+        outputPreview = if (outputPreview == raw) label else outputPreview,
     )
 }
 
@@ -364,7 +361,7 @@ private fun CanonicalActivityRow(
     showHeader: Boolean,
 ) {
     val locale = LocalConfiguration.current.locales[0]
-    val facts = remember(part, locale) { part.cardFacts().localized(locale) }
+    val facts = remember(part, locale) { part.localized(locale) }
     val preview = remember(part.input, part.capabilityId, part.executionStage) { part.commandPreview() }
     val visualKind = resolveToolStatusVisualKind(facts.state)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -391,8 +388,8 @@ private fun CanonicalActivityRow(
         AnimatedVisibility(details, Modifier.padding(start = if (showHeader) 24.dp else 0.dp), nolaDisclosureEnter(reasoning = true), nolaDisclosureExit(reasoning = true)) {
             var showTechnicalDetails by remember(part.partId) { mutableStateOf(false) }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val result = remember(facts.result) { facts.result?.let(::formatToolJsonPayload).orEmpty() }
-                val output = result.ifBlank { facts.preview.orEmpty() }
+                val result = remember(facts.output) { facts.output?.let(::formatToolJsonPayload).orEmpty() }
+                val output = result.ifBlank { facts.outputPreview.orEmpty() }
                 val inputText = remember(facts.input) { formatToolJsonPayload(facts.input) }
                 val command = remember(part.input) { part.commandText()?.takeUnless { com.nola.util.hostToolContainsSensitiveData(it) } }
                 if (command != null) Fact(part.partId, CanonicalPartReadField.ToolInput, onReadText,
@@ -427,10 +424,10 @@ private fun CanonicalActivityRow(
                             Fact(part.partId, CanonicalPartReadField.ToolPermission, onReadText, stringResource(R.string.canonical_permission_record),
                                 listOfNotNull(p.rationale, p.permissionDomain, p.decision).joinToString(" · "))
                         }
-                        facts.preview?.takeIf { it != output }?.let {
+                        facts.outputPreview?.takeIf { it != output }?.let {
                             Fact(part.partId, CanonicalPartReadField.ToolPreview, onReadText, stringResource(R.string.canonical_preview), it, code = true)
                         }
-                        facts.summary?.takeIf { it.isNotBlank() && output.isNotBlank() && it != output && it != facts.preview }?.let {
+                        facts.summary?.takeIf { it.isNotBlank() && output.isNotBlank() && it != output && it != facts.outputPreview }?.let {
                             Fact(part.partId, CanonicalPartReadField.ToolPreview, onReadText, stringResource(R.string.canonical_preview), it)
                         }
                         Text(listOfNotNull(facts.capabilityId, facts.origin.providerTitle, facts.origin.namespace).joinToString(" · "),
@@ -438,10 +435,6 @@ private fun CanonicalActivityRow(
                         Fact(part.partId, CanonicalPartReadField.ToolOrigin, onReadText, stringResource(R.string.canonical_origin),
                             listOfNotNull(facts.origin.kind, facts.origin.providerId, facts.origin.providerTitle, facts.origin.namespace).joinToString(" · "))
                         facts.permission?.let { Fact(part.partId, CanonicalPartReadField.ToolPermissionIdentity, onReadText, stringResource(R.string.canonical_permission_record), it.requestId) }
-                        facts.fullOutput?.let { o ->
-                            Fact(part.partId, CanonicalPartReadField.ToolOutputOwner, onReadText, stringResource(R.string.canonical_retained_output),
-                                listOf(o.messageId, o.partId, o.toolCallId).joinToString(" · "))
-                        }
                     }
                 }
             }
@@ -454,53 +447,8 @@ private fun formatTimestamp(ms: ULong): String =
         .format(Date(ms.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()))
 
 @Composable
-internal fun CanonicalSourceCards(parts: List<ConversationProjectionV1.Part>, onReadText: (CanonicalPartTextSnapshot) -> Unit) {
-    val context = LocalContext.current
-    val references = canonicalBibliography(parts)
-    var expanded by remember(parts.firstOrNull()?.partId) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (references.isNotEmpty()) Text(
-            "${stringResource(R.string.chat_sources_title)} ${references.size}",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        references.take(if (expanded) references.size else 3).forEachIndexed { index, (part, facts) ->
-            key(part.partId) {
-                var details by remember(part.partId) { mutableStateOf(false) }
-                AnswerSourceRowCard(
-                    index = index, title = facts.title, uri = facts.uri,
-                    onClick = { openAnswerSource(context, AnswerSource(facts.identity, facts.sourceId, facts.title, facts.uri, facts.mimeType)) },
-                    trailing = {
-                        IconButton(onClick = { details = true }, modifier = Modifier.size(38.dp)) {
-                            Icon(NolaIcons.Info, stringResource(R.string.canonical_details), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                        }
-                    },
-                )
-                if (details) NolaAlertDialog(
-                    onDismissRequest = { details = false }, title = { Text(facts.title) },
-                    text = {
-                        SelectionContainer {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(facts.uri, style = MaterialTheme.typography.bodySmall)
-                                facts.location?.let { Text(listOfNotNull(it.section, it.page?.let { p -> "p. $p" }, it.lineStart?.let { s -> "L$s–${it.lineEnd ?: s}" }).joinToString(" · ")) }
-                                facts.snippet?.let { Text(it) }
-                                facts.evidence?.usage?.let { Text(listOfNotNull(it.title, it.source, it.observedAt).joinToString(" · ")) }
-                            }
-                        }
-                    },
-                    confirmButton = { TextButton(onClick = { details = false }) { Text(stringResource(R.string.common_done)) } },
-                )
-            }
-        }
-        if (references.size > 3) TextButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("chat.sources.toggle")) {
-            Text(stringResource(if (expanded) R.string.chat_sources_fewer else R.string.chat_sources_all),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        parts.filterIsInstance<ConversationProjectionV1.Part.Attachment>().forEach { part ->
-            key(part.partId) { PartCard { ArtifactCard(PartArtifact(part.uri, part.name, part.mimeType, part.operation)) } }
-        }
-    }
-}
+internal fun CanonicalAttachmentCard(part: ConversationProjectionV1.Part.Attachment) =
+    PartCard { ArtifactCard(PartArtifact(part.uri, part.name, part.mimeType, part.operation)) }
 
 internal enum class ToolStatusVisualKind { Running, Completed, Failed, Waiting, Neutral }
 
@@ -574,7 +522,7 @@ internal val LocalNolaVideoLoader = staticCompositionLocalOf<NolaVideoLoader?> {
 
 internal fun canPreviewAttachmentUri(uriString: String): Boolean {
     val trimmed = uriString.trim()
-    return trimmed.isNotEmpty() && (isExternalAnswerSource(trimmed) || trimmed.startsWith("data:image/", true) ||
+    return trimmed.isNotEmpty() && (isExternalLink(trimmed) || trimmed.startsWith("data:image/", true) ||
         trimmed.startsWith("content://", true) || trimmed.startsWith("file:", true) || trimmed.startsWith("/"))
 }
 
@@ -607,8 +555,8 @@ private fun stageForFileProviderIfNeeded(context: Context, file: File): File {
 internal fun openAttachmentPreview(context: Context, uriString: String, mimeType: String?, title: String) {
     val trimmed = uriString.trim()
     if (trimmed.isEmpty()) return
-    if (isExternalAnswerSource(trimmed)) {
-        openAnswerSource(context, AnswerSource(trimmed, trimmed, title, trimmed, mimeType))
+    if (isExternalLink(trimmed)) {
+        openExternalLink(context, trimmed, title)
         return
     }
     runCatching {
@@ -638,7 +586,7 @@ internal enum class AttachmentPreviewTarget { InlineInspector, ExternalBrowser, 
 internal fun resolveAttachmentPreviewTarget(uriString: String, hasInlineInspector: Boolean = true): AttachmentPreviewTarget {
     val trimmed = uriString.trim()
     if (!canPreviewAttachmentUri(trimmed)) return AttachmentPreviewTarget.Unsupported
-    if (isExternalAnswerSource(trimmed)) return AttachmentPreviewTarget.ExternalBrowser
+    if (isExternalLink(trimmed)) return AttachmentPreviewTarget.ExternalBrowser
     return if (hasInlineInspector) AttachmentPreviewTarget.InlineInspector else AttachmentPreviewTarget.ExternalBrowser
 }
 

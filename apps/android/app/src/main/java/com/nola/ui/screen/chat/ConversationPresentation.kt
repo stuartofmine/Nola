@@ -1,7 +1,6 @@
 package com.nola.ui.screen.chat
 
 import com.nola.agent.trace.AgentTraceProjection
-import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.domain.model.ConversationGenerationOverride
 import com.nola.domain.model.ProcessingState
@@ -10,7 +9,6 @@ import com.nola.domain.model.ProcessingState
  * Null usage detail means unmeasured, not a measured zero cache-hit rate. */
 internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidAgentPermissionMode): ChatUiState = copy(
     conversationId = null,
-    taskChildOwner = null,
     expertContextOwner = null,
     expertContextParentId = null,
     configurationRevision = 0,
@@ -19,9 +17,6 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     historyBeforeOrdinal = null,
     historyEventSequence = null,
     hasMoreHistory = false,
-    compactionSourceTargetId = null,
-    compactionSourceRequest = compactionSourceRequest + 1,
-    compactionSourceStatus = CompactionSourceStatus.Idle,
     processingState = ProcessingState.Idle,
     currentResponse = "",
     journalResponse = null,
@@ -56,9 +51,7 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     restrictedSourceActions = emptyMap(),
     agentPermissionRequest = null,
     agentPermissionAction = null,
-    answerSources = emptyList(),
     hostTaskList = null,
-    coreTaskProjection = AgentCoreTaskProjection(),
     traceProjection = AgentTraceProjection(),
     modelRetry = null,
     userQuestionQueue = emptyList(),

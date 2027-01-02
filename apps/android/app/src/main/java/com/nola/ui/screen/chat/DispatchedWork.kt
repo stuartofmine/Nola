@@ -25,7 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.nola.R
-import com.nola.core.AgentCoreTaskHandle
+import com.nola.core.DelegatedTask
 import com.nola.core.ChangeList
 import com.nola.core.CoreAction
 import com.nola.core.DispatchedTaskView
@@ -39,13 +39,13 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
 /** The run that still works or waits for a decision, for the hint above the composer. */
-internal fun openDispatch(tasks: List<AgentCoreTaskHandle>): DispatchedTaskView.Run? =
+internal fun openDispatch(tasks: List<DelegatedTask>): DispatchedTaskView.Run? =
     tasks.firstOrNull { it.view?.tone in setOf("active", "waiting", "attention") }?.view?.run
 
 /** Work handed to other agents. Core writes every text and decides which actions fit. */
 @Composable
 internal fun DispatchedWork(
-    tasks: List<AgentCoreTaskHandle>,
+    tasks: List<DelegatedTask>,
     control: suspend (action: String, id: String, prompt: String?) -> JsonObject,
     onChanged: () -> Unit,
 ) {
@@ -120,36 +120,106 @@ internal fun DispatchedWork(
     changes?.let { (title, report) -> ChangesSheet(title, report) { changes = null } }
 }
 
+/** One task: what it is, how it goes, and what can be done. Own tasks and the work of other agents read the same. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DispatchedTask(task: AgentCoreTaskHandle, view: DispatchedTaskView, enabled: Boolean, choose: (CoreAction) -> Unit) {
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Row(Modifier.fillMaxWidth().testTag("inspector.dispatch.task.${task.id}")) {
-        Box(Modifier.padding(top = 7.dp).size(7.dp).background(dispatchTone(view.tone), CircleShape))
+private fun TaskRow(
+    title: String, status: String, tone: String, tag: String, actions: List<CoreAction>, enabled: Boolean,
+    choose: (CoreAction) -> Unit, details: @Composable ColumnScope.() -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().testTag(tag)) {
+        Box(Modifier.padding(top = 7.dp).size(7.dp).background(dispatchTone(tone), CircleShape))
         Column(Modifier.weight(1f).padding(start = 11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(task.displayTitle.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(view.status, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.labelMedium, color = dispatchTone(view.tone))
+                Text(status, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.labelMedium, color = dispatchTone(tone))
             }
-            Text(buildAnnotatedString {
-                append(listOfNotNull(view.agent.takeIf(String::isNotBlank), view.progress, view.files).joinToString(" · "))
-                if (view.files != null) {
-                    if (view.insertions > 0) withStyle(SpanStyle(color = NolaColors.success)) { append("  +${view.insertions}") }
-                    if (view.deletions > 0) withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append("  −${view.deletions}") }
-                }
-            }, style = MaterialTheme.typography.labelSmall.tabular, color = muted)
-            val note = view.notice?.let { notice ->
-                notice.text + notice.at_ms?.let { " " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it)) }.orEmpty()
-            } ?: task.currentStep?.takeIf { view.tone != "active" }
-            note?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = view.notice?.let { notice -> dispatchTone(notice.tone) } ?: muted,
-                    maxLines = 4, overflow = TextOverflow.Ellipsis)
-            }
-            if (view.actions.isNotEmpty()) FlowRow(
+            details()
+            if (actions.isNotEmpty()) FlowRow(
                 Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                view.actions.forEach { CoreActionButton(it, primary = it.id == "merge", enabled = enabled) { choose(it) } }
+                actions.forEach { CoreActionButton(it, primary = it.id == "merge", enabled = enabled) { choose(it) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Note(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) =
+    Text(text, style = MaterialTheme.typography.bodySmall, color = color, maxLines = 4, overflow = TextOverflow.Ellipsis)
+
+@Composable
+private fun DispatchedTask(task: DelegatedTask, view: DispatchedTaskView, enabled: Boolean, choose: (CoreAction) -> Unit) =
+    TaskRow(task.displayTitle.orEmpty(), view.status, view.tone, "inspector.dispatch.task.${task.id}", view.actions, enabled, choose) {
+        Text(buildAnnotatedString {
+            append(listOfNotNull(view.agent.takeIf(String::isNotBlank), view.progress, view.files).joinToString(" · "))
+            if (view.files != null) {
+                if (view.insertions > 0) withStyle(SpanStyle(color = NolaColors.success)) { append("  +${view.insertions}") }
+                if (view.deletions > 0) withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append("  −${view.deletions}") }
+            }
+        }, style = MaterialTheme.typography.labelSmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val notice = view.notice
+        if (notice != null) {
+            val time = notice.at_ms?.let { " " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it)) }.orEmpty()
+            Note(notice.text + time, dispatchTone(notice.tone))
+        } else task.currentStep?.takeIf { view.tone != "active" }?.let { Note(it) }
+    }
+
+/** Tasks that this conversation's own agent gave away. [open] shows the conversation of one. */
+@Composable
+internal fun DelegatedTasks(
+    tasks: List<DelegatedTask>,
+    control: suspend (action: String, id: String, prompt: String?) -> JsonObject,
+    open: (DelegatedTask, String) -> Unit,
+    onChanged: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf<String?>(null) }
+    var problem by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val failure = stringResource(R.string.dispatch_action_failed)
+    val active = tasks.count { it.isActive }
+
+    fun choose(action: CoreAction, task: DelegatedTask) {
+        if (action.id == "open") { action.conversationId?.let { open(task, it) }; return }
+        if (busy != null) return
+        busy = task.id
+        problem = null
+        scope.launch {
+            try { control(action.id, task.id, null); onChanged() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { problem = task.id to (error.localizedMessage?.takeIf(String::isNotBlank) ?: failure) }
+            finally { busy = null }
+        }
+    }
+
+    NolaCard(Modifier.testTag("inspector.delegation").animateContentSize()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NolaSectionTitle(title = stringResource(R.string.inspector_delegation_title), modifier = Modifier.weight(1f))
+            NolaBadge(
+                if (active > 0) stringResource(R.string.inspector_delegation_running_total, active, tasks.size)
+                else stringResource(R.string.inspector_delegation_total, tasks.size),
+                tint = if (active > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        tasks.forEach { task ->
+            key(task.id) {
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                val title = task.taskHeading() ?: stringResource(R.string.chat_task_agent)
+                // A computer with an older version sends only the bare state.
+                val status = task.statusText ?: progressStatusText(task.state)
+                val tone = task.tone ?: if (task.isActive) "active" else "muted"
+                TaskRow(title, status, tone, "inspector.delegation.task.${task.id}", task.actions, enabled = busy == null, choose = { choose(it, task) }) {
+                    listOfNotNull(task.expertName?.takeIf { it.isNotBlank() && it != title }, formatTaskExecutionTarget(task.executionBackend, task.resolvedModel))
+                        .takeIf { it.isNotEmpty() }?.let {
+                            Text(it.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    TaskAssignmentInfo(task)
+                    if (task.awaitingCoordinatorReply) Note(stringResource(R.string.verify_waiting_for_coordinator), MaterialTheme.colorScheme.onSurface)
+                    else task.currentStep?.takeIf { it.isNotBlank() && it != title }?.let { Note(it) }
+                    Problem(problem, task.id)
+                }
             }
         }
     }

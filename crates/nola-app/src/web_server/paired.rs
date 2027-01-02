@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use nola_engine::{AgentEvent, ConversationRuntime, SubagentManager};
+use nola_engine::{AgentEvent, ConversationRuntime};
 use nola_modules::ModulesSuite;
 use nola_store::{Store, StoreError};
 use nola_types::{new_id, now_ms, sha256_hex};
@@ -102,7 +102,7 @@ pub(crate) fn is_replayable_journal_read(body: &Value) -> bool {
 pub(super) fn is_paired_journal_operation(body: &Value) -> bool {
     if is_assistant_journal_operation(body) { return true; }
     match body.str_any(&["operation"]) {
-        Some("task_child_window") => true,
+        Some("window") => true,
         Some("prepare" | "observe" | "cancel") => body.get("identity").is_some_and(Value::is_object),
         _ => false,
     }
@@ -263,128 +263,6 @@ fn enrich_paired_journal_range(store: &Store, req_body: &Value, result: &mut Val
         "offset_bytes": start.to_string(), "next_offset_bytes": end.to_string(),
         "total_utf8_bytes": total.to_string(), "text": slice, "end_of_content": end >= total
     });
-}
-
-pub(super) fn is_paired_task_cancellation_body(body: &Value) -> bool {
-    let Some(obj) = body.as_object() else { return false };
-    obj.str_any(&["taskId", "task_id"]).is_some_and(|s| !s.trim().is_empty())
-        || ["hostId", "expected_host_id", "parentRunId", "parent_run_id", "receipt_only", "receiptOnly"].iter().any(|k| obj.contains_key(*k))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn handle_paired_task_cancellation(
-    store: &Store, suite: &ModulesSuite, runtime: &ConversationRuntime,
-    subagent_manager: Option<&Arc<Mutex<Option<Arc<SubagentManager>>>>>,
-    host_id: &str, conv_id: &str, url_task_id: Option<&str>, body: &Value,
-) -> (u16, Value) {
-    let req_host_id = body.str_non_empty(&["hostId", "expected_host_id"]).unwrap_or(host_id);
-    let task_id = url_task_id.filter(|s| !s.trim().is_empty()).or_else(|| body.str_any(&["taskId", "task_id"])).unwrap_or("default");
-    let parent_run_id = body.str_or(&["parentRunId", "parent_run_id"], "");
-    let receipt_only = body.bool_any(&["receipt_only", "receiptOnly"]).unwrap_or(false);
-    if req_host_id != host_id || body.str_any(&["conversationId"]).is_some_and(|id| id != conv_id) || body.str_any(&["taskId"]).is_some_and(|id| id != task_id) {
-        return (409, json!({"error": "task_owner_mismatch"}));
-    }
-    let mut task = match suite.get_record::<Value>("runtime_task", task_id) {
-        Ok(Some(task)) => task,
-        Ok(None) => match store.get_module_record::<Value>("durable_task", task_id) {
-            Ok(Some(mut durable)) => {
-                if durable.str_any(&["parent_session_id"]) != Some(conv_id) { return (409, json!({"error": "task_owner_mismatch"})); }
-                if !receipt_only {
-                    let stopped = subagent_manager.and_then(|s| s.lock().ok().and_then(|g| g.clone()))
-                        .is_some_and(|mgr| mgr.stop_or_mark_cancelled(task_id).is_ok());
-                    if !stopped && durable.str_or(&["status"], "").eq_ignore_ascii_case("running") {
-                        let ts = now_ms();
-                        durable["status"] = json!("stopped");
-                        durable["cancelling"] = json!(false);
-                        durable["active_tool"] = Value::Null;
-                        if durable.get("ended_at_ms").is_none_or(Value::is_null) { durable["ended_at_ms"] = json!(ts); }
-                        durable["updated_at_ms"] = json!(ts);
-                        durable["last_event_summary"] = json!("Stopped");
-                        let _ = store.put_module_record("durable_task", task_id, &durable);
-                    }
-                }
-                return (200, json!({
-                    "ok": true, "task_id": task_id, "taskId": task_id, "conversation_id": conv_id,
-                    "conversationId": conv_id, "status": "stopped", "state": "cancelled",
-                    "terminal": true, "stopped": true, "cancelRequested": true
-                }));
-            }
-            Ok(None) => return (404, json!({"error": "task_not_found"})),
-            Err(err) => return (500, json!({"error": err.to_string()})),
-        },
-        Err(err) => return (500, json!({"error": err.to_string()})),
-    };
-    let owner = task.str_any(&["parent_conversation_id", "owner_session_id", "conversation_id"]);
-    let run = task.get("parent_run_id").or_else(|| task.pointer("/parent_invocation/run_id")).and_then(Value::as_str);
-    if owner != Some(conv_id) || run.is_some_and(|id| !parent_run_id.is_empty() && id != parent_run_id) {
-        return (409, json!({"error": "task_owner_mismatch"}));
-    }
-    let state = match task.str_any(&["status", "state"]) {
-        Some("completed" | "sealed") => "sealed",
-        Some("failed" | "error") => "failed",
-        Some("cancelled" | "canceled") => "cancelled",
-        Some(s @ ("queued" | "running" | "retry_waiting" | "waiting_permission" | "suspended" | "awaiting_reconciliation")) => s,
-        _ => return (409, json!({"error": "unknown_task_state"})),
-    }.to_owned();
-    let terminal = matches!(state.as_str(), "sealed" | "failed" | "cancelled");
-    if !receipt_only && !terminal {
-        let child = task.str_any(&["child_session_id", "child_conversation_id"]).unwrap_or(task_id);
-        if child == conv_id { return (409, json!({"error": "task_owner_mismatch"})); }
-        let (child, ts) = (child.to_owned(), now_ms());
-        match store.update_module_record("runtime_task", task_id, |row: &mut Value| {
-            if *row != task { return false; }
-            row["cancel_requested"] = json!(true);
-            row["updated_at_ms"] = json!(ts);
-            true
-        }) {
-            Ok(Some(updated)) => task = updated,
-            Ok(None) => return (409, json!({"error": "task_changed"})),
-            Err(err) => return (500, json!({"error": err.to_string()})),
-        }
-        if let Err(err) = store.set_kv(&format!("cancel_requested:{child}"), &json!({"cancel_requested": true, "requested_at_ms": ts, "task_id": task_id})) {
-            return (500, json!({"error": err.to_string()}));
-        }
-        runtime.request_cancel(&child);
-    }
-    (200, json!({
-        "hostId": host_id, "conversationId": conv_id, "parentRunId": parent_run_id, "taskId": task_id,
-        "cancelRequested": task["cancel_requested"].as_bool().unwrap_or(false),
-        "terminal": terminal, "state": state, "applicationPending": false
-    }))
-}
-
-pub(super) fn is_task_guidance_post(body: &Value, accepts_sse: bool) -> bool {
-    if accepts_sse { return false; }
-    let Some(obj) = body.as_object() else { return false };
-    obj.str_any(&["taskId", "task_id"]).is_some_and(|s| !s.trim().is_empty())
-        && ["guidance", "messageId", "message_id", "parentRunId", "parent_run_id"].iter().any(|k| obj.contains_key(*k))
-}
-
-pub(super) fn handle_task_guidance_http(store: &Store, host_id: &str, conv_id: &str, body: &Value, receipt_only: bool) -> Value {
-    let req_host_id = body.str_non_empty(&["hostId", "expected_host_id"]).unwrap_or(host_id);
-    let task_id = body.str_or(&["taskId", "task_id"], "");
-    let message_id = body.str_non_empty(&["messageId", "message_id"]).map(ToString::to_string).unwrap_or_else(new_id);
-    let parent_run_id = body.str_or(&["parentRunId", "parent_run_id"], "");
-    let submitted_at_ms = body.i64_any(&["submittedAtMs", "submitted_at_ms"]).unwrap_or_else(now_ms);
-    let content = body.str_or(&["message", "guidance", "content"], "");
-    let key = format!("task_guidance_receipt:{task_id}:{message_id}");
-    let existing = store.get_kv(&key).ok().flatten();
-    let guidance_val = if receipt_only {
-        existing.unwrap_or(Value::Null)
-    } else if let Some(found) = existing {
-        found
-    } else {
-        let rec = json!({
-            "task_id": task_id, "message_id": message_id, "owner_session_id": conv_id,
-            "parent_turn_id": parent_run_id, "content": content,
-            "submitted_at_ms": submitted_at_ms, "status": "accepted"
-        });
-        for k in [&key, &format!("task_guidance_receipt:{message_id}"), &format!("task_guidance_receipt:{task_id}")] {
-            let _ = store.set_kv(k, &rec);
-        }
-        rec
-    };
-    json!({ "hostId": req_host_id, "conversationId": conv_id, "taskId": task_id, "messageId": message_id, "guidance": guidance_val })
 }
 
 pub(super) fn handle_remote_submission_reconciliation(

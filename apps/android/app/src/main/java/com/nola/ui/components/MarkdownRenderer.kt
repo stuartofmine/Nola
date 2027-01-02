@@ -96,7 +96,7 @@ import com.nola.R
 import com.nola.agent.trace.StreamingMarkdownProjectionCache
 import com.nola.data.local.CorePresentationPolicy
 import com.nola.ui.screen.chat.MessageCopyAction
-import com.nola.ui.screen.chat.isExternalAnswerSource
+import com.nola.ui.screen.chat.isExternalLink
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
 import io.noties.markwon.SoftBreakAddsNewLinePlugin
@@ -1151,11 +1151,11 @@ private data class MarkwonThemeKey(
     val tableHeaderColor: Int,
 )
 
-internal fun isSafeHttpLinkDestination(destination: String): Boolean = isExternalAnswerSource(destination)
+internal fun isSafeHttpLinkDestination(destination: String): Boolean = isExternalLink(destination)
 
 private fun referenceLabel(label: String, destination: String): String {
     if (label.trim().lowercase() !in CorePresentationPolicy.genericLinkLabels ||
-        !isExternalAnswerSource(destination)) return label
+        !isExternalLink(destination)) return label
     return "$label (${java.net.URI(destination).host})"
 }
 

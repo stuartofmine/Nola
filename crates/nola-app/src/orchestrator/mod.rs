@@ -997,7 +997,7 @@ pub(crate) fn background_task_summaries(
                 parent_task_id: Some(item.run_id), child_session_id: item.external_session_id,
                 worktree_path: item.worktree_path, branch: item.branch,
                 execution_backend: Some(item.backend), resolved_model: item.model,
-                reasoning_effort: item.reasoning_effort, updated_at_ms: item.updated_at_ms, view: shown.next(),
+                reasoning_effort: item.reasoning_effort, updated_at_ms: item.updated_at_ms, actions: Vec::new(), view: shown.next(),
             }
         }).collect())
 }

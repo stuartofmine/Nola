@@ -88,6 +88,8 @@ fun IntelligenceScreen(
     val profile = state.profile
     var pairingHost by rememberSaveable { mutableStateOf(false) }
     var showGitHubSkillSheet by rememberSaveable { mutableStateOf(false) }
+    var showsLearned by rememberSaveable { mutableStateOf(false) }
+    if (showsLearned) PersonalIntelligenceDialog { showsLearned = false }
     if (pairingHost) {
         HostPairingSheet(onDismiss = { pairingHost = false }, onVerified = { address ->
             pairingHost = false; viewModel.openPlugins(address, { pairingHost = true }, uriHandler::openUri)
@@ -243,8 +245,12 @@ fun IntelligenceScreen(
                 memoryEntries(IntelligenceEntryKind.Preference, profile.userPreferences, { editor = IntelligenceEditor(IntelligenceEntryKind.Preference, null, "") }, ::edit, ::beginEntryDeletion)
                 memoryEntries(IntelligenceEntryKind.Memory, profile.longTermMemory, { editor = IntelligenceEditor(IntelligenceEntryKind.Memory, null, "") }, ::edit, ::beginEntryDeletion)
                 item(key = "learning") {
+                    NolaGroup(modifier = Modifier.padding(top = 20.dp)) {
+                        NolaValueRow(stringResource(R.string.personal_intelligence_title), "", { showsLearned = true },
+                            Modifier.testTag("memory.learned"), opensPage = true)
+                    }
                     Text(
-                        stringResource(R.string.intelligence_learning_body), Modifier.padding(horizontal = NolaSpacing.xs, vertical = NolaSpacing.md),
+                        stringResource(R.string.personal_intelligence_hero_detail), Modifier.padding(horizontal = NolaSpacing.xs, vertical = NolaSpacing.md),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

@@ -6,7 +6,6 @@ import Foundation
 nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
     let contractVersion: UInt32
     let conversationID: String
-    let executionOwnership: AppleConversationExecutionOwnership
     let revision: UInt64
     let title: String
     let messages: [Message]
@@ -25,101 +24,66 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
     /// through a second Double-only tree would round Tool and history facts.
     typealias StructuredValue = AgentCoreJSONValue
 
-    /// Read-only historical data. Never converted into a live tool/permission Part.
-    typealias HistoricalProjection = AppleConversationProjectionV1.HistoricalProjection
-    typealias ModelAttemptFailure = AppleConversationProjectionV1.ModelAttemptFailure
-    typealias ModelAttemptPart = AppleConversationProjectionV1.ModelAttemptPart
-
-    struct TaskControlPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let taskID: String
-        let state: ActivityState
-        /// Present only when hydrated from an exact journal owner.
-        let parentRunID: String?
-        let supportsGuidance: Bool
-        let supportsCancellation: Bool
-        enum CodingKeys: String, CodingKey {
-            case partID = "part_id", revision, taskID = "task_id", state
-            case parentRunID = "parent_run_id"
-            case supportsGuidance = "supports_guidance"
-            case supportsCancellation = "supports_cancellation"
-        }
-    }
-
-    enum Part: Decodable, Equatable, Sendable, AppleProjectionPartOwnershipCheckable {
-        /// Read-only journal detail; never a live execution or permission Part.
-        case journalDetail(id: String, revision: UInt64, kind: String, title: String, content: String)
-        case historical(id: String, revision: UInt64, projection: HistoricalProjection)
+    /// The kinds of parts that Core writes.
+    enum Part: Decodable, Equatable, Sendable {
         case text(TextPart)
         case reasoning(ReasoningPart)
         case tool(ToolPart)
-        case source(SourcePart)
-        case citation(CitationPart)
         case attachment(AttachmentPart)
         case uiSurface(AppleUISurfacePart)
-        case uiAction(AppleUIActionPart<AgentCoreJSONValue>)
-        case taskControl(TaskControlPart)
-        case task(id: String, revision: UInt64, taskID: String, displayKey: String, state: ActivityState, progress: Double?, currentStep: String?, resultRef: String?, cancelRequested: Bool)
-        case skill(id: String, revision: UInt64, runID: String, skillID: String, displayName: String, mode: String, state: ActivityState, modelTurns: UInt32, toolCalls: UInt32, elapsedMillis: UInt64, resultRef: String?, failure: String?)
-        case modelAttempt(ModelAttemptPart)
-        case compaction(id: String, revision: UInt64, summary: String, retainedItemIDs: [String], sourceFingerprint: String, originalTokenCount: UInt64, compactedTokenCount: UInt64)
+        /// Core notes a compaction among the calls. It is a place in the chat, not a call to open.
+        case compaction(id: String, revision: UInt64, title: String)
         case error(id: String, revision: UInt64, code: String, displayKey: String, recoverable: Bool)
 
         var partID: String {
             switch self {
-            case .journalDetail(let id, _, _, _, _), .historical(let id, _, _), .task(let id, _, _, _, _, _, _, _, _),
-                 .skill(let id, _, _, _, _, _, _, _, _, _, _, _),
-                 .compaction(let id, _, _, _, _, _, _),
-                 .error(let id, _, _, _, _):
-                return id
-            case .taskControl(let value): return value.partID
-            case .modelAttempt(let value):
-                return value.partID
-            case .text(let value): return value.partID
-            case .reasoning(let value): return value.partID
-            case .tool(let value): return value.partID
-            case .source(let value): return value.partID
-            case .citation(let value): return value.partID
-            case .attachment(let value): return value.partID
-            case .uiSurface(let value): return value.partID
-            case .uiAction(let value): return value.partID
+            case .compaction(let id, _, _), .error(let id, _, _, _, _): id
+            case .text(let value): value.partID
+            case .reasoning(let value): value.partID
+            case .tool(let value): value.partID
+            case .attachment(let value): value.partID
+            case .uiSurface(let value): value.partID
             }
         }
 
-        func matchesMessageOwner(_ messageID: String) -> Bool {
-            guard case .tool(let tool) = self, let owner = tool.fullOutput else { return true }
-            return owner.messageID == messageID && owner.partID == tool.partID && owner.toolCallID == tool.toolCallID
-        }
-
         private enum CodingKeys: String, CodingKey {
-            case projection, kind, revision, markdown, state, summary, title, uri, snippet, name, mode, progress, code, recoverable, input, output, failure
-            case partID = "part_id"; case isFinal = "is_final"; case toolCallID = "tool_call_id"; case capabilityID = "capability_id"; case displayKey = "display_key"; case affectedResources = "affected_resources"; case sourceID = "source_id"; case mimeType = "mime_type"; case originToolCallID = "origin_tool_call_id"; case attachmentID = "attachment_id"; case taskID = "task_id"; case currentStep = "current_step"; case resultRef = "result_ref"; case cancelRequested = "cancel_requested"; case runID = "run_id"; case skillID = "skill_id"; case displayName = "display_name"; case modelTurns = "model_turns"; case toolCalls = "tool_calls"; case elapsedMillis = "elapsed_millis"; case retainedItemIDs = "retained_item_ids"; case sourceFingerprint = "source_fingerprint"; case originalTokenCount = "original_token_count"; case compactedTokenCount = "compacted_token_count"
+            case kind, revision, code, recoverable, partID = "part_id", displayKey = "display_key"
         }
 
         init(from decoder: Decoder) throws {
             let v = try decoder.container(keyedBy: CodingKeys.self)
             let kind = try v.decode(String.self, forKey: .kind)
-            let id = try v.decode(String.self, forKey: .partID)
-            let revision = try v.decode(UInt64.self, forKey: .revision)
             switch kind {
-            case "historical": self = .historical(id: id, revision: revision, projection: try v.decode(HistoricalProjection.self, forKey: .projection))
             case "text": self = .text(try TextPart(from: decoder))
             case "reasoning": self = .reasoning(try ReasoningPart(from: decoder))
-            case "tool": self = .tool(try ToolPart(from: decoder))
-            case "source": self = .source(try SourcePart(from: decoder))
-            case "citation": self = .citation(try CitationPart(from: decoder))
+            case "tool":
+                let tool = try ToolPart(from: decoder)
+                if let title = Self.compactionTitle(tool) {
+                    self = .compaction(id: tool.partID, revision: tool.revision, title: title)
+                } else {
+                    self = .tool(tool)
+                }
             case "attachment": self = .attachment(try AttachmentPart(from: decoder))
             case "ui_surface": self = .uiSurface(try AppleUISurfacePart(from: decoder))
-            case "ui_action": self = .uiAction(try AppleUIActionPart(from: decoder))
-            case "task_control": self = .taskControl(try TaskControlPart(from: decoder))
-            case "task": self = .task(id: id, revision: revision, taskID: try v.decode(String.self, forKey: .taskID), displayKey: try v.decode(String.self, forKey: .displayKey), state: try v.decode(ActivityState.self, forKey: .state), progress: try v.decodeIfPresent(Double.self, forKey: .progress), currentStep: try v.decodeIfPresent(String.self, forKey: .currentStep), resultRef: try v.decodeIfPresent(String.self, forKey: .resultRef), cancelRequested: try v.decode(Bool.self, forKey: .cancelRequested))
-            case "skill": self = .skill(id: id, revision: revision, runID: try v.decode(String.self, forKey: .runID), skillID: try v.decode(String.self, forKey: .skillID), displayName: try v.decode(String.self, forKey: .displayName), mode: try v.decode(String.self, forKey: .mode), state: try v.decode(ActivityState.self, forKey: .state), modelTurns: try v.decode(UInt32.self, forKey: .modelTurns), toolCalls: try v.decode(UInt32.self, forKey: .toolCalls), elapsedMillis: try v.decode(UInt64.self, forKey: .elapsedMillis), resultRef: try v.decodeIfPresent(String.self, forKey: .resultRef), failure: try v.decodeIfPresent(String.self, forKey: .failure))
-            case "model_attempt": self = .modelAttempt(try ModelAttemptPart(from: decoder))
-            case "compaction": self = .compaction(id: id, revision: revision, summary: try v.decode(String.self, forKey: .summary), retainedItemIDs: try v.decode([String].self, forKey: .retainedItemIDs), sourceFingerprint: try v.decodeIfPresent(String.self, forKey: .sourceFingerprint) ?? "", originalTokenCount: try v.decode(UInt64.self, forKey: .originalTokenCount), compactedTokenCount: try v.decode(UInt64.self, forKey: .compactedTokenCount))
-            case "error": self = .error(id: id, revision: revision, code: try v.decode(String.self, forKey: .code), displayKey: try v.decode(String.self, forKey: .displayKey), recoverable: try v.decode(Bool.self, forKey: .recoverable))
+            case "error":
+                self = .error(id: try v.decode(String.self, forKey: .partID), revision: try v.decode(UInt64.self, forKey: .revision),
+                    code: try v.decode(String.self, forKey: .code), displayKey: try v.decode(String.self, forKey: .displayKey),
+                    recoverable: try v.decode(Bool.self, forKey: .recoverable))
             default: throw DecodingError.dataCorruptedError(forKey: .kind, in: v, debugDescription: "Unsupported projection Part kind: \(kind)")
             }
+        }
+
+        private static func compactionTitle(_ tool: ToolPart) -> String? {
+            guard tool.capabilityID == "context.compacted", tool.state == .completed else { return nil }
+            let input = tool.input.journalObject, output = tool.output?.journalObject
+            func count(_ key: String) -> Int? {
+                (input?[key] ?? output?[key])?.journalInt64.flatMap { Int(exactly: $0) }
+            }
+            let after = count("tokens_after")
+            let title = AppleV2StreamEventPayload.compactionSummary(tokensBefore: count("tokens_before"), tokensAfter: after)
+            guard after == nil, let raw = tool.summary ?? output?["summary"]?.journalString,
+                  !raw.isEmpty, raw != tool.capabilityID else { return title }
+            return title + " · " + AppleToolSummary.localized(raw, capabilityID: tool.capabilityID)
         }
     }
 
@@ -166,13 +130,12 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
 
     typealias Surface = AppleConversationProjectionV1.Surface
 
-    private enum CodingKeys: String, CodingKey { case revision, title, messages, surface; case contractVersion = "contract_version"; case conversationID = "conversation_id"; case executionOwnership = "execution_ownership"; case activeRun = "active_run"; case contextUsage = "context_usage" }
+    private enum CodingKeys: String, CodingKey { case revision, title, messages, surface; case contractVersion = "contract_version"; case conversationID = "conversation_id"; case activeRun = "active_run"; case contextUsage = "context_usage" }
     init(from decoder: Decoder) throws {
         let v = try decoder.container(keyedBy: CodingKeys.self)
         contractVersion = try v.decode(UInt32.self, forKey: .contractVersion)
         guard contractVersion == 1 else { throw DecodingError.dataCorruptedError(forKey: .contractVersion, in: v, debugDescription: "Unsupported conversation projection contract") }
         conversationID = try v.decode(String.self, forKey: .conversationID)
-        executionOwnership = try v.decode(AppleConversationExecutionOwnership.self, forKey: .executionOwnership)
         revision = try v.decode(UInt64.self, forKey: .revision)
         title = try v.decode(String.self, forKey: .title)
         messages = try v.decode([Message].self, forKey: .messages)
@@ -185,38 +148,6 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
 
 extension AppleConversationProjectionV1 {
     typealias StructuredValue = AgentCoreJSONValue
-}
-
-extension AppleConversationProjectionV1.HistoricalProjection {
-    /// User content suitable for the chat timeline. Decoder status and
-    /// schema diagnostics remain available to the explicit detail sheet.
-    nonisolated var timelineText: String? {
-        guard canonicalKind != "reasoning" else { return nil }
-        if canonicalKind == "ui_action" { return uiActionSummary }
-        return decodedText ?? canonicalText?.text
-    }
-    /// Fully disclosed plain text is already visible in the timeline,
-    /// whether supplied by semantic decoding or a complete canonical body.
-    /// Partial previews and unknown part types retain the detail affordance.
-    nonisolated var needsHistoricalDetail: Bool {
-        guard canonicalKind == "text" else { return true }
-        // Core's canonical text is independently disclosure-checked. A
-        // metadata-only JSON envelope can be unsupported while its entire
-        // plain-text body is already rendered. Count bytes, not characters.
-        if let preview = canonicalText, timelineText == preview.text,
-           UInt64(preview.text.utf8.count) == preview.totalUTF8Bytes {
-            return false
-        }
-        guard status.state == .supported, decodedText != nil else { return true }
-        return fields.values.contains { field in
-            if case .deferred = field { return true }
-            return false
-        }
-    }
-    nonisolated var statusLabel: String {
-        let label = String(localized: "Historical content")
-        return "\(label) · \(canonicalKind) · \(status.state.rawValue)" + ((status.code ?? status.reason).map { " · \($0)" } ?? "") + (canonicalText.map { "\n" + $0.text } ?? "")
-    }
 }
 
 extension AppleConversationProjectionV1.Surface {
@@ -256,12 +187,6 @@ private extension IOSConversationProjectionV1.Part {
         switch self {
         case .reasoning(let value): return value.state
         case .tool(let value): return value.state
-        case .taskControl(let value): return value.state
-        case .task(_, _, _, _, let state, _, _, _, _),
-             .skill(_, _, _, _, _, _, let state, _, _, _, _, _):
-            return state
-        case .modelAttempt(let value):
-            return value.state
         default:
             return nil
         }

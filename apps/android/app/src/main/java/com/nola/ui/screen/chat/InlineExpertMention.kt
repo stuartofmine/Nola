@@ -122,29 +122,13 @@ internal fun historyMentions(text: String, payload: JsonObject?): List<InlineExp
         val value = part.getValue("text").jsonPrimitive.content
         require(text.startsWith(value, offset))
         part["agent_id"]?.jsonPrimitive?.contentOrNull?.let { id ->
-            val ref = refs.getValue(id)
-            val revision = ref.getValue("agent_revision").jsonPrimitive.long
-            val participant = ref.getValue("participant_id").jsonPrimitive.content
-            val child = ref.getValue("context_conversation_id").jsonPrimitive.content
-            require(value.startsWith('@') && value.length > 1 && participant.isNotBlank() && child.isNotBlank())
-            mentions += InlineExpertMention(offset, value, id, revision,
-                RoomParticipant(participant, id, revision, value.drop(1), child, true, ""))
+            require(value.startsWith('@') && value.length > 1)
+            mentions += InlineExpertMention(offset, value, id, refs.getValue(id).getValue("agent_revision").jsonPrimitive.long, null)
         }
         offset += value.length
     }
     require(offset == text.length && refs.keys == mentions.map { it.agentId }.toSet())
     return mentions
-}
-
-internal fun com.nola.domain.model.ConversationMessage.expertMentionHistory(): JsonObject? =
-    historicalParts.mapNotNull { part ->
-        part.projection.takeIf { it.canonicalKind == "text" }?.expertMentions
-    }.singleOrNull()
-
-internal fun InlineExpertMention.matchesHistory(child: com.nola.data.repository.ExpertChildConversation): Boolean {
-    val pinned = member ?: return false
-    return child.conversationId == pinned.contextConversationId && child.participantId == pinned.id &&
-        child.agentId == agentId && (child.agentRevision == revision || (!child.isCurrent && child.agentRevision == null))
 }
 
 /** Equal names and roles still need a visible distinction in the picker. */

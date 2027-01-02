@@ -35,21 +35,6 @@ private struct MacMessageFooter<Actions: View>: View {
 }
 
 @MainActor
-private struct MacDeferredTextPreview: View {
-    let content: MacDeferredMessageContent
-    @State private var isPresented = false
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "doc.text.magnifyingglass").foregroundStyle(.secondary)
-            Text("history.preview.label", tableName: "Chat").font(.caption).foregroundStyle(.secondary)
-            Button { isPresented = true } label: { Text("history.reader.open", tableName: "Chat") }.buttonStyle(.link)
-        }
-        .accessibilityIdentifier("chat.deferredText.open")
-        .sheet(isPresented: $isPresented) { MacDeferredTextReader(content: content).id(content) }
-    }
-}
-
-@MainActor
 protocol MacConversationResourceReading: AnyObject {
     func conversationResource(_ part: AppleConversationResource.Part, conversationID: String,
                               expected: MacCanonicalPresentationSource?) async throws -> AppleConversationResource
@@ -66,9 +51,6 @@ struct MacMessageView: View {
     let isStreaming: Bool
     let liveActivities: [MacAgentActivity]
     let isSearchMatch: Bool
-    let onSendTaskGuidance: (String, String) -> Void
-    let onRequestTaskCancellation: (String) -> Void
-    var canControlTasks = true
     var botIdentity: AppleBotReplyIdentity? = nil
     var showsAnimatedStatusLight = true
     var journalPresentationOwner: MacJournalPresentationOwner?
@@ -80,7 +62,7 @@ struct MacMessageView: View {
     @State private var copyError: String?
     @State private var selectableResponse: MacMessageTextSelection?
     @State private var localJournalActivityCoverage = MacJournalActivityCoverage()
-    @State private var localJournalReferenceCoverage = MacJournalReferenceCoverage()
+    @State private var localJournalAttachmentCoverage = MacJournalAttachmentCoverage()
     private var journalActivityCoverage: MacJournalActivityCoverage {
         get { journalPresentationOwner?.activityCoverage ?? localJournalActivityCoverage }
         nonmutating set {
@@ -88,12 +70,8 @@ struct MacMessageView: View {
             else { localJournalActivityCoverage = newValue }
         }
     }
-    private var journalReferenceCoverage: MacJournalReferenceCoverage {
-        get { journalPresentationOwner?.referenceCoverage ?? localJournalReferenceCoverage }
-        nonmutating set {
-            if let journalPresentationOwner { journalPresentationOwner.referenceCoverage = newValue }
-            else { localJournalReferenceCoverage = newValue }
-        }
+    private var journalAttachmentCoverage: MacJournalAttachmentCoverage {
+        journalPresentationOwner?.attachmentCoverage ?? localJournalAttachmentCoverage
     }
     @State private var attachmentOpenError: String?
     @State private var attachmentRead: Task<Void, Never>?
@@ -124,8 +102,7 @@ struct MacMessageView: View {
     private var showsInitialProgress: Bool {
         guard isActivelyResponding, activityWait == nil, message.uiSurfaceParts.isEmpty,
               message.journalReference == nil, message.canonicalPresentation == nil,
-              !hasAssistantResponse, !showsAssistantFailureFallback,
-              message.presentation?.renderedTaskHandles.isEmpty ?? true else { return false }
+              !hasAssistantResponse, !showsAssistantFailureFallback else { return false }
         return MacAssistantArtifactPresentationPolicy.visibleProcessTraces(message.presentation?.traceItems ?? []).isEmpty
     }
     private var showsMessageMetadata: Bool {
@@ -139,9 +116,8 @@ struct MacMessageView: View {
         if let reference = message.journalReference, let parts = journalPresentationOwner?.projection(matching: reference)?.parts {
             return parts.contains { part in
                 if case .text(let text) = part.metadata {
-                    return text.visibility == "public" && part.order_key.section == "transcript" && part.bodies.contains { $0.field == "markdown" && $0.utf8_bytes != "0" }
+                    return text.visibility == "public" && part.bodies.contains { $0.field == "markdown" && $0.utf8_bytes != "0" }
                 }
-                if case .historical(let part) = part.metadata { return part.canonical_kind == "text" && !message.text.isEmpty }
                 return false
             }
         }
@@ -170,7 +146,7 @@ struct MacMessageView: View {
             return true
         }
         if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-        if let p = message.presentation { return !p.renderedTextNodes.isEmpty || !p.renderedSourceReferences.isEmpty || !p.renderedCompactionReferences.isEmpty }
+        if let p = message.presentation { return !p.renderedTextNodes.isEmpty }
         return false
     }
     private var hasJournalFailureCard: Bool {
@@ -187,17 +163,13 @@ struct MacMessageView: View {
             if let reference = message.journalReference {
                 MacJournalMessageTextView(reference: reference,
                     deliveryState: delivery,
-                    onActivitiesLoaded: { identity, ids, taskIDs in
+                    onActivitiesLoaded: { identity, ids in
                         // A shared owner already published this handover.
                         guard journalPresentationOwner == nil else { return }
-                        journalActivityCoverage.adopt(identity: identity, partIDs: ids, taskIDs: taskIDs)
-                    }, onSendTaskGuidance: onSendTaskGuidance,
-                    onRequestTaskCancellation: onRequestTaskCancellation,
-                    taskGuidance: message.presentation?.renderedTaskGuidance ?? [:],
-                    onReferencesLoaded: { identity, sourceIDs, citationIDs, attachmentIDs in
+                        journalActivityCoverage.adopt(identity: identity, partIDs: ids)
+                    }, onAttachmentsLoaded: { identity, attachmentIDs in
                         guard journalPresentationOwner == nil else { return }
-                        journalReferenceCoverage.adopt(identity: identity,
-                            sourceIDs: sourceIDs, citationIDs: citationIDs, attachmentIDs: attachmentIDs)
+                        localJournalAttachmentCoverage.adopt(identity: identity, attachmentIDs: attachmentIDs)
                     }, presentationOwner: journalPresentationOwner)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if let canonical = message.canonicalPresentation {
@@ -205,11 +177,7 @@ struct MacMessageView: View {
                     MacMarkdownView(markdown: text, isStreaming: false, animatesAppends: false)
                 }
                 MacCanonicalPartFlowView(conversationID: conversationID, canonical: canonical.message,
-                    historicalDetails: message.historicalDetails ?? [],
                     delivery: delivery,
-                    guidance: message.presentation?.renderedTaskGuidance ?? [:],
-                    canControlTasks: canControlTasks,
-                    onSendGuidance: onSendTaskGuidance, onRequestCancellation: onRequestTaskCancellation,
                     onOpenAttachment: { openAttachmentURI($0) })
                     .id(MacCanonicalReadingOwner(conversationID: conversationID, messageID: canonical.message.messageID, source: canonical.source))
             } else if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -222,24 +190,6 @@ struct MacMessageView: View {
                     animatesInitialContent: !MacTranscriptScrollActivity.isScrolling(in: conversationID)
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            let sources = (message.presentation?.renderedSourceReferences ?? []).filter { source in
-                guard let identity = message.journalReference?.cursor.identity else { return true }
-                return !journalReferenceCoverage.contains(identity: identity,
-                    sourceID: source.sourceID, citationID: source.citationID)
-            }
-            if message.canonicalPresentation == nil && message.journalReference == nil && !sources.isEmpty {
-                MacAssistantSourcesView(sources: sources)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if message.canonicalPresentation == nil, let references = message.presentation?.renderedCompactionReferences,
-               !references.isEmpty {
-                MacAssistantCompactionReferencesView(
-                    conversationID: conversationID,
-                    messageID: message.id,
-                    references: references
-                )
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.horizontal, 2)
@@ -254,12 +204,6 @@ struct MacMessageView: View {
             guard let identity = message.journalReference?.cursor.identity,
                   let partID = trace.externalID else { return true }
             return !journalActivityCoverage.contains(identity: identity, partID: partID)
-        }
-    }
-    private var uncoveredTaskHandles: [AgentCoreTaskHandle] {
-        (message.presentation?.renderedTaskHandles ?? []).filter { task in
-            guard let identity = message.journalReference?.cursor.identity else { return true }
-            return !journalActivityCoverage.containsTask(identity: identity, taskID: task.id)
         }
     }
     private var accessibleAuthor: String {
@@ -353,17 +297,6 @@ struct MacMessageView: View {
                         // Retire only exact Parts successfully adopted by the
                         // committed reader, not all traces of a broad kind.
                         let traces = uncoveredTraceItems
-                        let tasks = uncoveredTaskHandles
-                        if message.journalReference == nil && message.canonicalPresentation == nil && !tasks.isEmpty {
-                            MacAssistantTaskList(
-                                tasks: tasks,
-                                guidance: message.presentation?.renderedTaskGuidance ?? [:],
-                                canControlTasks: canControlTasks,
-                                onSendGuidance: onSendTaskGuidance,
-                                onRequestCancellation: onRequestTaskCancellation
-                            )
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
                         if message.journalReference == nil && message.canonicalPresentation == nil && !traces.isEmpty {
                             MacAssistantTraceView(
                                 traces: traces,
@@ -472,14 +405,6 @@ struct MacMessageView: View {
                                 alignment: message.role == .user ? .trailing : .leading
                             )
                     }
-                }
-
-                if message.canonicalPresentation == nil, let details = message.historicalDetails, !details.isEmpty {
-                    MacHistoricalPartDetailsButton(selections: details)
-                }
-
-                if let deferred = message.deferredContent {
-                    MacDeferredTextPreview(content: deferred)
                 }
 
                 if (message.canonicalPresentation == nil || message.role != .assistant) && !uncoveredAttachments.isEmpty {
@@ -768,7 +693,7 @@ struct MacMessageView: View {
     private var uncoveredAttachments: [(offset: Int, element: String)] {
         Array(message.attachmentNames.enumerated()).filter { entry in
             guard let identity = message.journalReference?.cursor.identity, let ids = message.attachmentPartIDs, entry.offset < ids.count else { return true }
-            return !journalReferenceCoverage.containsAttachment(identity: identity, attachmentID: ids[entry.offset])
+            return !journalAttachmentCoverage.contains(identity: identity, attachmentID: ids[entry.offset])
         }
     }
     private func attachmentIconName(at index: Int) -> String {
@@ -865,8 +790,7 @@ struct MacMessageTextSelection: Identifiable {
 
     func markdown() async throws -> String {
         guard let reference else { return fallback }
-        return try await MacJournalTextRead.markdown(reference, historicalFallback: fallback,
-            answerOnly: delivery != .failed && delivery != .cancelled)
+        return try await MacJournalTextRead.markdown(reference, answerOnly: delivery != .failed && delivery != .cancelled)
     }
 }
 
@@ -893,257 +817,6 @@ private struct MacMessageTextSelectionView: View {
                 try Task.checkCancellation(); text = value
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
-    }
-}
-
-private struct MacAssistantTaskList: View {
-    let tasks: [AgentCoreTaskHandle]
-    let guidance: [String: AgentCoreTaskGuidanceQueue]
-    var canControlTasks = true
-    let onSendGuidance: (String, String) -> Void
-    let onRequestCancellation: (String) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(tasks) { task in
-                MacAssistantTaskCard(
-                    task: task,
-                    guidance: guidance[task.id],
-                    canControlTasks: canControlTasks,
-                    onSendGuidance: { onSendGuidance(task.id, $0) },
-                    onRequestCancellation: { onRequestCancellation(task.id) }
-                )
-            }
-        }
-    }
-}
-
-private struct MacAssistantTaskCard: View {
-    let task: AgentCoreTaskHandle; let guidance: AgentCoreTaskGuidanceQueue?; var canControlTasks = true
-    let onSendGuidance: (String) -> Void; let onRequestCancellation: () -> Void
-    @Environment(\.macTranscriptReadOnly) private var readOnly; @Environment(\.colorScheme) private var colorScheme
-    @State private var isExpanded = false; @State private var guidanceDraft = ""; @State private var showsCancelConfirmation = false
-    @Environment(\.locale) private var taskLocale
-    private var model: MacCoreTaskUIModel { .init(task: task) }
-    private var hasStallWarning: Bool {
-        let s = (task.currentStep ?? "").lowercased(), d = model.detail.lowercased()
-        return s.contains("stall_warning") || s.contains("stall_timeout") || d.contains("stall_warning") || d.contains("stall_timeout")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(MacDesignTokens.Motion.disclosureAnimation) { isExpanded.toggle() } } label: {
-                HStack(spacing: 10) {
-                    taskIcon
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.primary).lineLimit(1).layoutPriority(1)
-                            if let routingPill = task.routingPillText {
-                                Text(routingPill).font(.caption2.weight(.medium))
-                                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.78) : Color.secondary)
-                                    .lineLimit(1).truncationMode(.middle).padding(.horizontal, 6).padding(.vertical, 1.5)
-                                    .background(MacDesignColor.surfaceRaised, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(MacDesignColor.hairline, lineWidth: 0.5))
-                                    .accessibilityIdentifier("mac-task-card-routing-" + task.id)
-                            }
-                        }
-                        AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: taskLocale))
-                        if !model.detail.isEmpty, model.detail != title {
-                            HStack(spacing: 4) {
-                                if hasStallWarning { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(MacDesignColor.warning) }
-                                Text(model.detail).font(.system(size: 12)).foregroundStyle(hasStallWarning ? MacDesignColor.warning : .secondary).lineLimit(2).transaction { $0.animation = nil }
-                            }
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    if let progress = model.progress, model.isActive {
-                        Text(progress.formatted(.percent.precision(.fractionLength(0)))).font(.system(size: 12, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).rotationEffect(.degrees(isExpanded ? 180 : 0))
-                }.contentShape(Rectangle()).padding(12)
-            }.buttonStyle(MacActionButtonStyle(contentInsets: .init()))
-
-            if let progress = model.progress, model.isActive {
-                ProgressView(value: progress).progressViewStyle(.linear).tint(.accentColor).padding(.horizontal, 12).padding(.bottom, 10)
-            }
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 9) {
-                    taskDetail(String(localized: "State"), stateLabel)
-                    ForEach(Array(model.outcomeDetails.enumerated()), id: \.offset) { _, detail in
-                        Text(detail).font(.body).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    }
-                    taskDetail(String(localized: "Task ID"), task.id)
-                    if let routingPill = task.routingPillText {
-                        taskDetail(NSLocalizedString("task.detail.execution_route", value: "Execution route", comment: "Task execution route detail label"), routingPill)
-                    }
-                    if let effort = task.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines), !effort.isEmpty {
-                        taskDetail(NSLocalizedString("task.detail.reasoning_effort", value: "Reasoning effort", comment: "Task reasoning effort detail label"), effort)
-                    }
-                    if let parentTaskID = task.lineage?.parentTaskID, !parentTaskID.isEmpty { taskDetail(String(localized: "Continued from"), parentTaskID) }
-                    if let result = task.resultRef, !result.isEmpty { taskDetail(String(localized: "Result"), result) }
-                    if let lastGuidance = guidance?.pending.last {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(String(localized: "Guidance pending", table: "Chat")).font(.system(size: 12, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
-                            Text(lastGuidance.content).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
-                        }
-                    }
-                    if !readOnly, canControlTasks, model.isActive, task.kind == .agent {
-                        HStack(spacing: 7) {
-                            TextField(String(localized: "Guide this task", table: "Chat"), text: $guidanceDraft).textFieldStyle(.plain).font(.system(size: 12)).onSubmit(sendGuidance)
-                            Button(action: sendGuidance) {
-                                Image(systemName: "arrow.up.circle.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(canSendGuidance ? MacDesignColor.brand : Color.secondary)
-                            }.buttonStyle(MacActionButtonStyle(contentInsets: .init())).disabled(!canSendGuidance).help(String(localized: "Send guidance", table: "Chat"))
-                        }.padding(.horizontal, 9).frame(height: 30).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    if !readOnly, canControlTasks, model.canCancel {
-                        Button(role: .destructive) { showsCancelConfirmation = true } label: {
-                            Label(String(localized: "Cancel task", table: "Chat"), systemImage: "stop.circle").font(.system(size: 11, weight: .medium))
-                        }.buttonStyle(MacActionButtonStyle())
-                    }
-                }.padding(.horizontal, 12).padding(.bottom, 12).macDisclosureTransition()
-            }
-        }
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.07), lineWidth: 1) }
-        .confirmationDialog(String(localized: "Cancel this task?", table: "Chat"), isPresented: $showsCancelConfirmation, titleVisibility: .visible) {
-            Button(String(localized: "Cancel task", table: "Chat"), role: .destructive, action: onRequestCancellation)
-            Button(String(localized: "Keep Running", table: "Chat"), role: .cancel) {}
-        }
-    }
-
-    @ViewBuilder private var taskIcon: some View {
-        if model.isActive { MacBreathingStatusLight(diameter: 20).frame(width: 22, height: 22) }
-        else { Image(systemName: terminalIcon).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.secondary).frame(width: 22, height: 22).accessibilityLabel(stateLabel) }
-    }
-    private var title: String {
-        if let assigned = task.verificationTitle(locale: taskLocale) { return assigned }
-        return switch task.kind {
-        case .agent: String(localized: "Background agent"); case .tool: String(localized: "Background tool")
-        case .skill: String(localized: "Background skill"); case .dataRefresh: String(localized: "Data refresh")
-        }
-    }
-    private var stateLabel: String {
-        if let outcome = model.outcomeLabel { return outcome }
-        if task.waitingForCoordinator { return AppleWorkerText(taskLocale)("job.waitingForCoordinator") }
-        switch task.state {
-        case .queued: return String(localized: "Queued"); case .running: return String(localized: "Running")
-        case .waiting: return String(localized: "Waiting"); case .suspended: return String(localized: "Suspended")
-        case .retryWaiting: return String(localized: "Waiting to retry"); case .completed: return String(localized: "Completed")
-        case .sealed: return String(localized: "Execution sealed"); case .failed: return String(localized: "Failed"); case .cancelled: return String(localized: "Cancelled")
-        }
-    }
-    private var terminalIcon: String {
-        if let result = model.terminalResult {
-            switch result.value.kind {
-            case .answered, .actionCompleted: return "checkmark.circle.fill"; case .delegationAccepted: return "arrow.triangle.branch"
-            case .incomplete: return "circle.lefthalf.filled"; case .blocked: return "pause.circle.fill"
-            case .cancelled: return "xmark.circle.fill"; case .failed: return "exclamationmark.circle.fill"
-            }
-        }
-        switch task.state {
-        case .completed: return "checkmark.circle.fill"; case .cancelled: return "xmark.circle.fill"
-        case .failed: return "exclamationmark.circle.fill"; default: return "archivebox"
-        }
-    }
-    private func taskDetail(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label).foregroundStyle(Color("NolaTextSecondary")).frame(minWidth: 72, alignment: .leading).fixedSize()
-            Text(value).foregroundStyle(.secondary).textSelection(.enabled)
-        }.font(.system(size: 12))
-    }
-    private var canSendGuidance: Bool { canControlTasks && !guidanceDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private func sendGuidance() {
-        guard canControlTasks else { return }
-        let message = guidanceDraft.trimmingCharacters(in: .whitespacesAndNewlines); guard !message.isEmpty else { return }
-        guidanceDraft = ""; onSendGuidance(message)
-    }
-}
-
-private struct MacAssistantCompactionReferencesView: View {
-    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
-    let conversationID: String; let messageID: UUID; let references: [MacAssistantCompactionReference]
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            ForEach(references) { reference in
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(alignment: .center, spacing: 9) {
-                        Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 12, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
-                            .frame(width: 24, height: 24).background(MacDesignColor.brand.opacity(0.11), in: Circle())
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(String(localized: "Context compressed automatically", table: "Chat")).font(.system(size: 12, weight: .semibold))
-                            Text(String(format: String(localized: "%lld earlier items were summarized so the conversation could continue.", table: "Chat"), Int64(reference.sourceItemIDs.count)))
-                                .font(.system(size: 12)).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 8)
-                        Text(String(localized: "Checkpoint", table: "Chat")).font(.system(size: 12, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
-                            .padding(.horizontal, 7).frame(height: 20).background(MacDesignColor.brand.opacity(0.09), in: Capsule())
-                    }
-                    Text(reference.summary).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(3)
-                    Button {
-                        NotificationCenter.default.post(name: .macCompactionSourceRequested,
-                            object: MacCompactionSourceRequest(conversationID: conversationID, messageID: messageID,
-                                compactionPartID: reference.id, sourceItemIDs: reference.sourceItemIDs, sourceFingerprint: reference.sourceFingerprint))
-                    } label: { Label(String(localized: "Review original context", table: "Chat"), systemImage: "clock.arrow.circlepath") }
-                        .buttonStyle(.link).disabled(reference.sourceItemIDs.isEmpty)
-                }
-                .padding(11).frame(maxWidth: .infinity, alignment: .leading)
-                .background(MacDesignColor.brand.opacity(0.045), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(MacDesignColor.brand.opacity(0.14), lineWidth: 0.5) }
-                .accessibilityIdentifier("mac-compaction-sources-\(reference.id)")
-            }
-        }
-    }
-}
-
-private struct MacAssistantSourcesView: View {
-    let sources: [MacAssistantSourceReference]; @State private var expanded = false
-    @Environment(\.openURL) private var openURL; @Environment(\.openWindow) private var openWindow
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(sources.allSatisfy(\.isMemoryReference) ? String(localized: "Context") : String(localized: "Sources", table: "Chat"))
-                .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-            ForEach(expanded ? sources : Array(sources.prefix(3))) { source in
-                Button { open(source) } label: {
-                    HStack(alignment: .top, spacing: 7) {
-                        Image(systemName: source.isMemoryReference ? "brain.head.profile" : (source.domain == nil ? "doc.text" : "globe"))
-                            .font(.system(size: 10, weight: .medium)).foregroundStyle(MacDesignColor.brand).frame(width: 14)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 7) {
-                                Text(verbatim: source.displayTitle).underline(source.domain != nil).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
-                                if let domain = source.domain { Text(domain).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1) }
-                                if let location = locationText(source) { Text(location).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color("NolaTextSecondary")).lineLimit(1) }
-                            }
-                            if let metadata = source.memoryUsage?.displayMetadata, !metadata.isEmpty {
-                                Text(metadata.joined(separator: " · ")).font(.system(size: 12)).foregroundStyle(Color("NolaTextSecondary")).lineLimit(2)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        if source.destination != nil { Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary) }
-                    }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 32, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(MacActionButtonStyle()).disabled(source.destination == nil).help(source.uri)
-            }
-            if sources.count > 3 {
-                Button { expanded.toggle() } label: { Text(verbatim: expanded ? "−" : "…").frame(minWidth: 28, minHeight: 28) }
-                    .buttonStyle(MacActionButtonStyle(contentInsets: .init())).accessibilityLabel(Text("Sources", tableName: "Chat"))
-                    .help(String(localized: "Sources", table: "Chat")).accessibilityValue(expanded ? Text("Expanded", tableName: "Chat") : Text("Collapsed", tableName: "Chat"))
-            }
-        }.padding(.top, 2)
-    }
-    private func open(_ source: MacAssistantSourceReference) {
-        switch source.destination {
-        case .web(let url): openURL(url)
-        case .memory: MacMainChatNavigationHandoff.openSectionInMainWorkspace("memory", openWindow: openWindow)
-        case nil: break
-        }
-    }
-    private func locationText(_ source: MacAssistantSourceReference) -> String? {
-        var parts: [String] = []
-        if let page = source.page { parts.append("p.\(page)") }
-        if let start = source.lineStart { parts.append((source.lineEnd != nil && source.lineEnd != start) ? "L\(start)–\(source.lineEnd!)" : "L\(start)") }
-        if let section = source.section?.trimmingCharacters(in: .whitespacesAndNewlines), !section.isEmpty { parts.append("§ \(section)") }
-        if let start = source.rangeStart, let end = source.rangeEnd { parts.append("\(start)–\(end) B") }
-        if let mimeType = source.mimeType, !mimeType.isEmpty { parts.append(mimeType) }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
@@ -1184,13 +857,8 @@ private struct MacAssistantTraceView: View {
 private struct MacCanonicalPartFlowView: View {
     let conversationID: String
     let canonical: MacCanonicalConversationProjectionV1.Message
-    let historicalDetails: [MacHistoricalPartSelection]
     let delivery: MacChatMessage.DeliveryState?
     private var isStreaming: Bool { delivery == .running }
-    let guidance: [String: AgentCoreTaskGuidanceQueue]
-    var canControlTasks = true
-    let onSendGuidance: (String, String) -> Void
-    let onRequestCancellation: (String) -> Void
     let onOpenAttachment: (String) -> Void
     @Environment(\.uiSurfaceContext) private var uiContext
     @State private var presentationOwner = MacJournalPresentationOwner()
@@ -1279,23 +947,6 @@ private struct MacCanonicalPartFlowView: View {
                     .environment(\.appleStreamingRevealMode, isStreaming ? .appendOnly : .inactive)
                     .id(value.surface.identity)
             }
-        case .uiAction(let value):
-            Text(verbatim: value.summary).textSelection(.enabled)
-        case .historical(let value):
-            if let surface = value.projection.uiSurfaceReference,
-               surface.identity.owner.conversation_id == conversationID,
-               surface.identity.owner.message_id == canonical.messageID, let uiContext {
-                AppleUIHistoryView<MacCanonicalJSONValue>(reference: surface, load: uiContext.readRevision).id(surface.identity)
-            } else if let text = value.projection.visibleText {
-                MacMarkdownView(markdown: text, isStreaming: false, animatesAppends: false)
-            } else {
-                if let projected = presentation(part) { traceViews(projected) }
-                let selections = historicalDetails.filter {
-                    $0.owner.conversationID == conversationID && $0.owner.messageID == canonical.messageID
-                        && $0.owner.partID == value.partID && $0.canonicalRevision == value.projection.canonicalRevision
-                }
-                if !selections.isEmpty { MacHistoricalPartDetailsButton(selections: selections) }
-            }
         case .attachment(let value):
             Button {
                 onOpenAttachment(value.uri)
@@ -1306,17 +957,6 @@ private struct MacCanonicalPartFlowView: View {
                 .help(value.uri)
         default:
             if let projected = presentation(part) {
-                if let tasks = projected.presentation?.renderedTaskHandles, !tasks.isEmpty {
-                    MacAssistantTaskList(tasks: tasks, guidance: guidance, canControlTasks: canControlTasks,
-                        onSendGuidance: onSendGuidance, onRequestCancellation: onRequestCancellation)
-                }
-                if let sources = projected.presentation?.renderedSourceReferences, !sources.isEmpty {
-                    MacAssistantSourcesView(sources: sources)
-                }
-                if let references = projected.presentation?.renderedCompactionReferences, !references.isEmpty {
-                    MacAssistantCompactionReferencesView(conversationID: conversationID,
-                        messageID: projected.id, references: references)
-                }
                 traceViews(projected)
             } else {
                 Text("history.details.failure", tableName: "Chat").foregroundStyle(.secondary)

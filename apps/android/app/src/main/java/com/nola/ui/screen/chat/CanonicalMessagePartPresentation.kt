@@ -8,7 +8,6 @@ import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.projection.CONVERSATION_SURFACE_MESSAGE_STATE_META_KEY
 import com.nola.domain.projection.ConversationProjectionV1
-import com.nola.domain.projection.sourceCardFacts
 
 internal const val MESSAGE_DISPLAY_TEXT_META_KEY = "nola.displayMessage"
 
@@ -24,18 +23,15 @@ internal fun messagePresentation(message: ConversationMessage, streaming: Boolea
     val state = message.meta?.get(CONVERSATION_SURFACE_MESSAGE_STATE_META_KEY)
     val canFold = !isUser && state != "cancelled" && state != "failed"
     val blocks = if (message.canonicalParts.isEmpty()) emptyList() else canonicalMessageBlocks(
-        message.canonicalParts.filterNot {
-            it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation
-        },
-        foldProgress = canFold && (streaming || state == "completed"),
+        message.canonicalParts, foldProgress = canFold && (streaming || state == "completed"),
     )
     if (isUser) return MessagePresentation(message.meta?.get(MESSAGE_DISPLAY_TEXT_META_KEY) ?: message.text, blocks)
     if (message.canonicalParts.isNotEmpty()) {
         val prose = blocks.mapNotNull { (it as? CanonicalMessageBlock.Part)?.part }
         return MessagePresentation(executionAnswer(prose, ""), blocks)
     }
-    val text = executionAnswer(message.historicalParts, message.text)
-    val split = if (canFold && message.historicalParts.isEmpty()) message.replyProgress?.answerOffset(text) else null
+    val text = message.text
+    val split = if (canFold) message.replyProgress?.answerOffset(text) else null
     return if (split == null) MessagePresentation(text)
     else MessagePresentation(text.substring(split), preamble = text.substring(0, split))
 }
@@ -62,7 +58,7 @@ internal fun canonicalMessageBlocks(
     foldProgress: Boolean = false,
 ): List<CanonicalMessageBlock> = buildList {
     // Keep a single disclosure at the first activity. The relative order of the
-    // prose, attachments, sources and UI surfaces, and of the activities, is unchanged.
+    // prose, attachments and UI surfaces, and of the activities, is unchanged.
     // The last words are the answer, also while a tool runs after them.
     val answer = if (foldProgress) parts.indexOfLast {
         it is ConversationProjectionV1.Part.Text && it.disclosedMarkdown.isNotBlank()
@@ -115,8 +111,3 @@ internal fun rememberActivityChoices(conversationId: String, messageId: String) 
     androidx.compose.runtime.key(conversationId, messageId) { // Rows are reused, see rememberSaveableFor.
         rememberSaveable(stateSaver = activityChoicesSaver) { mutableStateOf(CanonicalActivityDisclosureChoices()) }
     }
-
-/** Only display aliases collapse. Canonical Part ownership and pinpoint ranges remain intact. */
-internal fun canonicalBibliography(parts: List<ConversationProjectionV1.Part>) = parts.mapNotNull { part ->
-    part.sourceCardFacts()?.let { part to it }
-}.distinctBy { (_, facts) -> listOf(facts.uri.ifBlank { facts.sourceId }, facts.location, facts.range) }
