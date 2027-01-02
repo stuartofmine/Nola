@@ -1801,7 +1801,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                     activeAssistantMessageID: nil,
                     modelChoices: timelineModelChoices, modelNotice: nil,
                     hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
-                    pendingHostPermissionRequest: nil, onLoadCompactionSource: { _ in .exhausted },
+                    pendingHostPermissionRequest: nil,
                     onSuggestion: { _ in }, onPrimaryAction: {}, onHostPermissionDecision: { _, _ in },
                     readingPositions: positions, hasEarlierHistory: true, onLoadEarlier: {
                         XCTFail("Opening a timeline must not request an offscreen page of history")
@@ -1871,7 +1871,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                         activeAssistantMessageID: reply,
                         modelChoices: timelineModelChoices, modelNotice: nil,
                         hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
-                        pendingHostPermissionRequest: nil, onLoadCompactionSource: { _ in .exhausted },
+                        pendingHostPermissionRequest: nil,
                         onSuggestion: { _ in }, onPrimaryAction: {}, onHostPermissionDecision: { _, _ in })
                     ChatComposer(inputText: .constant(""), attachments: [], attachmentMessage: nil,
                         isImportingAttachments: false, isEditable: true, isGenerating: true,
@@ -2423,14 +2423,6 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                     try await provider.v2RespondPermission(
                         conversationID: remoteConvID,
                         requestID: requestID,
-                        allow: true,
-                        scope: "once"
-                    )
-                case .permissionRequest(let req, _):
-                    approvedRequest = true
-                    try await provider.v2RespondPermission(
-                        conversationID: remoteConvID,
-                        requestID: req.id,
                         allow: true,
                         scope: "once"
                     )

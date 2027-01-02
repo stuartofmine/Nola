@@ -544,6 +544,7 @@ final class MacAutomationStore {
                 let persisted = try Self.decodeDefinition(committed)
                 if let index = automations.firstIndex(where: { $0.id == persisted.id }) { automations[index] = persisted }
                 else { automations.append(persisted) }
+                lastRuns[persisted.id] = committed.view?.latestResult
                 sortAutomationsByCachedNextRun(&automations)
                 refreshNextRuns()
                 checkWorkspaceAccess(persisted)
@@ -559,7 +560,7 @@ final class MacAutomationStore {
         )
         do {
             let observed = try automationClient.listAutomations().filter { $0.id == committed.id }
-            guard observed == [committed], committed.revision > 0, committed.executionSpec == .agent(submittedSpec),
+            guard observed.map(\.durableRecord) == [committed.durableRecord], committed.revision > 0, committed.executionSpec == .agent(submittedSpec),
                   committed.id == automation.id.uuidString.lowercased(), committed.scheduleFormat == "nola.mac.automation.v1",
                   committed.deletedAtMs == nil else {
                 throw MacApplicationPortError.rejected("Committed automation does not match durable readback; it may have changed concurrently.")
@@ -567,6 +568,7 @@ final class MacAutomationStore {
             let persisted = try Self.decodeDefinition(committed)
             if let index = automations.firstIndex(where: { $0.id == persisted.id }) { automations[index] = persisted }
             else { automations.append(persisted) }
+            lastRuns[persisted.id] = observed.first?.view?.latestResult
             sortAutomationsByCachedNextRun(&automations)
             refreshNextRuns()
             checkWorkspaceAccess(persisted)
@@ -703,12 +705,14 @@ final class MacAutomationStore {
                 }.value
                 automations.removeAll { $0.id == automation.id }
                 nextRunsByID.removeValue(forKey: automation.id)
+                lastRuns.removeValue(forKey: automation.id)
                 errorMessage = nil
             } catch { errorMessage = error.localizedDescription }
             return
         }
         guard await persistAsync(automations.filter { $0.id != automation.id }) else { return }
         nextRunsByID.removeValue(forKey: automation.id)
+        lastRuns.removeValue(forKey: automation.id)
     }
 
     func runNowAsync(_ automation: MacAutomation) async { await start(automation, trigger: "manual") }

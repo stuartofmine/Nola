@@ -17,6 +17,12 @@ nonisolated struct MacCanonicalAutomation: Codable, Equatable, Sendable {
     let deletedAtMs: Int64?
     var view: AppleAutomationView? = nil
 
+    var durableRecord: Self {
+        var copy = self
+        copy.view = nil
+        return copy
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, name, enabled, revision, view
         case executionSpec = "execution_spec"

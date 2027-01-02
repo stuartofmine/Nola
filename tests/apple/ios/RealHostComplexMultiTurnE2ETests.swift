@@ -228,30 +228,8 @@ final class RealHostComplexMultiTurnE2ETests: XCTestCase {
                         log("[E2E \(label)] v2RespondPermission(allow_once) sent for id=\(requestID)")
                     }
 
-                case .permissionRequest(let request, _), .delegatedPermissionRequest(let request):
-                    print("[E2E \(label)] permissionRequest: id=\(request.id) tool=\(request.toolName)")
-                    permissionRequests.append((requestID: request.id, tool: request.toolName))
-                    if autoApprovePermission {
-                        let payload: [String: Any] = [
-                            "request_id": request.id,
-                            "session_id": conversationID,
-                            "conversation_id": conversationID,
-                            "decision": "allow_once",
-                            "allow": true,
-                            "scope": "once",
-                            "protocol_version": WebAgentProvider.hostPermissionProtocolVersion,
-                            "nonce": request.nonce ?? "",
-                        ]
-                        try await provider.submitHostPermissionDecision(payload)
-                        print("[E2E \(label)] submitHostPermissionDecision(allow_once) sent for id=\(request.id)")
-                    }
-
                 case .assistantJournalCommitted(let hint):
                     try await journalConsumer.receiveHint(hint, terminal: false)
-
-                case .assistantRunTerminalSealed(let hint):
-                    try await journalConsumer.receiveHint(hint, terminal: true)
-                    log("[E2E \(label)] assistantRunTerminalSealed settled: status=\(journalConsumer.terminalStatus ?? "nil")")
 
                 case .v2TurnCompleted(let sessionID, let finalText, let cancelled, let incomplete):
                     XCTAssertEqual(sessionID, conversationID, "\(label): v2TurnCompleted session mismatch")

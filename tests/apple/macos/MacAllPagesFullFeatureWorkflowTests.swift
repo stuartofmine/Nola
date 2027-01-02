@@ -356,84 +356,46 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(savedConfig.stored, ["token"])
         XCTAssertNil(savedConfig.values["token"])
         XCTAssertTrue(try port.listDataSources().contains { $0.id == "plugin:field-guide:reference" && $0.kind == .localFile })
-        XCTAssertTrue(try port.pluginSkills().contains { $0.plugin_id == "field-guide" })
+        XCTAssertTrue(try port.skillLibrary(workspace: nil).skills.contains { $0.pluginID == "field-guide" })
 
-        // 1a. Built-in skills discovery & canonical synchronization
-        let overridesRoot = root.appendingPathComponent("builtin-overrides", isDirectory: true)
-        let builtInDescriptors = MacBuiltInSkillRegistry.descriptors(overridesRootURL: overridesRoot)
-        XCTAssertFalse(builtInDescriptors.isEmpty, "Built-in skill catalog should contain bundled skills")
-
-        let builtInInputs: [MacCanonicalSkillInput] = builtInDescriptors.prefix(4).map { desc in
-            MacCanonicalSkillInput(
-                id: desc.id.rawValue,
-                source: .builtIn,
-                version: "2.0.0",
-                displayName: desc.title,
-                summary: desc.summary,
-                category: desc.id.functionalCategory.rawValue,
-                instructionsRef: desc.instructionURL.absoluteString,
-                instructionsText: (try? String(contentsOf: desc.instructionURL, encoding: .utf8)) ?? "# \(desc.title)",
-                requiredTools: [],
-                defaultMode: .inline,
-                enabled: true,
-                createdAtMs: nowMs,
-                updatedAtMs: nowMs
-            )
-        }
-        let syncedBuiltIns = try port.synchronizeBuiltInSkills(builtInInputs)
-        XCTAssertGreaterThanOrEqual(syncedBuiltIns.count, builtInInputs.count)
-
-        // 1b. Create, edit, toggle, persist across reopen, and delete a custom user skill
-        let skillID = "custom-allpages-skill-\(UUID().uuidString.lowercased())"
-        let createdSkill = try port.createUserSkill(
-            MacCanonicalSkillInput(
-                id: skillID,
-                source: .user,
-                version: "1.0.0",
-                displayName: "Release Audit Skill",
-                summary: "Validates macOS release checklists",
-                category: "custom",
-                instructionsRef: "nola://github-skills/example/skills/blob/main/release-audit/SKILL.md",
-                instructionsText: "# Release Audit v1\nVerify tests and signatures.",
-                requiredTools: [],
-                defaultMode: .inline,
-                enabled: true,
-                createdAtMs: nowMs,
-                updatedAtMs: nowMs
-            )
-        )
-        XCTAssertEqual(createdSkill.record.id, skillID)
-        XCTAssertTrue(createdSkill.record.enabled)
-        XCTAssertGreaterThan(createdSkill.revision, 0)
+        // 1a. Core-owned built-in skill catalog, CAS rewrite, stale-revision rejection, toggle, reopen & reset
+        let catalog = try port.skillCatalog()
+        XCTAssertFalse(catalog.skills.isEmpty, "Core skill catalog should ship built-in skills")
+        XCTAssertFalse(catalog.categories.isEmpty, "Core skill catalog should ship localized categories")
+        let targetBuiltIn = try XCTUnwrap(catalog.skills.first(where: { $0.source == .builtIn }))
+        let initialSkill = try XCTUnwrap(try port.skillEditor(targetBuiltIn.id))
+        XCTAssertTrue(initialSkill.record.enabled)
+        XCTAssertGreaterThan(initialSkill.revision, 0)
 
         // Edit instructions with CAS revision check
-        let editedSkill = try port.updateInstalledSkillInstructions(
-            "# Release Audit v2\nVerify tests, signatures, and SQLite v2 migrations.",
-            expected: createdSkill
+        let editedSkill = try port.rewriteSkill(
+            initialSkill,
+            instructions: "# Release Audit v2\nVerify tests, signatures, and SQLite v2 migrations."
         )
-        XCTAssertGreaterThan(editedSkill.revision, createdSkill.revision)
+        XCTAssertGreaterThan(editedSkill.revision, initialSkill.revision)
         XCTAssertTrue(editedSkill.record.instructionsText.contains("SQLite v2 migrations"))
         // Stale revision edit must be rejected
         XCTAssertThrowsError(
-            try port.updateInstalledSkillInstructions("# Stale edit", expected: createdSkill),
+            try port.rewriteSkill(initialSkill, instructions: "# Stale edit"),
             "Editing a skill with a stale revision must fail CAS check"
         )
 
-        // Toggle disabled -> verify -> toggle enabled -> verify
+        // Toggle disabled -> verify -> cold reopen -> toggle enabled -> reset built-in text
         let disabledSkill = try port.setSkillEnabled(editedSkill, enabled: false, updatedAtMs: nowMs + 20)
         XCTAssertFalse(disabledSkill.record.enabled)
         XCTAssertGreaterThan(disabledSkill.revision, editedSkill.revision)
 
-        // Cold reopen verifies persistence of both built-in and edited custom skills
         let reopenedPort1 = try MacApplicationPort(databaseURL: dbURL)
         let listedAfterReopen = try reopenedPort1.listSkills()
-        XCTAssertTrue(listedAfterReopen.contains(where: { $0.id == builtInInputs[0].id }))
-        let persistedSkill = try XCTUnwrap(try reopenedPort1.skillEditor(skillID))
+        XCTAssertTrue(listedAfterReopen.contains(where: { $0.id == targetBuiltIn.id }))
+        let persistedSkill = try XCTUnwrap(try reopenedPort1.skillEditor(targetBuiltIn.id))
         XCTAssertFalse(persistedSkill.record.enabled)
         XCTAssertTrue(persistedSkill.record.instructionsText.contains("SQLite v2 migrations"))
 
         let reenabledSkill = try reopenedPort1.setSkillEnabled(persistedSkill, enabled: true, updatedAtMs: nowMs + 30)
         XCTAssertTrue(reenabledSkill.record.enabled)
+        let resetSkill = try reopenedPort1.resetBuiltInSkill(reenabledSkill)
+        XCTAssertEqual(resetSkill.record.instructionsText, targetBuiltIn.instructionsText)
 
         // 1c. MCP Servers: add BOTH stdio and HTTP servers, list, toggle, persist across reopen, delete
         let stdioID = "mcp-stdio-\(UUID().uuidString.lowercased())"
@@ -487,7 +449,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let library = MacExtensionsService.shared
         let editorPort = try MacApplicationPort(databaseURL: dbURL)
         let records = try await library.localExtensions(workspaceURL: nil, store: editorPort, kinds: [.mcp])
-        let oldItem = try XCTUnwrap(records.first { $0.id == "managed-mcp:" + httpID })
+        let oldItem = try XCTUnwrap(records.items.first { $0.id == "managed-mcp:" + httpID })
         let opened = try await library.managedMCPDraft(forItemID: oldItem.id, store: editorPort)
         var oldForm = try XCTUnwrap(opened)
         let oldDocument = try await library.document(for: oldItem, store: editorPort)
@@ -539,9 +501,9 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let catalogStart = ContinuousClock.now
         let servers = try await MacExtensionsService.shared.localExtensions(workspaceURL: root, store: reopenedPort2, kinds: [.mcp])
         print("mac_mcp_local_catalog", catalogStart.duration(to: .now))
-        XCTAssertTrue(servers.allSatisfy { $0.kind == .mcp })
-        XCTAssertTrue(servers.contains { $0.id == "managed-mcp:" + stdioID })
-        XCTAssertTrue(servers.contains { $0.id == "managed-mcp:" + httpID })
+        XCTAssertTrue(servers.items.allSatisfy { $0.kind == .mcp })
+        XCTAssertTrue(servers.items.contains { $0.id == "managed-mcp:" + stdioID })
+        XCTAssertTrue(servers.items.contains { $0.id == "managed-mcp:" + httpID })
 
         // 1d. Render REAL Capabilities, Extensions (Skills & MCP), and Experts+Skills+Plugins Center UI views
         let roomService = MacAgentRoomService(runtime: reopenedPort2)
@@ -578,13 +540,16 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             }
         }
 
-        // Delete custom skill and both MCP servers & verify persistence across cold reopen
-        XCTAssertTrue(try reopenedPort2.deleteUserSkill(reenabledSkill, deletedAtMs: nowMs + 60))
+        // Remove built-in skill & delete both MCP servers, verify persistence across cold reopen, then restore built-ins
+        XCTAssertTrue(try reopenedPort2.deleteUserSkill(resetSkill, deletedAtMs: nowMs + 60))
         XCTAssertTrue(try reopenedPort2.deleteMCPServer(reloadedStdio, deletedAtMs: nowMs + 65))
         XCTAssertTrue(try reopenedPort2.deleteMCPServer(reloadedHTTP, deletedAtMs: nowMs + 70))
 
         let postDeletePort = try MacApplicationPort(databaseURL: dbURL)
-        XCTAssertFalse(try postDeletePort.listSkills().contains(where: { $0.id == skillID && $0.deletedAtMs == nil }))
+        XCTAssertFalse(try postDeletePort.listSkills().contains(where: { $0.id == targetBuiltIn.id && $0.deletedAtMs == nil }))
+        XCTAssertGreaterThan(try postDeletePort.skillCatalog().removedBuiltIns, 0)
+        try postDeletePort.restoreBuiltInSkills()
+        XCTAssertTrue(try postDeletePort.listSkills().contains(where: { $0.id == targetBuiltIn.id && $0.deletedAtMs == nil }))
         XCTAssertFalse(try postDeletePort.listMCPServers().contains(where: { $0.id == stdioID && $0.deletedAtMs == nil }))
         XCTAssertFalse(try postDeletePort.listMCPServers().contains(where: { $0.id == httpID && $0.deletedAtMs == nil }))
     }
@@ -615,8 +580,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             appEnvironment: env,
             dataSourceRegistry: registry,
             webSourceStore: webStore,
-            automationClient: port,
-            skillCatalogClient: port
+            automationClient: port
         )
 
         func makeAutomation(name: String, prompt: String, frequency: MacAutomation.Frequency, weekday: Int, hour: Int, minute: Int, enabled: Bool) -> MacAutomation {
@@ -700,30 +664,33 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             XCTAssertGreaterThan(nextRun, now, "Next occurrence for \(auto.name) must be in the future")
         }
 
-        // Verify multi-occurrence window query for hourly interval
-        let multiQueryInput: MacCanonicalJSONValue = .object([
-            "automation_id": .string(hourlyAuto.id.uuidString),
-            "timezone": .string(TimeZone.current.identifier),
-            "frequency": .string("hourly"),
-            "time": .string("00:15"),
-            "weekday": .signedInteger(1),
-            "once_at_ms": .null,
-            "after_ms": .signedInteger(Int64(now.timeIntervalSince1970 * 1_000)),
-            "through_ms": .signedInteger(Int64(now.addingTimeInterval(6 * 3_600).timeIntervalSince1970 * 1_000)),
-            "limit": .signedInteger(5)
-        ])
-        let occValue = try port.executeAgentRoomEnvelope(
-            .object(["type": .string("query_automation_occurrences"), "input": multiQueryInput])
+        // Verify Core multi-occurrence window planner for hourly interval
+        let planResponse = try XCTUnwrap(
+            appleCorePlanAutomation([
+                "frequency": "hourly",
+                "time": "00:15",
+                "weekday": 1,
+                "timezone": TimeZone.current.identifier,
+                "now_ms": Int64(now.timeIntervalSince1970 * 1_000),
+                "count": 5,
+            ])
         )
-        struct OccurrencesPage: Decodable {
-            struct Item: Decodable { let scheduled_for_ms: Int64 }
-            let occurrences: [Item]
+        let upcomingRunsMs = (planResponse["upcoming_runs_ms"] as? [NSNumber] ?? []).map(\.int64Value)
+        XCTAssertEqual(upcomingRunsMs.count, 5, "Hourly Core plan with count=5 must yield 5 upcoming occurrences")
+        for idx in 1..<upcomingRunsMs.count {
+            XCTAssertGreaterThan(upcomingRunsMs[idx], upcomingRunsMs[idx - 1])
         }
-        let occPage = try JSONDecoder().decode(OccurrencesPage.self, from: JSONEncoder().encode(occValue))
-        XCTAssertGreaterThanOrEqual(occPage.occurrences.count, 3, "Hourly query over 6h should yield >= 3 occurrences")
-        for idx in 1..<occPage.occurrences.count {
-            XCTAssertGreaterThan(occPage.occurrences[idx].scheduled_for_ms, occPage.occurrences[idx - 1].scheduled_for_ms)
-        }
+        let hourlySchedule = AppleAutomationSchedule(
+            frequency: "hourly",
+            time: "00:15",
+            weekday: 1,
+            timezone: TimeZone.current.identifier
+        )
+        let latestInSixHours = try XCTUnwrap(
+            hourlySchedule.latest(after: now, through: now.addingTimeInterval(6 * 3_600))
+        )
+        XCTAssertGreaterThan(latestInSixHours, now)
+        XCTAssertLessThanOrEqual(latestInSixHours, now.addingTimeInterval(6 * 3_600))
 
         // 2e. Render REAL MacAutomationCenterView (list mode & run history mode) + MacActivityCenterView
         let autoNav = MacAutomationCenterNavigationState()
@@ -1282,7 +1249,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         for scheme in [ColorScheme.light, .dark] {
             let history = MacConversationWindowModel(store: port)
             try await renderHostedView(
-                MacAutomationSessionTabView(conversationID: id, fallbackTitle: "", history: history, onBackToAutomations: {}),
+                MacConversationTabView(conversationID: id, fallbackTitle: "", history: history, onBack: {}),
                 label: "AutomationTranscript", colorScheme: scheme, expectedText: "Morning Review"
             ) { _ in
                 for _ in 0..<50 where history.window == nil {
@@ -1301,8 +1268,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
             let missing = MacConversationWindowModel(store: port)
             try await renderHostedView(
-                MacAutomationSessionTabView(conversationID: "auto-missing", fallbackTitle: "Daily summary",
-                                             history: missing, onBackToAutomations: {}),
+                MacConversationTabView(conversationID: "auto-missing", fallbackTitle: "Daily summary",
+                                       history: missing, onBack: {}),
                 label: "AutomationUnavailable", colorScheme: scheme
             )
             XCTAssertNil(missing.window)
@@ -1310,8 +1277,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             let retryID = "auto-retry-\(scheme)"
             let retry = MacConversationWindowModel(store: port)
             try await renderHostedView(
-                MacAutomationSessionTabView(conversationID: retryID, fallbackTitle: "Daily summary",
-                                             history: retry, onBackToAutomations: {}),
+                MacConversationTabView(conversationID: retryID, fallbackTitle: "Daily summary",
+                                       history: retry, onBack: {}),
                 label: "AutomationRecovered", colorScheme: scheme, expectedText: "Daily summary"
             ) { view in
                 XCTAssertNil(retry.window)
@@ -1401,8 +1368,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             store.save(.init(messageID: wm.selectedMessages.first?.id, offset: 120_000, followsLatest: false), for: "history")
             let transcript = MacTranscriptView(
                 conversationID: "history", messages: wm.selectedMessages, isRunning: false,
-                liveActivities: [], searchText: "", bottomClearance: 24, viewportStore: store,
-                onSendTaskGuidance: { _, _, _ in }, onRequestTaskCancellation: { _, _ in }
+                liveActivities: [], searchText: "", bottomClearance: 24, viewportStore: store
             )
             try await renderHostedView(transcript.background(MacDesignColor.canvas), label: "MissingHistoryAnchor",
                 colorScheme: scheme, interact: verifyLatest)
@@ -1992,7 +1958,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             XCTAssertEqual(action.capability_id, "read_file")
             XCTAssertEqual(action.state, "completed")
             XCTAssertFalse(progress.isEmpty, "The model must send a preamble before reading the file")
-            let full = try await MacJournalTextRead.markdown(XCTUnwrap(message.journalReference), historicalFallback: "")
+            let full = try await MacJournalTextRead.markdown(XCTUnwrap(message.journalReference))
             XCTAssertTrue(full.contains("📦") && full.hasSuffix(answer) && full.count > answer.count)
             let toggle = { @MainActor in try await self.click(x: 100, y: 32, in: host) }
             try await toggle()
@@ -2158,7 +2124,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                     MacMessageView(conversationID: model.selectedConversationID ?? "", message: message,
                         transcriptWidth: 700, isStreaming: model.isRunning,
                         liveActivities: model.visibleActivity, isSearchMatch: false,
-                        onSendTaskGuidance: { _, _ in }, onRequestTaskCancellation: { _ in },
                         journalPresentationOwner: reader)
                 }
                 Spacer(minLength: 0)
@@ -3268,8 +3233,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             appEnvironment: restoredEnv,
             dataSourceRegistry: restoredRegistry,
             webSourceStore: restoredWebStore,
-            automationClient: restoredPort,
-            skillCatalogClient: restoredPort
+            automationClient: restoredPort
         )
         try restoredAutomationStore.replaceAllThrowing(decoded.automations)
 
@@ -5209,18 +5173,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(remoteProgress.plan?.conversation_id, conversation)
         XCTAssertEqual(remoteProgress.plan?.revision, 0)
         XCTAssertEqual(remoteProgress.plan?.updatedAtMs, 0)
-        var cursor: Int64 = 0
-        for _ in 1...2 {
-            let stream = await service.taskEvents(conversationID: conversation, afterCursor: cursor)
-            var iterator = stream.makeAsyncIterator()
-            let next = try await iterator.next()
-            let event = try XCTUnwrap(next)
-            XCTAssertEqual(event.conversationID, conversation)
-            XCTAssertNotNil(event.items)
-            XCTAssertGreaterThan(event.cursor, 0)
-            XCTAssertGreaterThanOrEqual(event.cursor, cursor)
-            cursor = event.cursor
-        }
         XCTAssertEqual(configs.load()?.expectedHostID, second.hostID)
         for _ in 1...2 {
             _ = try await service.synchronizeRunAssistantJournals(conversationID: conversation, runID: run, configuration: config)
@@ -5898,8 +5850,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
         let store = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations", isDirectory: true),
-            automationClient: port,
-            skillCatalogClient: port
+            automationClient: port
         )
 
         let loaded = try XCTUnwrap(store.automations.first(where: { $0.id == coreID }))
@@ -6111,9 +6062,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 isRunning: currentIsRunning,
                 liveActivities: currentActivities,
                 searchText: "",
-                bottomClearance: 28,
-                onSendTaskGuidance: { _, _, _ in },
-                onRequestTaskCancellation: { _, _ in }
+                bottomClearance: 28
             )
             .background(MacDesignColor.canvas)
         }
@@ -6331,9 +6280,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 isRunning: currentIsRunning,
                 liveActivities: currentActivities,
                 searchText: "",
-                bottomClearance: 28,
-                onSendTaskGuidance: { _, _, _ in },
-                onRequestTaskCancellation: { _, _ in }
+                bottomClearance: 28
             )
             .background(MacDesignColor.canvas)
         }
@@ -6499,8 +6446,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             appEnvironment: env,
             dataSourceRegistry: registry,
             webSourceStore: webSources,
-            automationClient: port,
-            skillCatalogClient: port
+            automationClient: port
         )
 
         for (dayIndex, hour, minute) in [(0, 8, 15), (1, 14, 35), (6, 22, 5)] {
@@ -6697,11 +6643,11 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let elapsed = started.duration(to: .now)
 
         XCTAssertTrue(
-            skillItems.contains(where: { $0.title == "instant-skill" && $0.source == .workspace }),
+            skillItems.items.contains(where: { $0.title == "instant-skill" && $0.source == .workspace }),
             "Workspace skill under .nola/skills must be discovered"
         )
         XCTAssertTrue(
-            mcpItems.contains(where: { $0.title == "Round4 Fast MCP" && $0.kind == .mcp }),
+            mcpItems.items.contains(where: { $0.title == "Round4 Fast MCP" && $0.kind == .mcp }),
             "Managed MCP server must be discovered"
         )
         XCTAssertLessThan(

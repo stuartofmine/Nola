@@ -134,8 +134,7 @@ final class MacRealModelE2ETests: XCTestCase {
             appEnvironment: appEnv,
             dataSourceRegistry: registry,
             webSourceStore: webStore,
-            automationClient: port,
-            skillCatalogClient: port
+            automationClient: port
         )
         let sampleSpec = MacAutomationExecutionSpec(
             prompt: "Review report.md and summarize key milestones.",
@@ -653,16 +652,5 @@ final class E2ENoOpRemoteHost: MacRemoteAgentRunning {
     func resolvePermission(request: MacRemotePermissionRequest, allow: Bool, scope: MacPermissionGrantScope) async throws {
         throw Self.unsupported("resolvePermission")
     }
-    func sendTaskGuidance(
-        conversationID: String, parentRunID: String, taskID: String,
-        message: String, target: MacRemoteSubmissionTarget
-    ) async throws -> AppleTaskGuidanceReceipt { throw Self.unsupported("sendTaskGuidance") }
-    func requestTaskCancellation(
-        conversationID: String, parentRunID: String, taskID: String,
-        target: MacRemoteSubmissionTarget
-    ) async throws -> AppleTaskCancellationReceipt { throw Self.unsupported("requestTaskCancellation") }
     func cancelRun(identity: MacRemoteSubmissionIdentity) async throws {}
-    func taskEvents(conversationID: String, afterCursor: Int64) async -> AsyncThrowingStream<MacRemoteTaskProjectionEvent, Error> {
-        AsyncThrowingStream { $0.finish(throwing: Self.unsupported("taskEvents")) }
-    }
 }

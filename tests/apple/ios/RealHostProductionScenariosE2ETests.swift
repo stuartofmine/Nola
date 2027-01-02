@@ -328,10 +328,6 @@ final class RealHostProductionScenariosE2ETests: XCTestCase {
                 case .assistantJournalCommitted(let hint):
                     try await journalConsumer.receiveHint(hint, terminal: false)
 
-                case .assistantRunTerminalSealed(let hint):
-                    try await journalConsumer.receiveHint(hint, terminal: true)
-                    log("[PROD \(label)] assistantRunTerminalSealed settled: status=\(journalConsumer.terminalStatus ?? "nil")")
-
                 case .v2TurnCompleted(let sessionID, let finalText, let cancelled, let incomplete):
                     XCTAssertEqual(sessionID, conversationID, "\(label): v2TurnCompleted session mismatch")
                     completedEventSeen = !cancelled && !incomplete

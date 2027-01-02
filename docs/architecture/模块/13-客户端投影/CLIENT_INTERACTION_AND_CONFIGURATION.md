@@ -106,7 +106,7 @@ Source/Citation 汇总到回复末尾的文献列表，默认三条；显示聚�
 | 客户端 | 当前实现入口 | 展示及读取边界 |
 | --- | --- | --- |
 | Mac | [Journal 回复](../../../../apps/macos/Features/Chat/MacJournalMessageTextView.swift) | `processDelivery`、引用聚合和技能头；完整导航地址从当前 owner 的精确字段有界读取，未解析时不启用旧地址；本地文件仍须证明本地 Journal 来源 |
-| iOS/iPadOS | [ChatBubble](../../../../apps/ios/UI/Chat/ChatBubble.swift)、[引用投影](../../../../apps/ios/Services/ChatSourceReference.swift) | `ChatExecutionProcessPolicy`、`bibliography` 与信息表单；复用原文件/外链入口，消息变化关闭旧详情并重置来源展开 |
+| iOS/iPadOS | [ChatBubble](../../../../apps/ios/UI/Chat/ChatBubble.swift)、[执行过程](../../../../apps/ios/UI/Chat/ChatBubble+ExecutionProcess.swift) | `ChatExecutionProcessPolicy`、过程分段与信息展示；复用原文件/外链入口，消息变化关闭旧详情并重置展开 |
 | Android | [分组与引用](../../../../apps/android/app/src/main/java/com/nola/ui/screen/chat/CanonicalMessagePartPresentation.kt)、[过程/来源组件](../../../../apps/android/app/src/main/java/com/nola/ui/screen/chat/CanonicalPartCards.kt)、[聊天](../../../../apps/android/app/src/main/java/com/nola/ui/screen/chat/ChatScreen.kt) | `canonicalBibliography`、独立信息对话框；维持外链准入检查，不赋予 URI 新的文件访问权 |
 | Web / Windows 共享界面 | [消息展示](../../../../apps/web/frontend/src/pages/Chat.svelte)、[引用列表](../../../../apps/web/frontend/src/pages/Chat.svelte)、[引用投影](../../../../apps/web/frontend/src/pages/Chat.svelte) | 只对最新过程段传 live；引用展开按消息阅读 owner 重置；只把已通过原 URL 校验的 HTTP(S) 地址作为外链 |
 | CLI | [终端 Journal 展示](../../../../crates/nola-app/src/tui.rs) | 保持文本与 Markdown 内联引用；本次没有为终端增加字体尺寸、卡片或图形展开操作 |
