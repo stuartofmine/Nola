@@ -218,6 +218,8 @@ struct AppleHostConnectionNotice: View {
 /// "now", "5 min. ago", "yesterday", "in 3 hr."; a date once it is a week away. Web and Android follow the same rule.
 nonisolated func appleRelativeTime(_ date: Date, locale: Locale = .current) -> String {
     let seconds = date.timeIntervalSinceNow, age = abs(seconds)
+    // The day alone is clear until it comes near again.
+    if age > 300 * 86_400 { return date.formatted(.dateTime.year().month(.abbreviated).day().locale(locale)) }
     guard age < 7 * 86_400 else { return date.formatted(.dateTime.month(.abbreviated).day().locale(locale)) }
     let words = RelativeDateTimeFormatter()
     words.locale = locale

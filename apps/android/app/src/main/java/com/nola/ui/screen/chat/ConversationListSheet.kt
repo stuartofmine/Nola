@@ -490,7 +490,7 @@ internal fun ConversationListScreen(
     }
 }
 
-/** The time today, then the day, with the year once it is not this one. */
+/** The time today, then the day. The year follows after 300 days, when the day alone is no longer clear. */
 @Composable
 private fun rememberListTime(): (Long) -> String {
     val context = LocalContext.current
@@ -498,12 +498,12 @@ private fun rememberListTime(): (Long) -> String {
     return remember(context, locale) {
         fun format(skeleton: String) = SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale)
         val time = android.text.format.DateFormat.getTimeFormat(context)
-        val day = format("MMMd"); val older = format("yMMMd"); val year = format("y");
+        val day = format("MMMd"); val older = format("yMMMd");
         { at ->
             val date = Date(at)
             when {
                 DateUtils.isToday(at) -> time.format(date)
-                year.format(date) == year.format(Date()) -> day.format(date)
+                System.currentTimeMillis() - at < 300 * DateUtils.DAY_IN_MILLIS -> day.format(date)
                 else -> older.format(date)
             }
         }

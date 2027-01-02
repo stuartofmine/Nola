@@ -173,10 +173,12 @@
         fmtFullDateTime = new Intl.DateTimeFormat(loc, { dateStyle: 'medium', timeStyle: 'short' });
         fmtRelDay = new Intl.RelativeTimeFormat(loc, { numeric: 'auto' });
     }
+    // The day alone is clear until it comes near again. The apps follow the same rule.
+    const YEAR_SHOWN_MS = 300 * 86_400_000;
     function conversationTime(value: string): string {
         const date = new Date(value); if (!Number.isFinite(date.getTime())) return '—';
         ensureFormatters($locale); followDay(); const today = new Date();
-        return date.toDateString() === today.toDateString() ? fmtTodayTime!.format(date) : date.getFullYear() !== today.getFullYear() ? fmtMonthDayYear!.format(date) : fmtMonthDay!.format(date);
+        return date.toDateString() === today.toDateString() ? fmtTodayTime!.format(date) : today.getTime() - date.getTime() > YEAR_SHOWN_MS ? fmtMonthDayYear!.format(date) : fmtMonthDay!.format(date);
     }
     function conversationFullTime(value: string): string { const date = new Date(value); if (!Number.isFinite(date.getTime())) return '—'; ensureFormatters($locale); return fmtFullDateTime!.format(date); }
     function conversationGroup(conversation: ChatConversation): string {
