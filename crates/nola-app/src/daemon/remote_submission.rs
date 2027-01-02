@@ -144,6 +144,7 @@ fn admit_user(
                 "attachments": [], "created_at_ms": created_at_ms
             });
             question.annotate(&mut payload);
+            if input["experts"].as_array().is_some_and(|experts| !experts.is_empty()) { payload["expertMentions"] = input["experts"].clone(); }
             let event = tx.append_event(conv_id, "user_message", payload, 50_000)?;
             tx.set_kv(&admission, &json!({
                     "ok": true, "admitted": true, "conversation_id": conv_id,
@@ -339,6 +340,10 @@ pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<
         "adopt_observed_remote_run" => receive(store, field("receipt")?, true),
         "abandon_prepared_remote_submission" => abandon(store, field("identity")?),
         "prepare_remote_submission" => {
+            let mut input = input.clone();
+            let experts = crate::question_experts::named(store, &input, pick_str(&[&input, args], &["locale"]));
+            input["experts"] = json!(experts);
+            let input = &input;
             let conv_id = pick_str(&[input, args], &["conversation_id"])
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
             let sub_id = input
@@ -384,7 +389,7 @@ pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<
                     let replacement = edit.as_ref().map(|record| replaced_turns(&view, record)).transpose()?.flatten();
                     intent["pending_queue"] = json!({
                         "queued_message_id": queued_id, "user_text": input["user_text"], "replacement": replacement,
-                        "user_content_json": input["user_content_json"], "created_at_ms": intent["created_at_ms"]
+                        "user_content_json": input["user_content_json"], "experts": input["experts"], "created_at_ms": intent["created_at_ms"]
                     });
                 }
                 let intent_key = format!("remote_sub_intent:{conv_id}");

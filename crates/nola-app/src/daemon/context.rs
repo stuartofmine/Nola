@@ -478,6 +478,8 @@ fn projection_response(
                 obj.insert("ordinal".into(), json!(ordinal));
                 obj.insert("revision".into(), json!(nola_types::STORED_MESSAGE_REVISION));
                 obj.insert("created_at_ms".into(), json!(created_at_ms));
+                let named = obj.get("expertMentions").and_then(Value::as_array);
+                if let Some(named) = named.and_then(|experts| crate::question_experts::in_text(&content, experts)) { obj.insert("expert_mentions".into(), named); }
                 obj.insert(
                     "parts".into(),
                     if strict_projection_v1 {

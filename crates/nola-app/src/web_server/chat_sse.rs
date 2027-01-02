@@ -517,7 +517,7 @@ fn prepare_chat_turn(
         .unwrap_or_else(new_id);
 
     let public_run_id = paired_turn.is_none().then(|| runtime_run_id.clone());
-    let mut user_event = json!({"run_id": &runtime_run_id, "content": &raw_prompt, "expertMentions": &requested_experts});
+    let mut user_event = json!({"run_id": &runtime_run_id, "content": &raw_prompt, "expertMentions": crate::question_experts::named(&store, &body, Some(locale.code()))});
     user_event["attachments"] = Value::Array(attachments);
     let admitted = if let Some(reservation) = queued {
         if let Err(code) = reservation.append(user_event, 50_000) {

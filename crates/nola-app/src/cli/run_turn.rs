@@ -38,8 +38,8 @@ pub(super) struct HostRunOverrides {
     pub(super) max_iterations: Option<usize>,
     pub(super) context_window_tokens: Option<usize>,
     pub(super) image_input: Option<bool>,
-    pub(super) selected_experts: Vec<Value>,
-    pub(super) expert_mentions: Vec<Value>,
+    /// `[{id, name, revision}]`, as the question keeps them.
+    pub(super) experts: Vec<Value>,
     pub(super) context_components: Vec<Value>,
     pub(super) device_tools: Vec<Value>,
     pub(super) attachments: Vec<Value>,
@@ -204,8 +204,7 @@ pub(super) fn handle_run_subcommand(
             max_iterations: req.u64_any(&["max_iterations", "maxIterations"]).map(|n| n as usize),
             context_window_tokens: req.u64_any(&["context_window_tokens", "contextWindowTokens", "context_window"]).map(|n| n as usize),
             image_input: req.bool_any(&["vision_input", "image_input", "imageInput"]),
-            selected_experts: req.arr_any(&["selected_experts", "selectedExperts"]).cloned().unwrap_or_default(),
-            expert_mentions: req.arr_any(&["expert_mentions", "expertMentions"]).cloned().unwrap_or_default(),
+            experts: crate::question_experts::named(store, &req, req.str_non_empty(&["locale"])),
             device_tools: req.arr_any(&["device_tools"]).cloned().unwrap_or_default(),
             context_components: req.arr_any(&["context_components", "contextComponents"]).cloned().unwrap_or_default(),
             attachments: req.arr_any(&["attachments"]).cloned().unwrap_or_default(),
@@ -933,6 +932,7 @@ fn run_canonical_mac_host_turn(
     let owner_key = format!("current_run:{conv_id}");
     let user_id = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
     let mut question = json!({"id": user_id, "message_id": user_id, "run_id": run_id, "content": prompt});
+    if !ov.experts.is_empty() { question["expertMentions"] = json!(ov.experts); }
     let originals = crate::conversation_resources::QuestionAttachments::native(
         conv_id, &mut question, &ov.attachments, &[],
     );
@@ -1201,7 +1201,7 @@ pub(super) fn append_expert_and_host_context_blocks(
     store: &Store, prompt: &str, overrides: Option<&HostRunOverrides>,
     frozen_blocks: &mut Vec<nola_types::FrozenSystemBlock>, input: &mut crate::turn_attachments::TurnAttachments,
 ) -> Result<(), String> {
-    let selections = overrides.into_iter().flat_map(|ov| ov.selected_experts.iter().chain(&ov.expert_mentions));
+    let selections = overrides.into_iter().flat_map(|ov| &ov.experts);
     frozen_blocks.extend(crate::turn_context::expert_blocks(store, selections, prompt, true)?);
     let Some(ov) = overrides else { return Ok(()) };
     let mut ctx_parts = Vec::new();

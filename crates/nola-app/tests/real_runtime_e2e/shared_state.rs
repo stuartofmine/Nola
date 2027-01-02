@@ -1334,6 +1334,42 @@ fn real_data_tier_counts_for_a_model_saved_on_a_phone_e2e() {
     assert!(sent.contains("What else?") && sent.contains("What is up?") && !sent.contains("dentist") && !sent.contains("\"tools\""), "{sent}");
 }
 
+/// A question keeps the experts that it names. Whichever app asked, every app shows them and an edit still reaches them.
+#[test]
+fn real_a_question_keeps_the_experts_it_names_e2e() {
+    let app = App::new();
+    let (address, _) = curious_model();
+    let route = app.pocket(&address, json!({}));
+    let (ann, editor) = (app.native("agent_room", json!({"command": {"type": "configure_agent", "input": {
+        "id": "77777777-7777-4777-8777-777777777777", "name": "Ann", "description": "Reads contracts", "availability": "active", "updated_at_ms": 1,
+    }}}))["agent"].clone(), "33333333-3333-4333-8333-333333333303");
+    let ann = ann["id"].as_str().unwrap_or("77777777-7777-4777-8777-777777777777").to_owned();
+    let asked = |chat: &str| {
+        let window = app.native("load_conversation_projection_window_v1", json!({"conversation_id": chat, "limit": 8, "content_byte_limit": 65_536}));
+        window["projection"]["messages"].as_array().unwrap().iter().rfind(|m| m["role"] == "user").unwrap_or_else(|| panic!("{window}")).clone()
+    };
+
+    // A phone asks. It writes the experts into the text, one of them with the name of its own language.
+    let text = "Hi @Ann, ask @研究员 what Annabel@Annabel.org and @Ann say";
+    let selection = json!({"version": 1,
+        "selected_experts": [{"agent_id": ann, "agent_revision": 3, "participant_id": null}, {"agent_id": editor, "agent_revision": 1}],
+        "expert_mentions": {"version": 1, "segments": [{"text": "Hi "}, {"text": "@Ann", "agent_id": ann}, {"text": ", ask "}, {"text": "@研究员", "agent_id": editor}]}});
+    app.phone_turn("phone-chat", &route, text, json!({"system_blocks": [{"id": "nola.main-expert-selection", "text": selection.to_string()}]})).unwrap();
+    let question = asked("phone-chat");
+    let pieces: Vec<_> = question["expert_mentions"]["segments"].as_array().unwrap_or_else(|| panic!("{question}")).iter()
+        .map(|piece| (piece["text"].as_str().unwrap(), piece["agent_id"].as_str())).collect();
+    assert_eq!(pieces, [("Hi ", None), ("@Ann", Some(&*ann)), (", ask ", None), ("@研究员", Some(editor)),
+        (" what Annabel@Annabel.org and ", None), ("@Ann", Some(&*ann)), (" say", None)]);
+    assert_eq!(question["expert_mentions"]["selected_experts"][0], json!({"agent_id": ann, "agent_revision": 3}));
+    let on_web = app.web(Method::GET, "/api/chat/conversations/phone-chat/messages", Value::Null);
+    let chips = on_web["messages"].as_array().unwrap_or_else(|| panic!("{on_web}")).iter().find(|m| m["role"] == "user").unwrap()["expertMentions"].clone();
+    assert_eq!((&chips[0]["name"], &chips[1]["name"]), (&json!("Ann"), &json!("研究员")), "{chips}");
+
+    // Nobody is named, so nothing is added.
+    app.phone_turn("phone-chat", &route, "Only me and ann@example.com", Value::Null).unwrap();
+    assert_eq!(asked("phone-chat")["expert_mentions"], Value::Null);
+}
+
 /// A phone only names the model. Its address, its limits, its sampling and how much it thinks come from Core, as do the
 /// choices of the chat. The level that is set for a model is the same on every page that shows it.
 #[test]

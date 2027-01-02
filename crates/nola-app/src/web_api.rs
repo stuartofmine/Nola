@@ -1109,6 +1109,11 @@ fn project_events(
                 for key in ["expertMentions", "parts"] {
                     if let Some(arr) = ev.payload.get(key).filter(|v| v.is_array()) { entry[key] = arr.clone(); }
                 }
+                if let Some(named) = entry["expertMentions"].as_array()
+                    .and_then(|experts| crate::question_experts::in_text(entry["content"].as_str()?, experts))
+                {
+                    entry["expert_mentions"] = named;
+                }
                 messages.push(entry);
             }
             "messaging_outbound" => {

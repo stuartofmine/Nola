@@ -316,6 +316,7 @@ struct ParsedTurnRequest {
     persist_user_message: bool,
     queued_message_id: Option<String>,
     question: crate::conversation_resources::NativeQuestion,
+    experts: Vec<Value>,
     attachments: Vec<Value>,
     plan_mode: Option<bool>,
     prompt: String,
@@ -361,7 +362,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
 
     let (is_local_host_model, has_connection, route) = parse_route_config(store, &conversation_id, obj.get("route"))?;
     let mobile_safe_builtins = obj.bool_any(&["mobile_safe_builtins"]).unwrap_or(false);
-    let mut frozen_system_blocks = Vec::new();
+    let (mut frozen_system_blocks, mut experts) = (Vec::new(), Vec::new());
     if mobile_safe_builtins { frozen_system_blocks.push(crate::config::phone_system_block(route.context_window)); }
     if let Some(sys) = obj.str_non_empty(&["system_prompt"]) {
         frozen_system_blocks.push(FrozenSystemBlock { id: "system_prompt".into(), text: sys.to_string() });
@@ -371,8 +372,8 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         let id = block.str_non_empty(&["id"]).map(ToString::to_string).unwrap_or_else(|| format!("block_{idx}"));
         if id == "nola.main-expert-selection" {
             let selection: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-            let selected = selection.arr_any(&["selected_experts"]).map(Vec::as_slice).unwrap_or_default();
-            frozen_system_blocks.extend(crate::turn_context::expert_blocks(store, selected.iter(), "", false)?);
+            experts = crate::question_experts::named(store, &selection, obj.str_non_empty(&["locale"]));
+            frozen_system_blocks.extend(crate::turn_context::expert_blocks(store, experts.iter(), "", false)?);
         } else {
             // A page that a schedule reads can be longer than the whole window.
             let most = if route.context_window == 0 { usize::MAX } else { route.context_window / 4 };
@@ -411,7 +412,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         persist_user_message: automation_lease.is_some() || obj.bool_any(&["persist_user_message"]).unwrap_or(publish_live_journal),
         queued_message_id: obj.get("queued_message_id").filter(|v| !v.is_null())
             .map(|id| id.as_str().unwrap_or_default().to_owned()),
-        question: crate::conversation_resources::NativeQuestion::read(req),
+        question: crate::conversation_resources::NativeQuestion::read(req), experts,
         attachments, plan_mode, prompt, media, frozen_system_blocks,
         is_local_host_model, has_connection, route, device_tools, disable_builtin_tools,
         mobile_safe_builtins,
@@ -785,6 +786,7 @@ fn run_agent_turn_worker(
             &req.conversation_id, &mut event, &req.attachments, &req.media,
         );
         req.question.annotate(&mut event);
+        if !req.experts.is_empty() { event["expertMentions"] = json!(req.experts); }
         if let Err(error) = store.with_write_tx(|tx| {
             if tx.conversation_deleted(&req.conversation_id)? {
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
