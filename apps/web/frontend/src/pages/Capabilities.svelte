@@ -726,7 +726,6 @@
     .capability-badge-icon { flex: none; opacity: 0.78; }
     .capability-row { display: grid; grid-template-rows: 1fr auto; min-width: 0; }
     @media (pointer: coarse), (max-width: 760px) {
-        .capabilities-toolbar > .tabs button,
         .capability-switch { min-height: 44px; }
         .capability-editor { --control-hit-size: 44px; }
         .editor-fields textarea, .editor-fields input:not([type="checkbox"]) { font-size: 1rem; }

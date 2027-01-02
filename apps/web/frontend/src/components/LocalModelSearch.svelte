@@ -339,7 +339,7 @@
 
     {#if results}
         {#if results.length}
-            <p class="context-target">{t($locale, 'local.contextTarget', {tokens: targetContextTokens.toLocaleString($locale)})}</p>
+            <p class="context-target">{t($locale, 'local.contextTarget', {tokens: contextSize(targetContextTokens)})}</p>
             <ul class="candidate-list">
                 {#each results as candidate (candidateKey(candidate))}
                     {@const key = candidateKey(candidate)}

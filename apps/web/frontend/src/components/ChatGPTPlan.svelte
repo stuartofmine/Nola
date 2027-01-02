@@ -198,7 +198,7 @@
     .plan-models { padding: 0 16px 8px; }
     .plan-toolbar { display: flex; align-items: center; gap: 8px; padding-block: 8px; border-top: 1px solid var(--hairline); } .plan-toolbar h3 { flex: 1; margin: 0; font-size: var(--text-panel); font-weight: 600; }
     .plan-toolbar button { min-height: max(30px, var(--control-hit-size)); padding: 3px 12px; border-radius: var(--button-radius); font-size: var(--text-button); }
-    .plan-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; } .plan-actions > * { min-height: var(--control-hit-size); white-space: normal; text-decoration: none; }
+    .plan-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 60%; } .plan-actions > * { min-height: var(--control-hit-size); white-space: normal; text-decoration: none; }
     .plan-error { margin: 0; padding: 0 16px 14px; color: var(--danger); overflow-wrap: anywhere; }
-    @container (max-width: 480px) { .provider-row:is(div) { flex-wrap: wrap; } .plan-actions { flex: 1 1 100%; justify-content: flex-start; padding-inline-start: 49px; } }
+    @container (max-width: 480px) { .provider-row:is(div) { flex-wrap: wrap; } .plan-actions { flex: 1 1 100%; max-width: 100%; justify-content: flex-start; padding-inline-start: 49px; } }
 </style>

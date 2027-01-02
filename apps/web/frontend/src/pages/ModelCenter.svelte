@@ -1279,7 +1279,7 @@
     .external-agent-card > .row-list { margin-block: -6px -10px; border-top: 1px solid var(--row-divider); }
     .external-agent-card > .row-list > li { font-size: var(--text-panel); row-gap: 0; }
     .agent-row {
-        display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: 32px; padding: 0;
+        display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: 44px; margin-block: -6px; padding: 0;
         border: 0; background: transparent; box-shadow: none; color: var(--content); font-size: inherit; font-weight: 400; text-align: start;
     }
     .agent-row-value { flex: 1; min-width: 0; text-align: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }

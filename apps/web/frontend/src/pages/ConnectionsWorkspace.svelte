@@ -1312,7 +1312,7 @@
     .status-dot.online { background: var(--success); }
     .status-dot.warn { background: var(--warning, #d97706); }
     .account-email { font-size: 0.8125rem; color: var(--content-muted); }
-    .compact-btn { min-height: 34px; padding: 6px 12px; font-size: 0.8125rem; }
+    .compact-btn { min-height: var(--control-hit-size); padding: 6px 12px; font-size: 0.8125rem; }
     .traffic-meter { display: flex; flex-direction: column; gap: 6px; }
     .traffic-head {
         display: flex;
@@ -1523,18 +1523,9 @@
     }
     .session-actions button.danger:not(:disabled):active { background: var(--danger-active-bg); }
     @container (max-width: 640px) {
-        nav { padding: 9px 12px; }
-        nav .tabs { width: 100%; border-radius: var(--panel-radius); }
-        .body { padding: 16px 12px; gap: 16px; }
-        nav .tabs button {
-            min-height: 58px;
-            flex: 1 1 0;
-            flex-direction: column;
-            gap: 4px;
-            padding: 7px 5px;
-            border-radius: var(--field-radius);
-        }
-        nav .compact { display: block; font-size: 0.8125rem; line-height: 1.25; }
+        .body { gap: 16px; }
+        nav .tabs button svg { display: none; }
+        nav .compact { display: inline; }
         nav .label { display: none; }
         .direction-heading { gap: 8px; font-size: 0.9375rem; }
         .direction-heading > span { gap: 5px; padding: 4px 9px; font-size: 0.875rem; }
@@ -1560,7 +1551,6 @@
             color: var(--content-muted); font-size: .8125rem; font-weight: 550; text-wrap: balance;
         }
         .standalone nav .tabs button[aria-pressed='true'] { color: var(--content); }
-        .standalone nav .tabs button svg { display: none; }
         .standalone nav .compact { display: inline; }
         .standalone nav .label { display: none; }
         .standalone .body { padding: 16px var(--mobile-gutter, 16px); gap: 16px; }
