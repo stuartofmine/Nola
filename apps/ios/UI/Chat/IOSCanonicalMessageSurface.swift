@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
+import UIKit
 
 /// A canonical Part anchor shared by ordinary and expert messages. The owning
 /// manager resolves the real source Host; this view never borrows a parent owner.

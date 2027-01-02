@@ -462,9 +462,6 @@
 "chat.composer.attach_files" = "ファイルを添付";
 "chat.composer.remove_attachment" = "添付ファイルを削除";
 "chat.composer.stop_generation" = "生成を停止";
-"prompt.response_style.professional" = "プロフェッショナル";
-"prompt.response_style.casual" = "カジュアル";
-"prompt.response_style.playful" = "遊び心";
 "autogen.DataSources.33b55947" = "数据源统计";
 "autogen.HealthDataSource.5609f5e3" = "平均歩数が低めです。健康を維持するために日常の活動量を増やしましょう。1日あたり7,000〜10,000歩を目安にしてください。食後の散歩や階段の利用、少し遠くに駐車するなどで歩数を増やせます。";
 "autogen.HealthDataSource.f4335811" = "歩数：平均 %d 歩/日";
@@ -558,18 +555,6 @@
 "autogen.DataSourcePermissionManager.93633305" = "制限あり";
 "autogen.DataSourcePermissionManager.beff4a1c" = "利用不可";
 "autogen.DataSourcePermissionManager.30b06e2f" = "このデバイスは HealthKit をサポートしていません";
-"autogen.PromptTemplateService.bee8164c" = "日付範囲（例：2025-11-11 から 2025-11-18）";
-"autogen.PromptTemplateService.f29b6953" = "イベント一覧（JSON 形式）";
-"autogen.PromptTemplateService.7864544e" = "期待される返却項目数";
-"autogen.PromptTemplateService.ccea14b5" = "ユーザー設定（JSON）";
-"autogen.PromptTemplateService.ce9829e6" = "追加コンテキスト（RAG 検索結果）";
-"autogen.PromptTemplateService.ccb412b9" = "プロンプトを生成";
-"autogen.PromptTemplateService.db4dd68f" = "テンプレートの内容が空です";
-"autogen.PromptTemplateService.5a6d1c7f" = "テンプレートが長すぎます（10000文字を超えています）";
-"autogen.PromptTemplateService.dddd7bf6" = "誕生日リマインダ用テンプレート";
-"autogen.PromptTemplateService.9c2f12d3" = "誕生日リマインダ専用テンプレート";
-"autogen.PromptTemplateService.1f17e67f" = "タスクテンプレート";
-"autogen.PromptTemplateService.a85c7a56" = "タスク優先度ソートテンプレート";
 "autogen.Scheduler.abcf95e0" = "后台任务处理程序未设置（Scheduler 尚未初始化，BGTask 回调将被丢弃）";
 "autogen.Scheduler.e74c7118" = "后台处理任务处理程序未设置（Scheduler 尚未初始化，BGTask 回调将被丢弃）";
 "autogen.Scheduler.0f36e286" = "后台任务注册成功";
@@ -623,10 +608,6 @@
 "autogen.Scheduler.1876ea54" = "定時 URL レポートの生成に失敗しました";
 "autogen.Scheduler.7b6411d9" = "定期データソース分析（プレースホルダ、将来的に実装予定）";
 
-"autogen.PromptTemplateService.summary_name" = "要約テンプレート";
-"autogen.PromptTemplateService.summary_description" = "テキスト/コンテンツの要約用テンプレート";
-"autogen.PromptTemplateService.reminder_name" = "リマインダーテンプレート";
-"autogen.PromptTemplateService.reminder_description" = "イベントから通知/リマインダーを生成するテンプレート";
 
 /* Chat localization fallback entries (pending native ja translation) */
 "chat.context.sources.disabled" = "無効";
@@ -685,7 +666,6 @@
 "chat.more_settings.model_output.footer" = "詳細な既定値は選択したモデルに保存され、そのモデルを使うすべての会話に適用されます。";
 "chat.more_settings.model_output.header" = "モデルと出力";
 "chat.more_settings.model.not_selected" = "モデルが選択されていません";
-"chat.more_settings.response_style" = "対応スタイル";
 "chat.more_settings.skills.host_managed" = "ホストから提供されています。Mac のスキルライブラリで管理してください。";
 "chat.more_settings.temperature.hint" = "値を高くすると創造性が高まります。値を低くすると安定性が向上します。";
 "chat.more_settings.title" = "その他の設定";
@@ -694,8 +674,6 @@
 "chat.suggest.schedule" = "予定と優先事項から今日を計画する";
 "chat.suggest.translate" = "アップロードしたファイルの事実と影響を分析する";
 
-"model.parameters.response_style" = "対応スタイル";
-"model.parameters.response_style.hint" = "選択した応答スタイルのプロンプトのみがシステム プロンプトに挿入されます。会話ごとに切り替えることもできます。";
 "model.parameters.seed.optional" = "シード (オプション)";
 "model.parameters.stop_sequences" = "停止シーケンス (1 行に 1 つ)";
 "model.parameters.stop_sequences.hint" = "シードと停止シーケンスは、モデルとプロトコルの両方が対応している場合のみ入力してください。";
@@ -797,6 +775,7 @@
 "model.center.use" = "使用";
 "model.parameters.behavior" = "繰り返しとペナルティ";
 "model.parameters.cloud_title" = "クラウドモデルのパラメータ";
+"model.parameters.custom_system_prompt" = "カスタムシステムプロンプト";
 "model.parameters.custom_system_prompt.hint" = "任意: 組み込み system prompt の後に追加されます。出力形式、トーン、優先順位など安定した長期設定に使います。";
 "model.parameters.frequency_penalty" = "頻度ペナルティ";
 "model.parameters.limits" = "コンテキストと出力";
@@ -982,7 +961,6 @@
 "chat.host_pairing.forget.confirm.message" = "この端末のペアリング情報とアクセストークンを削除します。会話は残ります。再度接続するにはペアリングが必要です。";
 
 "chat.scope.current_conversation" = "この会話";
-"chat.scope.across_conversations" = "会話をまたいで";
 
 // MARK: - First-run guide v2
 "onboarding.guide.runtime.auto" = "モデル接続";
@@ -1037,9 +1015,6 @@
 /* macOS 拡張センター */
 
 /* Chat Skill and MCP deletion */
-"chat.context.delete" = "削除";
-"chat.context.skills.delete_title" = "この Skill を削除しますか？";
-"chat.context.skills.delete_message" = "今後の会話には挿入されなくなります。";
 
 /* macOS extension detail and Chrome manager */
 
@@ -1059,7 +1034,6 @@
 "Pause" = "一時停止";
 "Resume" = "再開";
 "Logs Paused" = "ログを一時停止中";
-"Detailed" = "詳細";
 "%lld entries" = "%lld 件";
 "Level" = "レベル";
 "All" = "すべて";
@@ -1368,7 +1342,6 @@
 "chat.host_pairing.verified" = "確認済み";
 "chat.host_pairing.unverified" = "未確認";
 "chat.more_settings.scope.current" = "コンテキストと記憶";
-"chat.more_settings.conversation.header" = "この会話";
 
 "chat.permission.validity.choice" = "今回のみ、またはこの会話中";
 
@@ -1418,7 +1391,6 @@
 "chat.context.notes_changed_elsewhere" = "このテキストは別の場所でも変更されました。あなたの内容はここに残っています。";
 "chat.context.notes_use_mine" = "自分の内容を使う";
 "chat.context.notes_see_other" = "もう一方の内容を見る";
-"chat.more_settings.immediate_changes" = "このページの変更はすぐに反映されます。モデルのパラメータは専用の保存操作で保存します。";
 "chat.context.knowledge.draft_footer" = "この会話の事実、決定、制約、未解決事項を保持します。保存を選んで変更を適用してください。";
 "scheduled_actions.history.unavailable" = "実行履歴を利用できません。ローカルストレージの準備ができたら再試行してください。";
 "personal.intelligence.clear.failed" = "学習データを消去できませんでした。ローカルストレージの準備ができたら再試行してください。";
@@ -1486,9 +1458,6 @@
 "The result is still unconfirmed. Refresh before trying again." = "結果を確認できていません。再試行する前に更新してください。";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "リクエスト %@ は受理されましたが、結果は未確認です。再送信する前に更新してください。";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "操作は %@ の新しいリビジョンと競合しました（想定 %llu、現在 %llu）。";
-"chat.context.auxiliary.refresh_unavailable" = "ローカル状態を読み込みました。現在のモデルアダプターでは元の補助呼び出し元を更新できません。";
-"chat.context.auxiliary.refresh_report" = "補助呼び出し元：更新済み %d、未確認 %d、別のホストのためスキップ %d、失敗 %d。";
-"chat.context.auxiliary.refresh_more" = "ほかにも呼び出し元があります。再読み込みすると次のバッチを更新します。";
 "Some attachments could not be restored. Please attach them again." = "一部の添付ファイルを復元できませんでした。もう一度添付してください。";
 "This draft changed in another window. Your local edits are kept; copy them before reopening the draft." = "この下書きは別のウインドウで変更されました。ローカルの編集内容は保持されています。下書きを開き直す前にコピーしてください。";
 "This draft was deleted or submitted in another window. Your local edits are kept but cannot overwrite it." = "この下書きは別のウインドウで削除または送信されました。ローカルの編集内容は保持されていますが、上書きはできません。";
@@ -1511,7 +1480,6 @@
 "Responses" = "応答";
 "The mentioned assistant is unavailable. Remove or replace the mention." = "指定したアシスタントは利用できません。メンションを削除するか置き換えてください。";
 "Unknown startup error" = "不明な起動エラー";
-"chat.context.compact.completed" = "コンテキストの整理が完了しました。";
 "chat.context.host.compacted" = "コンテキストを圧縮しました。";
 "chat.context.host.no_history" = "容量を削減できなかったため、会話をそのまま保持しました。";
 "chat.context.host.unconfirmed" = "Hostのコンテキスト整理を確認できませんでした。再試行する前にHostの状態を再読み込みしてください。";
@@ -1555,11 +1523,6 @@
 
 /* Conversation settings labels and host status */
 "chat.more_settings.permission_mode" = "権限モード";
-"chat.more_settings.scope.intelligence" = "パーソナルインテリジェンス";
-"chat.more_settings.scope.skills" = "スキルライブラリ";
-"chat.more_settings.intelligence.header" = "インテリジェンスと知識";
-"chat.more_settings.intelligence.footer" = "パーソナルインテリジェンスは会話をまたいで学習します。スキルはアプリ全体で再利用できる機能です。";
-"chat.more_settings.scope.global" = "アプリ全体の設定";
 "chat.more_settings.model_output.advanced" = "モデルの詳細デフォルト設定";
 "chat.more_settings.computer_use.title" = "コンピュータ操作ホスト";
 "chat.more_settings.computer_use.capacity" = "デスクトップツール";
@@ -1620,7 +1583,6 @@
 "experts.savedModelUnavailable" = "保存済みモデル（利用不可）";
 
 
-"experts.templateUnavailable" = "選択したテンプレートを読み取れません。";
 
 "work.tools.title" = "現在の作業";
 
@@ -1742,12 +1704,6 @@
 "information.sources.detail" = "文書、接続、アクセスポリシー";
 "model.execution.reasoning" = "推論の要約";
 "personal.intelligence.memories.load_more" = "記憶をさらに読み込む";
-"prompt.templates.error.catalog" = "テンプレート一覧に競合する識別情報があります。";
-"prompt.templates.error.definition" = "このテンプレートは指示として使用できません。";
-"prompt.templates.error.denied" = "このテンプレートを読み取る権限がありません。";
-"prompt.templates.error.identity" = "このテンプレートには有効なアクセス識別情報がありません。";
-"prompt.templates.error.missing" = "選択したテンプレートは利用できません。利用可能なテンプレートを選択してください。";
-"prompt.templates.error.unavailable" = "テンプレート一覧を読み取れませんでした。";
 "Task conversation · Read only" = "タスクの会話 · 読み取り専用";
 "Load earlier messages" = "以前のメッセージを読み込む";
 "Task instructions" = "タスクの指示";
@@ -1777,8 +1733,7 @@
 "navigation.library" = "資料";
 "chat.history.draft" = "下書き";
 
-"chat.search.loaded.title" = "この会話を検索";
-"chat.search.loaded.scope" = "この端末で現在読み込まれているメッセージを検索します。";
+"chat.search.title" = "この会話を検索";
 
 "mcp.mobile.http_execution" = "承認後、この端末から HTTP 経由でツールを呼び出し、結果を選択中のモデルに送ります。プロセスの起動が必要なサーバーは接続先のパソコンで実行します。";
 
@@ -1816,7 +1771,6 @@
 
 "model.action.resume" = "ダウンロードを再開";
 
-"chat.context.cannot_fit.recovery" = "このモデルのコンテキストウィンドウが不足しています。モデルメニューで、より大きなコンテキストウィンドウのモデルを選んで再試行してください。元の会話は保持されています。";
 "onboarding.guide.action.later" = "今はスキップ";
 
 "settings.navigation.general" = "一般";
@@ -1945,7 +1899,6 @@
 "Icon could not be rendered" = "アイコンを描画できませんでした";
 
 "model.center.selection_error.title" = "モデルを選択できませんでした";
-"prompt.templates.copy_name" = "%@（コピー）";
 "chat.message.share" = "共有";
 "chat.permission.add_guidance" = "指示を追加";
 "chat.permission.details" = "詳細";
@@ -1977,15 +1930,6 @@
 "chat.context.diagnostics.header" = "診断";
 "chat.context.usage.empty" = "コンテキストの使用統計はまだありません。";
 "chat.context.usage.header" = "コンテキスト使用量";
-"chat.context.usage.footer" = "古いメッセージをセッションメモリに要約します。元の履歴は端末に残ります。";
-"chat.context.search.placeholder" = "圧縮前の記録をキーワードで検索";
-"chat.context.search.action" = "検索";
-"chat.context.search.empty" = "検索結果はまだありません。";
-"chat.context.search.score_prefix" = "スコア";
-"chat.context.search.header" = "元の記録を検索";
-"chat.context.search.footer" = "圧縮時の記録やアーカイブ済みメッセージを検索します。検索結果はモデルのコンテキストには自動追加されません。";
-"chat.context.session.header" = "セッションメモリ";
-"chat.context.session.footer" = "この会話に限り、タスクの段階と一時的な条件を記録します。";
 "chat.context.knowledge.header" = "会話のナレッジ";
 "chat.context.wiki.header" = "会話の Wiki";
 "chat.context.wiki.footer" = "この会話の用語、構成、人物、手順、参考資料を Markdown で記録できます。";
@@ -1993,22 +1937,10 @@
 "chat.context.long_term.footer" = "変わりにくい事実やプロジェクトの規約、長期的な背景を会話をまたいで保持します。";
 "chat.context.preferences.header" = "ユーザー設定（全会話）";
 "chat.context.preferences.footer" = "回答の口調、やり取りの好み、意思決定の傾向を記録します。";
-"chat.context.memory.save" = "長期メモリとユーザー設定を保存";
-"chat.context.compact.run" = "今すぐ圧縮";
-"chat.context.reload" = "コンテキストの状態を再読み込み";
-"chat.context.compact.header" = "コンテキストを圧縮";
 "chat.context.compact.footer" = "古いメッセージを要約してトークンを節約します。元の履歴は端末に保持されます。";
 "chat.context.mcp.header" = "MCP の機能";
-"chat.context.skills.library" = "スキルライブラリ";
-"chat.context.skills.library.footer" = "スキルは再利用できる作業手順です。有効にすると以降の会話で使え、チャットから直接呼び出せます。";
-"chat.context.skills.enabled_count" = "件が有効";
-"chat.context.skills.total_count" = "件のスキル";
-"chat.context.skills.header" = "スキル";
-"chat.context.skills.new_skill_name" = "新しいスキル";
 "chat.context.skills.new_skill_description" = "このスキルを使う場面を説明してください。";
-"chat.context.skills.template_created" = "テンプレートからスキルを作成しました。";
 "chat.context.skills.create_template" = "スキルを作成";
-"chat.context.skills.footer" = "端末のスキルは編集・削除できます。ホストのスキルは接続先で管理します。有効なスキルは他の会話でも利用できます。";
 "chat.context.documents.empty" = "アップロードされたドキュメントはまだありません。";
 "chat.context.documents.upload" = "ドキュメントをアップロード";
 "chat.context.documents.header" = "ユーザードキュメント";
@@ -2016,7 +1948,6 @@
 "chat.context.pane.overview" = "概要";
 "chat.context.pane.knowledge" = "ナレッジ";
 "chat.context.pane.tools" = "ツール";
-"chat.context.skills.sheet_subtitle" = "用途ごとにスキルを整理できます。有効にしたスキルは以降の会話で利用できます。";
 "chat.context.cache.disabled" = "無効";
 "chat.context.cache.invalid" = "無効な識別子";
 "chat.context.cache.first_request" = "初回リクエスト";
@@ -2031,34 +1962,9 @@
 "chat.context.unit.characters" = "文字";
 "chat.context.skills.empty_title" = "スキルはまだありません";
 "chat.context.skills.empty" = "スキルを作成または読み込んで、作業手順を再利用できます。";
-"chat.context.skills.local" = "この端末";
-"chat.context.skills.host" = "ホスト";
-"chat.context.skills.local_editable" = "この端末に保存され、編集できます";
-"chat.context.skills.name" = "スキル名";
-"chat.context.skills.description" = "説明：このスキルを使う場面";
-"chat.context.skills.identity" = "名前と用途";
-"chat.context.skills.instructions" = "スキルの指示";
-"chat.context.skills.use" = "会話で使う";
-"chat.context.skills.copied" = "呼び出し文をコピーしました";
-"chat.context.copy" = "呼び出し文をコピー";
-"chat.context.skills.host_managed" = "接続先ホストが提供・管理します";
-"chat.context.skills.purpose" = "使う場面";
-"chat.context.skills.category.documents" = "文書と表計算";
-"chat.context.skills.category.data" = "データ分析";
-"chat.context.skills.category.design" = "デザインと制作";
-"chat.context.skills.category.communication" = "コミュニケーション";
-"chat.context.skills.category.automation" = "計画と自動化";
-"chat.context.skills.category.research" = "知識と調査";
-"chat.context.skills.category.workspace" = "ワークスペースとコード";
-"chat.context.skills.category.custom" = "その他";
 "chat.context.mcp.default_name" = "MCP サーバー";
-"chat.context.skills.untitled" = "無題のスキル";
-"chat.context.skills.enabled_desc" = "有効。以降の会話で利用できます";
-"chat.context.skills.disabled_desc" = "無効。コンテキストを消費しません";
 "chat.context.skills.host.enabled" = "ホストで有効";
 "chat.context.use" = "使う";
-"chat.context.skills.invocation.default_name" = "スキル";
-"chat.context.skills.invocation.format" = "「%@」スキルを使用：";
 "chat.attachments.limited_extraction" = "添付した %d 件のファイルではテキストの一部のみを抽出できました。";
 "chat.task.state.queued" = "待機列に追加済み";
 "chat.task.state.running" = "実行中";
@@ -2067,7 +1973,6 @@
 "chat.task.state.completed" = "完了";
 "chat.task.state.failed" = "失敗";
 "chat.task.state.cancelled" = "キャンセル済み";
-"chat.context.skills.template.body" = "# スキル：新しいスキル\n\n## 使う場面\nこのスキルを使う具体的な状況を説明します。\n\n## 手順\n1. ユーザーの目的を明確にする。\n2. 関連する情報を確認する。\n3. 簡潔で実行に移せる結果を示す。\n\n## 回答の形式\n- 内容を整理する。\n- 前提とリスクを明示する。";
 "chat.v2.question.placeholder" = "回答を入力…";
 "chat.v2.question.submit" = "送信";
 "chat.v2.question.skip" = "スキップ";
@@ -2300,8 +2205,6 @@
 "chat.execution.stage.delegating.group" = "サブタスク委任";
 "chat.execution.stage.analyzing.group" = "分析・計画";
 "chat.execution.stage.working.group" = "アクション";
-"chat.more_settings.permissions_and_data.hint" = "グローバル信頼レベル、PIIマスキング、ツールポリシー、保存済みルールを管理します。";
-"chat.more_settings.global.header" = "セキュリティとグローバル設定";
 "chat.execution.stage.reading.active" = "ファイルを読み込み中…";
 "chat.execution.stage.reading.group" = "読み込み";
 "chat.execution.stage.searching.active" = "コードベースを検索中…";
@@ -2456,8 +2359,6 @@
 "context.field.memory_record" = "メモリレコード";
 "context.field.skill_named" = "スキル: %@";
 "context.field.document_named" = "ドキュメント: %@";
-"context.search.source.compact_snapshot" = "圧縮スナップショット";
-"context.search.source.archived_message" = "折りたたみ済みメッセージ";
 "permission.error.denied" = "%@ の権限が拒否されました";
 "permission.error.request_failed" = "%@ の権限リクエストに失敗しました: %@";
 "health.workout.inactivity_reminder" = "%d 日間運動していません。健康維持のため、週に少なくとも 150 分の中強度の有酸素運動をおすすめします。";

@@ -20,7 +20,6 @@ public final class DataManager {
     private let logger: Logger
     private let localJSONStorage: LocalJSONStorage?
     private var applicationRuntime: IOSApplicationRuntime?
-    private var promptTemplates: PromptTemplateService?
     
     public init(logger: Logger, localJSONStorage: LocalJSONStorage? = nil) {
         self.logger = logger
@@ -28,12 +27,9 @@ public final class DataManager {
     }
 
     func attachCanonicalServices(
-        applicationRuntime: IOSApplicationRuntime,
-        conversationStore _: ConversationStore?,
-        promptTemplates: PromptTemplateService?
+        applicationRuntime: IOSApplicationRuntime
     ) {
         self.applicationRuntime = applicationRuntime
-        self.promptTemplates = promptTemplates
     }
     
     // MARK: - Export Data
@@ -45,12 +41,11 @@ public final class DataManager {
 
     @MainActor
     func prepareExport() async -> Export? {
-        let templates = promptTemplates?.templates.filter { !$0.isBuiltIn }
         let runtime = applicationRuntime
         let storage = localJSONStorage
         let logger = self.logger
         return await Task.detached(priority: .userInitiated) {
-            Self.buildExportData(logger: logger, runtime: runtime, storage: storage, templates: templates)
+            Self.buildExportData(logger: logger, runtime: runtime, storage: storage)
         }.value
     }
 
@@ -60,18 +55,15 @@ public final class DataManager {
     }
 
     public func exportData() -> Data? {
-        Self.buildExportData(logger: logger, runtime: applicationRuntime, storage: localJSONStorage,
-                             templates: promptTemplates?.templates.filter { !$0.isBuiltIn })?.data
+        Self.buildExportData(logger: logger, runtime: applicationRuntime, storage: localJSONStorage)?.data
     }
 
     private nonisolated static func buildExportData(
-        logger: Logger, runtime: IOSApplicationRuntime?, storage: LocalJSONStorage?, templates: [PromptTemplate]?
+        logger: Logger, runtime: IOSApplicationRuntime?, storage: LocalJSONStorage?
     ) -> Export? {
         var issues: [String: String] = [:]
         var totals: [String: Int] = [:]
         var counts: [String: Int] = [:]
-        let customTemplates = templates ?? []
-        if templates == nil { issues["promptTemplates"] = "unavailable" }
         var scheduledActionRuns: [LocalJSONStorage.ScheduledActionRunRecord] = []
         do {
             guard let storage else { throw IOSApplicationRuntimeError.applicationUnavailable }
@@ -242,26 +234,15 @@ public final class DataManager {
                 issues["mcpServers"] = "read_failed"
                 logger.log(.warn, "DataManager", "Failed to export canonical MCP servers", metadata: ["error": error.localizedDescription])
             }
-        } else {
-            for key in ["urlDataSources", "conversations", "memories", "skills", "mcpServers"] {
-                issues[key] = "unavailable"
-            }
-        }
 
-        if !customTemplates.isEmpty {
-            exportData["promptTemplates"] = customTemplates.map { template -> [String: Any] in
-                var dict: [String: Any] = [
-                    "id": template.id.uuidString,
-                    "name": template.name,
-                    "description": template.description,
-                    "content": template.content,
-                    "createdAt": iso.string(from: template.createdAt),
-                    "updatedAt": iso.string(from: template.updatedAt)
-                ]
-                if let language = template.language {
-                    dict["language"] = language
-                }
-                return dict
+            // Instructions that earlier versions kept as templates.
+            do {
+                let saved = try runtime.productSetting(key: "prompt.templates").map { try JSONSerialization.jsonObject(with: Data($0.valueJSON.utf8)) }
+                if let templates = (saved as? [String: Any])?["customTemplates"] as? [[String: Any]], !templates.isEmpty { exportData["promptTemplates"] = templates }
+            } catch { issues["promptTemplates"] = "read_failed" }
+        } else {
+            for key in ["urlDataSources", "conversations", "memories", "skills", "mcpServers", "promptTemplates"] {
+                issues[key] = "unavailable"
             }
         }
 

@@ -1,26 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// File Overview:
-// - Purpose: Implements ContextManager logic in the iOS service layer.
-// - Interfaces:
-//   - PromptSegment
-//   - UserMCPServer
-//   - UserUploadedContextItem
-//   - ChatMemoryProfile
-//   - ChatMemoryProfileStoreError
-//   - ChatMemoryProfileStore
-//   - CanonicalChatMemoryProfileStore
-//   - ConversationContextUsage
-// - APIs:
-//   - none
-//
-//
-//  ContextManager.swift
-//  Nola
-//
-
+// The memories, documents, Skills and MCP servers of this person, as the pages of the app edit them. Core keeps them.
 import Foundation
-
-nonisolated public struct PromptSegment { public let role, content: String }
 
 nonisolated public struct UserMCPServer: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
@@ -53,6 +33,60 @@ nonisolated public struct UserUploadedContextItem: Codable, Equatable, Identifia
                 version: String? = nil, requiredTools: [String]? = nil, validationSteps: [String]? = nil, packageReference: String? = nil) {
         self.id = id; self.name = name; self.content = content; self.description = description; self.enabled = enabled
         self.version = version; self.requiredTools = requiredTools; self.validationSteps = validationSteps; self.packageReference = packageReference
+    }
+}
+
+nonisolated public struct CoreMemoryOwner: Codable, Equatable, Sendable {
+    public let kind: String
+    public let profileID: String
+    public let workspaceID: String?
+    public let conversationID: String?
+    public let turnID: String?
+
+    public static let localProfile = CoreMemoryOwner(kind: "profile", profileID: "local", workspaceID: nil, conversationID: nil, turnID: nil)
+
+    public init(kind: String, profileID: String, workspaceID: String? = nil, conversationID: String? = nil, turnID: String? = nil) {
+        self.kind = kind
+        self.profileID = profileID
+        self.workspaceID = workspaceID
+        self.conversationID = conversationID
+        self.turnID = turnID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case profileID = "profile_id"
+        case id
+        case workspaceID = "workspace_id"
+        case conversationID = "conversation_id"
+        case turnID = "turn_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try container.decode(String.self, forKey: .kind)
+        if let profileID = try container.decodeIfPresent(String.self, forKey: .profileID) {
+            self.profileID = profileID
+        } else if let legacyID = try container.decodeIfPresent(String.self, forKey: .id) {
+            self.profileID = legacyID
+        } else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.profileID,
+                DecodingError.Context(codingPath: container.codingPath, debugDescription: "Missing 'profile_id' or 'id' in CoreMemoryOwner")
+            )
+        }
+        self.workspaceID = try container.decodeIfPresent(String.self, forKey: .workspaceID)
+        self.conversationID = try container.decodeIfPresent(String.self, forKey: .conversationID)
+        self.turnID = try container.decodeIfPresent(String.self, forKey: .turnID)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(profileID, forKey: .profileID)
+        try container.encodeIfPresent(workspaceID, forKey: .workspaceID)
+        try container.encodeIfPresent(conversationID, forKey: .conversationID)
+        try container.encodeIfPresent(turnID, forKey: .turnID)
     }
 }
 
@@ -593,513 +627,4 @@ nonisolated public struct ConversationContextUsage {
     public var contextIsEstimated = false
     var contextWindowTokens: Int? = nil
     var coreBreakdown: IOSConversationProjectionV1.ContextBreakdown? = nil
-}
-
-nonisolated public struct ContextMemorySearchHit: Identifiable, Equatable, Sendable {
-    nonisolated public enum Source: String, Sendable { case sessionMemory = "session_memory", compactSnapshot = "compact_snapshot", archivedMessage = "archived_message" }
-    public var id: String { "\(source.rawValue)-\(referenceID)" }
-    public let source: Source
-    public let sourceLabel, preview, referenceID: String
-    public let score: Int
-    public let createdAt: Date?
-}
-
-public typealias ContextManager = DefaultContextManager
-
-public final class DefaultContextManager {
-    private let store: ConversationStore
-    private let profileStore: ChatMemoryProfileStore
-    // Optional LLM client; set by ServiceContainer after LLM is initialized
-    public var llmClient: LLMClient?
-    // Optional URL fetcher for conversation-scoped data sources (injected by ServiceContainer)
-    public var urlFetcher: URLFetcherService?
-    // Optional snapshot of other data sources (injected by ServiceContainer)
-    public var dataSources: [DataSource]?
-    // Optional local storage for scheduled-action run outputs (injected by ServiceContainer)
-    public var localJSONStorage: LocalJSONStorage?
-
-    init(store: ConversationStore, profileStore: ChatMemoryProfileStore) {
-        self.store = store
-        self.profileStore = profileStore
-    }
-
-    @discardableResult
-    public func saveUploadedDocuments(_ items: [UserUploadedContextItem], expected: ChatMemoryProfile) throws -> ChatMemoryProfile {
-        try profileStore.saveUploadedDocuments(items, expected: expected)
-    }
-
-    func recordPreparedDataSourceUsage(payload: CorePreparedOutboundPayload, conversationId: UUID, model: String?) {
-        urlFetcher?.recordUsage(sourceIDs: payload.usedDataSourceIDs.map(\.uuidString), conversationID: conversationId.uuidString, model: model)
-    }
-    
-    nonisolated private static func contextInput(
-        activeMessages: [ConversationMessage],
-        components: [AgentCoreContextComponent],
-        budget: AgentCoreContextPrepareBudget,
-        mode: AgentCoreContextPrepareMode,
-        existingSummary: String?
-    ) -> AgentCoreContextPrepareInput {
-        AgentCoreContextPrepareInput(messages: activeMessages.map {
-            AgentCoreContextPrepareMessage(id: $0.canonicalMessageID, role: $0.role.rawValue, content: $0.text,
-                ephemeral: $0.meta?["ephemeral"] == "true", nolaEphemeral: $0.meta?["_nola_ephemeral"] == "true")
-        }, platform: .ios, components: components,
-            budget: budget, mode: mode, existingSummary: existingSummary)
-    }
-
-    private func archivedMessageIDs(in conversation: Conversation) -> Set<String> {
-        Set(conversation.compactedMemoryEntries.flatMap(\.archivedMessageIDs))
-    }
-
-
-    private func uploadedItemsSummary(_ items: [UserUploadedContextItem]) -> String {
-        items
-            .filter { $0.enabled && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .map { item in
-                "## \(item.name)\n\(item.content.trimmingCharacters(in: .whitespacesAndNewlines))"
-            }
-            .joined(separator: "\n\n")
-    }
-
-    private func summarizeMaintenance(plan: IOSContextMaintenancePlan, conversation: Conversation,
-                                      store: LocalConversationStore) async throws -> String {
-        guard let client = llmClient, let archive = plan.output.archiveRequest,
-              let instructions = plan.instructions, let window = plan.input.budget.contextWindowTokens else {
-            throw ContextOutboundPreparationError.coreUnavailable
-        }
-        let captured=(client as? ModelService)?.captureAuxiliaryProvider()
-        var provider:LLMClient = captured?.provider ?? client
-        if let remote=provider as? WebAgentProvider {provider=try await remote.freezeAuxiliaryModel()}
-        let profile: IOSCanonicalModelProfile? = try conversation.selectedModelInfo.flatMap { selected in
-            let value = try store.executeRemoteJournalCommand(.object(["type": .string("model"), "command": .object(["type": .string("get_profile"), "id": .string(selected.id)])]))
-            return try AppleJSONCodec.decoder.decode(IOSCanonicalModelProfile?.self, from: AppleJSONCodec.encoder.encode(value))
-        }
-        if let physical = provider as? OpenAIProvider, let profile {
-            guard profile.modelName == physical.auxiliaryModelIdentity else { throw ContextOutboundPreparationError.coreUnavailable }
-        }
-        let frozenRevision = profile.map { UInt64(max(0, $0.revision)) } ?? captured?.revision ?? 0
-        func field(_ object: [String: AgentCoreJSONValue], _ key: String) -> String? {
-            if case .string(let value)? = object[key] { return value }; return nil
-        }
-        func step(_ value: [String: AgentCoreJSONValue]) throws -> [String: AgentCoreJSONValue] {
-            guard case .object(let result) = try store.executeRemoteJournalCommand(.object(["type": .string("step_compaction_summary"), "step": .object(value)])) else {
-                throw ContextOutboundPreparationError.coreUnavailable
-            }
-            return result
-        }
-        var source = try AppleJSONCodec.decoder.decode([AgentCoreJSONValue].self, from: AppleJSONCodec.encoder.encode(archive.messages))
-        if let previous = archive.existingSummary, !previous.isEmpty {
-            source.insert(.object(["role": .string("assistant"), "content": .string(previous)]), at: 0)
-        }
-        var stage: [String: AgentCoreJSONValue]
-        do {
-            stage = try step(["type": .string("start"), "messages": .array(source),
-                "context_window_tokens": .signedInteger(Int64(window)),
-                "output_tokens": .signedInteger(Int64(plan.output.metrics.reservedOutputTokens)),
-                "target_tokens": .signedInteger(Int64(archive.targetSummaryTokens)), "instructions": .string(instructions)])
-        } catch IOSApplicationRuntimeError.rejected {
-            // A pure plan can refuse an insufficient summary window. Nothing
-            // was sent to a model or committed; retain the original context.
-            throw ContextOutboundPreparationError.cannotFit
-        }
-        var correction = ""
-        var rewrites = 0
-        while true {
-            try Task.checkCancellation()
-            if provider is LocalProvider, let service=client as? ModelService,
-               service.captureAuxiliaryProvider().revision != captured?.revision {throw ContextOutboundPreparationError.coreUnavailable}
-            guard field(stage, "action") == "request", let state = stage["state"],
-                  case .array(let messages)? = stage["messages"],
-                  case .object(let system)? = messages.first,
-                  case .object(let user)? = messages.last,
-                  let systemText = field(system, "content"), let sourceText = field(user, "content"),
-                  let target = stage["target_tokens"] else { throw ContextOutboundPreparationError.coreUnavailable }
-            let input = ModelInput(dateRange: .init(start: "", end: ""), candidates: [], userPrefs: [
-                "purpose": "context_maintenance", "custom_system_prompt": systemText + correction,
-                "message": sourceText, "enable_thinking": "false"
-            ])
-            let invocation = LLMSummaryInvocation(ownerID: conversation.id.uuidString, configurationRevision:frozenRevision, provider: provider,
-                scope: .conversation(conversation.id), scenario: .contextSummary)
-            let receipt: LLMSummaryPhysicalReceipt
-            do {
-                receipt = try await store.bindAuxiliaryInvocation(invocation).generateReceipt(input: input, timeout: 30)
-            } catch {
-                let failure = (error as? LLMSummaryPhysicalFailure)?.underlying ?? error
-                if case NolaError.llm(.providerFailure(let code, _, _)) = failure, code == "context_length_exceeded" {
-                    stage = try step(["type": .string("split"), "state": state]); correction = ""; rewrites = 0; continue
-                }
-                throw error
-            }
-            try Task.checkCancellation()
-            let summary = receipt.output.explain ?? receipt.output.items.map { $0.text }.joined(separator: "\n")
-            let reason = receipt.finishReason ?? "unknown"
-            let normalizedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let outputLimited = ["length", "max_tokens", "max_output_tokens", "token_limit"].contains(normalizedReason)
-            guard case .object(let decision) = try store.executeRemoteJournalCommand(.object([
-                "type": .string("evaluate_compaction_maintenance"), "facts": .object([
-                    "summary": .string(summary), "target_tokens": target,
-                    "output_limited": .bool(outputLimited), "has_tool_calls": .bool(receipt.hasToolCalls ?? true),
-                    "completed": .bool(["stop", "end_turn", "completed"].contains(reason)), "cancelled": .bool(false),
-                    "continuation_count": .signedInteger(0), "rewrite_count": .signedInteger(Int64(rewrites)),
-                    "can_continue": .bool(false), "can_rewrite": .bool(true)
-                ])
-            ])) else { throw ContextOutboundPreparationError.coreUnavailable }
-            switch field(decision, "action") {
-            case "rewrite":
-                guard let instruction = field(decision, "instructions") else { throw ContextOutboundPreparationError.coreUnavailable }
-                correction = "\n\n" + instruction; rewrites += 1
-            case "accept":
-                stage = try step(["type": .string("accept"), "state": state, "summary": .string(summary)])
-                if field(stage, "action") == "complete", let result = field(stage, "summary") { return result }
-                correction = ""; rewrites = 0
-            default:
-                throw NolaError.invalidInput(reason: field(decision, "code") ?? "Context maintenance response was not confirmed complete")
-            }
-        }
-    }
-
-    /// Durable memory remains evidence, not a user instruction component.
-    static func durableMemoryComponent(id: String, content: String,
-        source: AgentCoreContextComponentSource? = nil) -> AgentCoreContextComponent {
-        AgentCoreContextComponent(kind: .memory, id: id, content: .string(content), source: source)
-    }
-
-    private func coreComponents(
-        conversation: Conversation,
-        profile: ChatMemoryProfile,
-        access: IOSConversationAccess.Policy?
-    ) async throws -> [AgentCoreContextComponent] {
-        guard PersonalIntelligenceCore.isMemorySelectionAvailable else {
-            throw ContextOutboundPreparationError.coreUnavailable
-        }
-        var components: [AgentCoreContextComponent] = []
-
-        func append(_ kind: AgentCoreContextComponentKind, _ id: String, _ value: String) {
-            let content = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !content.isEmpty else { return }
-            components.append(
-                AgentCoreContextComponent(
-                    kind: kind,
-                    id: id,
-                    content: .string(content),
-                    source: .init(platform: .ios)
-                )
-            )
-        }
-
-        if access?.blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue) != true, PersonalIntelligenceCore.isMemorySelectionAvailable {
-            let records = profile.activeMemoryRecords.map { memory in
-                let provenanceKind: CoreMemoryProvenanceKind = switch memory.provenance.source {
-                case "manual_profile_edit": .explicitUser; case "assistant_memory_tool": .agentInference; default: .other
-                }
-                let retention: CoreMemoryRetention = memory.retention == .durable ? .permanent : .session
-                return CoreMemoryRecord(
-                    id: memory.id, owner: memory.owner, namespace: .personal, scope: .global,
-                    kind: memory.kind == .procedural ? .preference : .reference, content: memory.text,
-                    tags: [memory.namespace.rawValue, memory.kind.rawValue], confidence: memory.confidence ?? 0.6,
-                    importance: 0.5, sensitivity: memory.sensitivity, retention: retention, supersedes: memory.supersedes,
-                    provenance: CoreMemoryProvenance(
-                        kind: provenanceKind, source: memory.provenance.sourceID ?? "nola://memory/\(memory.id)",
-                        sessionID: memory.provenance.conversationID?.uuidString, turnID: memory.provenance.messageID?.uuidString,
-                        observedAt: memory.observedAt.map { AppleJSONCodec.iso8601String(from: $0) }
-                    )
-                )
-            }
-            guard let plan = PersonalIntelligenceCore.selectMemories(CoreMemorySelectionInput(
-                policy: CoreMemoryPolicy(longTermEnabled: true, automaticExtractionEnabled: true, searchLimit: 20, minimumConfidence: 0.5, maximumAgeDays: 365),
-                records: records, mode: .residentProfile, allowedNamespaces: [.personal], includeSessionRetention: false,
-                now: AppleJSONCodec.iso8601String(from: Date()), maximumInputTokens: 1_024, tokenAccounting: .coreEstimate
-            )) else { throw ContextOutboundPreparationError.coreUnavailable }
-            for memory in plan.selected {
-                let content = memory.requiresCurrentStateVerification
-                    ? memory.record.content + "\n\n[Verify mutable current state before relying on this memory.]"
-                    : memory.record.content
-                components.append(Self.durableMemoryComponent(
-                    id: "profile:memory:\(memory.record.id)", content: content,
-                    source: .init(platform: .ios, uri: memory.record.provenance.source, title: "Long-term memory", observedAt: memory.record.provenance.observedAt, authorization: "internal")
-                ))
-            }
-        }
-        if access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) != true { append(.sessionMemory, "conversation:\(conversation.id.uuidString):session_memory", conversation.sessionMemory) }
-        for item in profile.uploadedDocuments where item.enabled && access?.blockedContextKinds.contains(AgentCoreContextComponentKind.document.rawValue) != true {
-            append(.document, "document:\(item.id)", item.content)
-        }
-        // Personal data is retrieved only through the current turn's scoped tools.
-        if let language = conversation.language {
-            append(.system, "conversation:\(conversation.id.uuidString):language", "Conversation language: \(language)")
-        }
-        return components
-    }
-
-    private func history(for id: UUID) async throws -> [ConversationMessage] {
-        guard let local = store as? LocalConversationStore else {
-            return try store.getMessages(conversationId: id, limit: 0)
-        }
-        return try await Self.history(in: local, for: id)
-    }
-
-    // Paging, decoding and token accounting can be substantial for an imported
-    // conversation. Keep the original task so cancellation reaches each page.
-    @concurrent
-    nonisolated private static func history(in store: LocalConversationStore, for id: UUID) async throws -> [ConversationMessage] {
-        try store.getMessages(conversationId: id, limit: 0)
-    }
-
-    @concurrent
-    nonisolated private static func prepareContext(
-        activeMessages: [ConversationMessage], components: [AgentCoreContextComponent],
-        budget: AgentCoreContextPrepareBudget, existingSummary: String
-    ) async throws -> AgentCoreContextPrepareResponse? {
-        try Task.checkCancellation()
-        let response = AgentCoreContextEngine.contextPrepare(contextInput(
-            activeMessages: activeMessages, components: components, budget: budget,
-            mode: .normal, existingSummary: existingSummary
-        ))
-        try Task.checkCancellation()
-        return response
-    }
-
-    private func buildOutboundPayload(
-        for conversationId: UUID,
-        budget: AgentCoreContextPrepareBudget,
-        additionalComponents: [AgentCoreContextComponent]
-    ) async throws -> CorePreparedOutboundPayload {
-        let messages = try await history(for: conversationId)
-        guard let conversation = try store.getConversation(conversationId: conversationId) else {
-            throw ContextOutboundPreparationError.cannotFit
-        }
-        let profile = profileStore.loadProfile()
-        let access = try (store as? LocalConversationStore)?.conversationAccess(for: conversation.id)
-        let components = try await coreComponents(
-            conversation: conversation,
-            profile: profile,
-            access: access
-        ) + additionalComponents
-        let archivedMessageIDs = archivedMessageIDs(in: conversation)
-        let activeMessages = messages.filter { !archivedMessageIDs.contains($0.canonicalMessageID) }
-        guard let prepared = try await Self.prepareContext(
-            activeMessages: activeMessages,
-            components: components,
-            budget: budget,
-            existingSummary: access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) == true ? "" : conversation.sessionMemory
-        ) else {
-            throw ContextOutboundPreparationError.coreUnavailable
-        }
-        return try CorePreparedOutboundPayload(
-            response: prepared,
-            contextComponents: components
-        )
-    }
-
-    public func prepareOutboundPayload(
-        for conversationId: UUID,
-        maxTokens: Int,
-        reservedOutputTokens: Int? = nil,
-        preserveRecentMessages: Int = 8,
-        additionalComponents: [AgentCoreContextComponent]
-    ) async throws -> CorePreparedOutboundPayload {
-        let budget = AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens,
-            reservedOutputTokens: reservedOutputTokens, keepRecentMessages: preserveRecentMessages)
-        do {
-            return try await buildOutboundPayload(
-                for: conversationId,
-                budget: budget,
-                additionalComponents: additionalComponents
-            )
-        } catch ContextOutboundPreparationError.summaryStillRequired {
-            _ = try await compactConversationCore(
-                for: conversationId,
-                budget: budget,
-                force: false,
-                additionalComponents: additionalComponents
-            )
-            return try await buildOutboundPayload(
-                for: conversationId,
-                budget: budget,
-                additionalComponents: additionalComponents
-            )
-        }
-    }
-
-    nonisolated private static func memoryQueryTerms(_ query: String) -> [String] {
-        let normalized = query
-            .lowercased()
-            .split(whereSeparator: { $0.isWhitespace })
-            .map { String($0) }
-            .filter { !$0.isEmpty }
-        return Array(Set(normalized)).sorted { $0.count > $1.count }
-    }
-
-    nonisolated private static func memoryMatchScore(text: String, query: String, terms: [String]) -> Int {
-        let candidate = text.lowercased()
-        guard !candidate.isEmpty else { return 0 }
-        var score = 0
-        if !query.isEmpty, candidate.contains(query) {
-            score += 8
-        }
-        for term in terms where term.count >= 2 {
-            var start = candidate.startIndex
-            for _ in 0..<3 {
-                guard let range = candidate.range(of: term, range: start..<candidate.endIndex),
-                      range.upperBound > start else { break }
-                score += 2
-                start = range.upperBound
-            }
-        }
-        return max(0, score)
-    }
-
-    nonisolated private static func memoryPreview(text: String, query: String, terms: [String], maxChars: Int = 220) -> String {
-        let source = text
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\t", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty else { return "" }
-        // Search in the displayed string. A UTF-16 offset in a lowercased
-        // copy cannot be used as a Character offset after emoji or case folding.
-        var pivot = query.isEmpty ? nil : source.range(of: query, options: .caseInsensitive)?.lowerBound
-        if pivot == nil {
-            for term in terms where term.count >= 2 {
-                if let hit = source.range(of: term, options: .caseInsensitive) {
-                    pivot = hit.lowerBound
-                    break
-                }
-            }
-        }
-        let start = source.index(pivot ?? source.startIndex, offsetBy: -(maxChars / 2),
-                                 limitedBy: source.startIndex) ?? source.startIndex
-        let end = source.index(start, offsetBy: maxChars, limitedBy: source.endIndex) ?? source.endIndex
-        return (start > source.startIndex ? "…" : "") + String(source[start..<end]) + (end < source.endIndex ? "…" : "")
-    }
-
-    public func searchRawMemory(for conversationId: UUID, query: String, limit: Int = 12) async throws -> [ContextMemorySearchHit] {
-        guard let local = store as? LocalConversationStore else {
-            return try Self.searchRawMemory(store: store, conversationId: conversationId, query: query, limit: limit)
-        }
-        let worker = Task.detached(priority: .userInitiated) {
-            try Self.searchRawMemory(store: local, conversationId: conversationId, query: query, limit: limit)
-        }
-        return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
-    }
-
-    nonisolated private static func searchRawMemory(
-        store: ConversationStore, conversationId: UUID, query: String, limit: Int
-    ) throws -> [ContextMemorySearchHit] {
-        try Task.checkCancellation()
-        guard let conversation = try store.getConversation(conversationId: conversationId) else { return [] }
-        let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let terms = memoryQueryTerms(normalized), hasQuery = !normalized.isEmpty, safeLimit = max(1, min(limit, 50))
-        var hits: [ContextMemorySearchHit] = []
-        func appendHit(_ source: ContextMemorySearchHit.Source, label: String, text: String, at: Date?, score: Int, ref: String) {
-            let preview = memoryPreview(text: text, query: normalized, terms: terms)
-            guard !preview.isEmpty else { return }
-            hits.append(.init(source: source, sourceLabel: label, preview: preview, referenceID: ref, score: max(0, score), createdAt: at))
-        }
-        let sessionText = conversation.sessionMemory.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sessionScore = hasQuery ? memoryMatchScore(text: sessionText, query: normalized, terms: terms) : 0
-        if !sessionText.isEmpty && (sessionScore > 0 || !hasQuery) {
-            appendHit(.sessionMemory, label: String(localized: "chat.context.session.header"), text: sessionText, at: conversation.lastCompactedAt ?? conversation.lastActiveAt, score: sessionScore, ref: conversation.id.uuidString)
-        }
-        for entry in conversation.compactedMemoryEntries.reversed() {
-            try Task.checkCancellation()
-            let combined = [entry.summary, entry.rawExcerpt].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
-            guard !combined.isEmpty else { continue }
-            let score = hasQuery ? memoryMatchScore(text: combined, query: normalized, terms: terms) : 0
-            if score > 0 || !hasQuery {
-                appendHit(.compactSnapshot, label: NSLocalizedString("context.search.source.compact_snapshot", value: "Compact snapshot", comment: ""), text: combined, at: entry.createdAt, score: score, ref: entry.id.uuidString)
-            }
-        }
-        let archivedIDs = Set(conversation.compactedMemoryEntries.flatMap(\.archivedMessageIDs))
-        let messages: [ConversationMessage]
-        if archivedIDs.isEmpty || !hasQuery {
-            messages = []
-        } else if let local = store as? LocalConversationStore {
-            messages = try local.readMessages(conversationID: conversationId, limit: 0, matching: archivedIDs)
-        } else {
-            messages = try store.getMessages(conversationId: conversationId, limit: 0)
-                .filter { archivedIDs.contains($0.canonicalMessageID) }
-        }
-        for msg in messages {
-            try Task.checkCancellation()
-            let content = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !content.isEmpty else { continue }
-            let score = hasQuery ? memoryMatchScore(text: content, query: normalized, terms: terms) : 0
-            if score > 0 {
-                appendHit(.archivedMessage, label: NSLocalizedString("context.search.source.archived_message", value: "Folded message", comment: ""), text: content, at: msg.createdAt, score: score, ref: msg.id.uuidString)
-            }
-        }
-        return Array(hits.sorted { $0.score != $1.score ? $0.score > $1.score : ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }.prefix(safeLimit))
-    }
-
-    public func updateSessionMemory(for conversationId: UUID, sessionMemory: String) async throws {
-        try Task.checkCancellation()
-        guard let contextStore = store as? ConversationContextStore else { throw ContextOutboundPreparationError.coreUnavailable }
-        let source = try contextStore.prepareContextCompaction(conversationId: conversationId)
-        try contextStore.replaceContextSummary(source: source, summary: sessionMemory)
-    }
-
-    public func compactConversation(for conversationId: UUID, maxTokens: Int, preserveRecentMessages: Int = 8, force: Bool = true) async throws {
-        try await compactConversationCore(
-            for: conversationId,
-            budget: AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens, keepRecentMessages: preserveRecentMessages),
-            force: force,
-            additionalComponents: []
-        )
-    }
-
-    private func compactConversationCore(
-        for conversationId: UUID,
-        budget: AgentCoreContextPrepareBudget,
-        force: Bool,
-        additionalComponents: [AgentCoreContextComponent]
-    ) async throws {
-        try Task.checkCancellation()
-        guard let contextStore = store as? LocalConversationStore else { throw ContextOutboundPreparationError.coreUnavailable }
-        guard budget.contextWindowTokens != nil else { throw ContextOutboundPreparationError.cannotFit }
-        let source = try contextStore.prepareContextCompaction(conversationId: conversationId)
-        guard let conversation = try store.getConversation(conversationId: conversationId) else { return }
-
-        let allMessages = try await history(for: conversationId)
-        let archivedMessageIDs = archivedMessageIDs(in: conversation)
-        let activeMessages = allMessages.filter { !archivedMessageIDs.contains($0.canonicalMessageID) }
-        let profile = profileStore.loadProfile()
-        let access = try contextStore.conversationAccess(for: conversation.id)
-        let components = try await coreComponents(
-            conversation: conversation,
-            profile: profile,
-            access: access
-        ) + additionalComponents
-        func maintenanceInput(_ messages: [ConversationMessage], summary: String?) -> AgentCoreContextPrepareInput {
-            Self.contextInput(activeMessages: messages, components: components, budget: budget,
-                         mode: force ? .forceSummary : .normal,
-                         existingSummary: summary)
-        }
-        let plan = try contextStore.prepareContextMaintenance(source: source,
-            input: maintenanceInput(activeMessages, summary: access.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) ? "" : conversation.sessionMemory))
-        let prepared = plan.output
-        if prepared.action == "ready" { return }
-        if prepared.action == "cannot_fit" {
-            throw ContextOutboundPreparationError.cannotFit
-        }
-        guard prepared.action == "summary_required", let request = prepared.archiveRequest else {
-            throw ContextOutboundPreparationError.invalidCoreAction(prepared.action)
-        }
-
-        let activeIDs = Set(activeMessages.map(\.canonicalMessageID))
-        let selected = Set(request.messageIds)
-        guard !selected.isEmpty, selected.count == request.messageIds.count, selected.isSubset(of: activeIDs) else {
-            throw ContextOutboundPreparationError.cannotFit
-        }
-
-        let summary = try await summarizeMaintenance(plan: plan, conversation: conversation, store: contextStore)
-        try Task.checkCancellation()
-        let validatedSource = try contextStore.prepareContextCompaction(conversationId: conversationId)
-        guard let current = try store.getConversation(conversationId: conversationId) else {
-            throw ContextOutboundPreparationError.cannotFit
-        }
-        let existingArchivedIDs = self.archivedMessageIDs(in: current)
-        let currentMessages = try await history(for: conversationId)
-            .filter { !existingArchivedIDs.contains($0.canonicalMessageID) }
-        try contextStore.commitContextMaintenance(plan: plan, validatedSource: validatedSource,
-            currentInput: maintenanceInput(currentMessages, summary: try contextStore.conversationAccess(for: conversationId).blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) ? "" : current.sessionMemory), summary: summary)
-    }
 }

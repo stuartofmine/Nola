@@ -656,7 +656,7 @@ struct ChatTopBar: View {
     var actionsMenu: some View {
         Menu {
             if let onSearch {
-                Button(String(localized: "chat.search.loaded.title"), systemImage: "magnifyingglass", action: onSearch)
+                Button(String(localized: "chat.search.title"), systemImage: "magnifyingglass", action: onSearch)
                     .accessibilityIdentifier("chat.topbar.search")
             }
             if let conversationActions { IOSConversationActionButtons(actions: conversationActions) }

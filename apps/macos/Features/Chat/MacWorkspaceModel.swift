@@ -674,7 +674,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         guard let targetID = conversationID ?? selectedConversationID else { return }
         attachmentImportNotices[targetID] = nil
     }
-    var selectedPromptTemplateID: UUID?
     /// The folder that Core keeps for the selected chat. Nil means the chat's own private folder.
     var workspaceURL: URL? {
         guard executionHost == .local,
@@ -994,7 +993,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     }
 
     @ObservationIgnored private let logger = Logger.shared
-    @ObservationIgnored let promptTemplateService = MacPromptLibrary.service
     @ObservationIgnored lazy var webSourceStore = MacWebSourceStore.shared
     @ObservationIgnored private lazy var platformDataService = MacPlatformDataService.shared
     private(set) var activeConversationID: String?
@@ -1883,15 +1881,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
 
     func refreshModelConfiguration() { modelConfigurationRevision &+= 1 }
 
-    var style: MacResponseStyle {
-        get {
-            guard let rawValue = selectedConversation?.responseStyleRawValue,
-                  let value = MacResponseStyle(rawValue: rawValue) else { return .balanced }
-            return value
-        }
-        set {
-            updateSelectedConversation { $0.responseStyleRawValue = newValue.rawValue }
-        }
+    /// The reply style of this chat, or nil for the one of all chats.
+    var responseStyle: String? {
+        get { selectedConversation?.responseStyleRawValue }
+        set { updateSelectedConversation { $0.responseStyleRawValue = newValue } }
     }
 
     var contextLimit: Int {
@@ -3108,40 +3101,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             return
         }
         guard contextSnapshotsByConversation[conversationID]?.isEstimated != false else { return }
-        let rendered = renderedMessages(conversationID: conversationID)
-        let messages = rendered.map { message in
-            MacCoreContextMessage(id: message.id.uuidString, role: message.role == .user ? "user" : "assistant",
-                content: message.text)
-        }
-        var components: [MacCoreContextComponent] = []
-        let template: PromptTemplate?
-        do { template = try conversation.promptTemplateID.map { try promptTemplateService.instructionTemplate(id: $0) } }
-        catch {
-            contextSnapshotsByConversation[conversationID] = nil
-            logger.log("Selected prompt template is unavailable for context estimation", level: .warn, category: "MacChatContext")
-            return
-        }
-        let prompt = template?.content.replacingOccurrences(of: PromptVariable.context.rawValue,
-            with: "the current user request").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !prompt.isEmpty {
-            components.append(MacCoreContextComponent(kind: "prompt_template", id: "macos:prompt-template", content: prompt)
-            )
-        }
-        let conversationMemoryEnabled = conversation.memoryEnabledOverride ?? canonicalRepository?.memoryEnabledDefault ?? false
-        let preferences = conversationMemoryEnabled
-            ? (canonicalRepository?.userPreferences ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        if !preferences.isEmpty {
-            components.append(MacCoreContextComponent(kind: "user_preference", id: "macos:user-preferences",
-                    content: preferences))
-        }
-        let conversationLimit = estimatedContextWindowTokens(for: conversation)
-        let metrics = MacContextCore.metrics(messages: messages, components: components,
-                                             contextWindowTokens: conversationLimit)
-        let usedTokens = metrics?.totalPromptTokens ?? MacContextTokenEstimator.estimate(
-            messages: rendered, draft: "", promptTemplate: prompt, userPreferences: preferences)
-        let promptTokenLimit = metrics?.promptTokenLimit ?? max(1, conversationLimit - 4_096)
-        applyContextSnapshot(ContextDisplaySnapshot(usedTokens: usedTokens, contextWindowTokens: conversationLimit,
-                promptTokenLimit: promptTokenLimit, isEstimated: true), conversationID: conversationID)
+        // Nothing is sent before the first message, which also saves the chat.
+        let window = estimatedContextWindowTokens(for: conversation)
+        applyContextSnapshot(ContextDisplaySnapshot(usedTokens: 0, contextWindowTokens: window,
+                promptTokenLimit: max(1, window - 4_096), isEstimated: true), conversationID: conversationID)
     }
 
     var selectedMessages: [MacChatMessage] {
@@ -3452,14 +3415,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
 
     var activeHostName: String { executionHost.title }
 
-    var selectedPromptTemplateName: String {
-        guard let selectedPromptTemplateID,
-              let template = promptTemplateService.templateMetadata(id: selectedPromptTemplateID) else {
-            return String(localized: "None")
-        }
-        return template.name
-    }
-
     var usesSessionSandbox: Bool { workspaceURL == nil }
 
     var effectiveWorkspaceURL: URL {
@@ -3697,7 +3652,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         newlyCreatedEmptyConversationID = conversation.id
         selectedConversationID = conversation.id
         clearLoadingIndicator()
-        selectedPromptTemplateID = conversation.promptTemplateID
     }
 
     func ensureConversationPresent(id: String) {
@@ -4039,12 +3993,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         defer { recordLoadPhase("returned") }
         #endif
         guard isPresentationAttached else { return }
-        if let conversation = selectedConversation, conversation.promptTemplateSelectionIsExplicit == true {
-            selectedPromptTemplateID = conversation.promptTemplateID
-        } else {
-            do { selectedPromptTemplateID = try selectedConversation?.promptTemplateID ?? MacPromptLibrary.defaultTemplateID() }
-            catch { conversationOperationError = error.localizedDescription }
-        }
         guard let selectedConversationID else { return }
         guard selectedConversation?.isPersisted == true else {
             if contextSnapshotsByConversation[selectedConversationID] == nil {
@@ -4122,12 +4070,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         }
         if let projectionUsage = archive.contextUsage, projectionUsage.windowTokens > 0 {
             applyCanonicalContextUsage(projectionUsage, conversationID: selectedConversationID)
-        } else if let estimatedUsedTokens = archive.estimatedUsedTokens, estimatedUsedTokens > 0,
-                  (contextSnapshotsByConversation[selectedConversationID]?.usedTokens ?? 0) == 0,
-                  let conversation = conversations.first(where: { $0.id == selectedConversationID }) {
-            let window = estimatedContextWindowTokens(for: conversation)
-            contextSnapshotsByConversation[selectedConversationID] = ContextDisplaySnapshot(
-                usedTokens: estimatedUsedTokens, contextWindowTokens: window, promptTokenLimit: max(1, window - 4_096), isEstimated: true)
         }
         markConversationResident(selectedConversationID)
         #if DEBUG
@@ -4241,15 +4183,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             journalMessageReferences[evictedID] = nil
             conversationWindowCache.evict(conversationID: evictedID)
         }
-    }
-
-    func selectPromptTemplate(_ id: UUID?) {
-        selectedPromptTemplateID = id
-        guard let selectedConversationID,
-              let index = conversations.firstIndex(where: { $0.id == selectedConversationID }) else { return }
-        conversations[index].promptTemplateID = id
-        conversations[index].promptTemplateSelectionIsExplicit = true
-        scheduleArchiveSave(conversationID: selectedConversationID)
     }
 
     func conversationResource(_ part: AppleConversationResource.Part, conversationID: String,
@@ -4498,19 +4431,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 String(localized: "The selected chat model is unavailable. Choose a model or restore the default in the model menu.", table: "ModelCenter"))
             return
         }
-        let runResponseStyle = style
-        let managedTemplate: MacCoreContextComponent?
-        do {
-            if selectedConversation?.promptTemplateSelectionIsExplicit != true, selectedConversation?.promptTemplateID == nil {
-                selectedPromptTemplateID = try MacPromptLibrary.defaultTemplateID()
-            }
-            if let id = selectedPromptTemplateID {
-                let template = try promptTemplateService.instructionTemplate(id: id)
-                managedTemplate = .init(kind: "prompt_template", id: "prompt_template:\(template.id)",
-                    content: template.content.replacingOccurrences(of: PromptVariable.context.rawValue, with: "the current user request"),
-                    source: .init(title: template.name))
-            } else { managedTemplate = nil }
-        } catch { recordPreDispatchFailure("prompt_template_error", String(localized: "Prompt Library"), error.localizedDescription); return }
         let runRemoteTarget: MacRemoteSubmissionTarget?
         do {
             if editedTurn?.replacement != nil {
@@ -4687,17 +4607,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 conversationID: selectedConversationID)
         }
         let prompt = text.isEmpty ? String(localized: "Review the attached files.") : text
-        var capturedComponents = [MacCoreContextComponent(kind: "prompt_template", id: "macos:response-depth", content: runResponseStyle.responseInstruction)]
-        let customInstructions = runModelParameters.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !customInstructions.isEmpty {
-            capturedComponents.append(.init(kind: "prompt_template", id: "macos:user-custom-instructions", content: customInstructions))
-        }
-        if let mainExpertSelectionComponent { capturedComponents.append(mainExpertSelectionComponent) }
-        if let managedTemplate { capturedComponents.append(managedTemplate) }
-        let userPreferences = runMemoryEnabled ? (canonicalRepository?.userPreferences ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        if !userPreferences.isEmpty {
-            capturedComponents.append(MacCoreContextComponent(kind: "user_preference", id: "macos:user-preferences", content: userPreferences))
-        }
+        var capturedComponents = mainExpertSelectionComponent.map { [$0] } ?? []
         if runIsPlanMode { capturedComponents.append(MacPlanModePolicy.coreContextComponent) }
         // Core cannot know the models of another computer and counts them as cloud models.
         let transfer = continuity.transferRevision(selectedConversationID)

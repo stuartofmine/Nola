@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
-// - Purpose: Bridges the shared Rust personal-intelligence recall engine into the macOS client.
+// - Purpose: The blocks of context that a run of the Mac gives to Core besides the message.
 
 import Foundation
 
 typealias MacCoreJSONValue = AppleCoreScalarJSON
-
-nonisolated struct MacCoreContextMessage: Codable, Equatable, Sendable {
-    let id: String
-    let role: String
-    let content: String
-}
 
 nonisolated struct MacCoreContextComponentSource: Codable, Equatable, Sendable {
     let platform: String?
@@ -71,27 +65,4 @@ nonisolated struct MacCoreContextComponent: Codable, Equatable, Sendable {
         self.contextSourceID = nil
     }
 
-}
-
-enum MacContextCore {
-    private nonisolated struct Request: Encodable {
-        let messages: [MacCoreContextMessage]
-        let components: [MacCoreContextComponent]
-        let budget: [String: Int]
-    }
-
-    // The inspector only needs metrics. Avoid decoding another full transcript.
-    private nonisolated struct Response: Decodable {
-        let metrics: AppleContextMetrics
-    }
-
-    static func metrics(
-        messages: [MacCoreContextMessage],
-        components: [MacCoreContextComponent],
-        contextWindowTokens: Int
-    ) -> AppleContextMetrics? {
-        let request = Request(messages: messages, components: components,
-                              budget: ["context_window_tokens": contextWindowTokens])
-        return AppleContextPreparation.prepare(request, as: Response.self)?.metrics
-    }
 }

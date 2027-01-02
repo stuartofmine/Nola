@@ -101,7 +101,7 @@ nonisolated public struct ModelExecutionCapabilities: Codable, Hashable, Sendabl
     }
 }
 
-public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LLMAgentCapabilityProviding {
+public final class OpenAIProvider: LLMClient, LLMAgentCapabilityProviding {
     public struct Config: Codable, Equatable {
         public var baseURL: URL
         public var apiKey: String
@@ -316,7 +316,6 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         }
         payload["generation"] = generation
         if effectivePromptCacheEnabled {
-            payload["stable_prompt_digest"] = input.userPrefs["stable_prompt_digest"]
             payload["prompt_cache_key"] = config.promptCacheKey
             payload["prompt_cache_key_prefix"] = config.promptCacheKeyPrefix
         }
@@ -373,29 +372,21 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
     }
 
     private func buildPrompt(for input: ModelInput) throws -> (system: String, userContent: String) {
-        if input.userPrefs["purpose"] == "context_maintenance" {
-            guard let system = input.userPrefs["custom_system_prompt"], let text = input.userPrefs["message"] else {
-                throw NolaError.invalidInput(reason: "Context maintenance requires Core instructions and source")
-            }
-            return (system, text)
-        }
+        // A chat message goes as it is: Core has already written what the model is told.
         if input.candidates.isEmpty, let message = input.userPrefs["message"] {
-            let style = PromptResponseStyle(rawValue: input.userPrefs["response_style"] ?? "") ?? .casual
-            return (try PromptTemplates.chatSystem(responseStyle: style,
-                customSystemPrompt: input.userPrefs["custom_system_prompt"]), message)
+            return (input.userPrefs["custom_system_prompt"] ?? "", message)
         }
         let json = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
         return (PromptTemplates.summarizationSystem, PromptTemplates.summarizationUserPrefix + json)
     }
 
-    private func directInput(_ message: String, system: String, thinking: Bool, digest: String? = nil) throws -> ModelInput {
+    private func directInput(_ message: String, system: String, thinking: Bool) throws -> ModelInput {
         let envelope: [String: Any] = ["system_prompt": system, "messages": [["role": "user", "content": message]]]
-        var prefs = [
+        let prefs = [
             "prepared_core_payload": "true",
             "prepared_core_payload_json": String(decoding: try JSONSerialization.data(withJSONObject: envelope), as: UTF8.self),
             "enable_thinking": String(thinking)
         ]
-        prefs["stable_prompt_digest"] = digest
         return ModelInput(dateRange: .init(start: "", end: ""), candidates: [], userPrefs: prefs)
     }
 
@@ -452,12 +443,7 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
     }
 
     public func chat(message: String, systemPrompt: String?, enableThinking: Bool, timeout: TimeInterval?) async throws -> String {
-        try await answer(directInput(message, system: systemPrompt ?? PromptTemplates.chatSystem,
-            thinking: enableThinking), timeout: timeout)
-    }
-
-    public func chatAgentTurn(message: String, systemPrompt: String, enableThinking: Bool, stablePrefixSHA256: String) async throws -> String {
-        try await answer(directInput(message, system: systemPrompt, thinking: enableThinking, digest: stablePrefixSHA256), timeout: 60)
+        try await answer(directInput(message, system: systemPrompt ?? "", thinking: enableThinking), timeout: timeout)
     }
 
     public func generateSummaryStream(input: ModelInput) -> AsyncThrowingStream<String, Error> {

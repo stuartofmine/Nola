@@ -21,7 +21,9 @@ struct SettingsView: View {
     @AppStorage("aggregateCalendarNotifications") private var aggregateCalendarNotifications = true
     @AppStorage("notificationFrequency") private var notificationFrequency = "daily"
     @State private var archiveSaveFailed = false
+    @State private var compactionSaveFailed = false
     private var archiveDays: ApplePreferenceControl<Int> { container.archiveDaysControl }
+    private var compaction: ApplePreferenceControl<Int> { container.compactionControl }
     private var archiveSelection: Binding<Int> {
         archiveDays.binding(in: container.applicationRuntime) { saved in
             archiveSaveFailed = !saved
@@ -39,13 +41,13 @@ struct SettingsView: View {
                 content
             }
         }
-        .task { await archiveDays.refresh(from: container.applicationRuntime) }
-        .onCoreChange([.settings]) { Task { await archiveDays.refresh(from: container.applicationRuntime) } }
+        .task { await refreshConversationControls() }
+        .onCoreChange([.settings]) { Task { await refreshConversationControls() } }
         .task { await refreshNotificationAuthorization() }
         .onChange(of: enableNotifications) { _, enabled in Task { await updateNotificationPreference(enabled: enabled) } }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
-            Task { await archiveDays.refresh(from: container.applicationRuntime) }
+            Task { await refreshConversationControls() }
             Task { await refreshNotificationAuthorization(returningToApp: true) }
         }
     }
@@ -128,6 +130,9 @@ struct SettingsView: View {
             settingsPage(title: NSLocalizedString(category.titleKey, comment: "General settings"), showsHeading: false) {
                 settingsSectionTitle(NSLocalizedString("settings.navigation.appearance", comment: "Appearance section"))
                 NolaSettingsCard { appearanceControls }
+                IOSAnsweringSection(core: container.applicationRuntime)
+                settingsSectionTitle(NSLocalizedString("personal.intelligence.source.conversations", value: "Conversations", comment: "Conversation settings section"))
+                NolaSettingsCard { conversationControls }
                 settingsSectionTitle(NSLocalizedString("settings.language", value: "Language", comment: "Language section"))
                 NolaSettingsCard {
                     Button {
@@ -250,33 +255,56 @@ struct SettingsView: View {
             NolaDivider()
             Text(AppleUIFontPreference.pickerTitle).font(.body.weight(.medium))
             AppleUIFontPicker().labelsHidden().pickerStyle(.segmented)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+    }
+
+    private var conversationControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            conversationChoice(
+                NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive inactive conversations setting"),
+                archiveDays, selection: archiveSelection, saveFailed: archiveSaveFailed, identifier: "settings.conversations.autoArchive",
+                choices: CorePresentationPolicy.archiveChoices(including: archiveDays.value).map { days in
+                    .init(id: days, title: days == 0
+                        ? NSLocalizedString("settings.conversations.auto_archive_off", value: "Never", comment: "Disable auto-archive")
+                        : String(format: NSLocalizedString("settings.conversations.auto_archive_days", value: "After %d days without user input", comment: "Auto-archive threshold in days"), days))
+                }
+            )
+            NolaDivider()
+            conversationChoice(
+                NSLocalizedString("chat.more_settings.auto_compact_trigger", value: "Auto-compact trigger", comment: "Auto-compact threshold setting"),
+                compaction, selection: compaction.binding(in: container.applicationRuntime) { compactionSaveFailed = !$0 },
+                saveFailed: compactionSaveFailed, identifier: "chat.preferences.compaction",
+                choices: CorePresentationPolicy.compactionChoices(including: compaction.value).map { .init(id: $0, title: "\($0)%") }
+            )
             NolaDivider()
             Text(AppleRemoteHostTimeoutPreference.pickerTitle).font(.body.weight(.medium))
             AppleRemoteHostTimeoutPicker().labelsHidden().pickerStyle(.segmented)
-            NolaDivider()
-            VStack(alignment: .leading, spacing: 6) {
-                let title = NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive inactive conversations setting")
-                Text(title).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                NolaMenuField(
-                    title: title,
-                    selection: archiveSelection,
-                    choices: CorePresentationPolicy.archiveChoices(including: archiveDays.value).map { days in
-                        .init(id: days, title: days == 0
-                            ? NSLocalizedString("settings.conversations.auto_archive_off", value: "Never", comment: "Disable auto-archive")
-                            : String(format: NSLocalizedString("settings.conversations.auto_archive_days", value: "After %d days without user input", comment: "Auto-archive threshold in days"), days))
-                    }
-                )
-                .disabled(!archiveDays.canEdit)
-                .accessibilityIdentifier("settings.conversations.autoArchive")
-                if archiveDays.readFailed {
-                    Text("settings.preference.read_failed").font(.footnote).foregroundStyle(.secondary)
-                    Button("common.retry") { Task { await archiveDays.refresh(from: container.applicationRuntime) } }
-                } else if archiveSaveFailed {
-                    Text("settings.preference.save_failed").font(.footnote).foregroundStyle(.secondary)
-                }
-            }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
+    }
+
+    private func conversationChoice(
+        _ title: String, _ control: ApplePreferenceControl<Int>, selection: Binding<Int>, saveFailed: Bool,
+        identifier: String, choices: [NolaMenuField<Int>.Choice]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            NolaMenuField(title: title, selection: selection, choices: choices)
+                .disabled(!control.canEdit)
+                .accessibilityIdentifier(identifier)
+            if control.readFailed {
+                Text("settings.preference.read_failed").font(.footnote).foregroundStyle(.secondary)
+                Button("common.retry") { Task { await control.refresh(from: container.applicationRuntime) } }
+            } else if saveFailed {
+                Text("settings.preference.save_failed").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func refreshConversationControls() async {
+        await archiveDays.refresh(from: container.applicationRuntime)
+        await compaction.refresh(from: container.applicationRuntime)
     }
 
     private func settingsPage<Content: View>(title: String, showsHeading: Bool = true, topInset: CGFloat = DesignTokens.spacing_lg, @ViewBuilder content: () -> Content) -> some View {
@@ -448,6 +476,8 @@ struct SettingsView: View {
             }
             if !runtime.clearIntelligence() { ok = false; logger.log(.warn, "SettingsView", "Failed to clear PersonalIntelligenceCore store") }
             attempt("Failed to clear uploaded documents") { _ = try runtime.deleteProductSetting(key: "assistant.uploaded_documents") }
+            attempt("Failed to clear prompt templates") { _ = try runtime.deleteProductSetting(key: "prompt.templates") }
+            attempt("Failed to clear custom instructions") { _ = try runtime.saveAnswering(instructions: "") }
             attempt("Failed to clear memories") {
                 let memories = try runtime.listMemories()
                 if !memories.isEmpty { _ = try runtime.replaceMemories(expected: memories, candidates: [], deletedAtMs: clearedAtMs) }
@@ -485,12 +515,6 @@ struct SettingsView: View {
         if let notificationManager = container.notificationManager {
             do { try notificationManager.clearAll() }
             catch { completelyCleared = false; container.logger.log(.warn, "SettingsView", "Failed to clear notifications", metadata: ["error": error.localizedDescription]) }
-        }
-        if let promptTemplates = container.promptTemplates {
-            for template in promptTemplates.templates where !template.isBuiltIn {
-                do { try promptTemplates.deleteTemplate(id: template.id) }
-                catch { completelyCleared = false; container.logger.log(.warn, "SettingsView", "Failed to clear custom prompt template", metadata: ["error": error.localizedDescription]) }
-            }
         }
         for localModel in Array(container.modelDownloader.downloadedModels) {
             do { try await container.modelDownloader.deleteModelAsync(localModel) }
@@ -560,7 +584,7 @@ private struct NolaSettingsStatusBanner: View {
     }
 }
 
-private struct NolaSettingsCard<Content: View>: View {
+struct NolaSettingsCard<Content: View>: View {
     private let content: Content
     private let tint: Color?
 

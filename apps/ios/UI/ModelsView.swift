@@ -2297,7 +2297,7 @@ enum IOSModelInferenceTestRoute {
     /// executing any real tool. A model test must not pass a text-only request
     /// while the same configuration fails as soon as chat advertises tools.
     static func cloudInput(configuration: OpenAIProvider.Config, parameters: ModelParameters, message: String) throws -> ModelInput {
-        var envelope: [String: Any] = ["system_prompt": parameters.customSystemPrompt.isEmpty ? try PromptTemplates.chatSystem : parameters.customSystemPrompt,
+        var envelope: [String: Any] = ["system_prompt": parameters.customSystemPrompt,
             "messages": [["role": "user", "content": message]], "tools": []]
         if configuration.executionCapabilities.toolCalls {
             envelope["tools"] = [["type": "function", "function": ["name": "nola_connection_check",

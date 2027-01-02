@@ -3,9 +3,6 @@ import Foundation
 
 public final class LLMResponseValidator {
     static func summary(_ text: String, input: ModelInput) throws -> ModelOutput {
-        if input.userPrefs["purpose"] == "context_maintenance" {
-            return ModelOutput(items: [], explain: text)
-        }
         let decoder = JSONDecoder()
         if let output = try? decoder.decode(ModelOutput.self, from: Data(text.utf8)) {
             return output

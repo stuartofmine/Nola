@@ -2099,6 +2099,9 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         if !submission.attachments.isEmpty {
             payload["attachments"] = try submission.attachments.map { try $0.payload(local: false) }
         }
+        let port = configurationStore.applicationPort
+        let answering = try await Task.detached(priority: .userInitiated) { try port.answeringForPairedComputer(conversationID: conversationID) }.value
+        if !answering.isEmpty { payload["answering"] = answering }
         payload["expert_dispatch"] = "main_agent"
         if let replacement = submission.replacement {
             // Bind and dispatch exactly the range prepared by the source conversation.

@@ -37,19 +37,14 @@ nonisolated enum AppleExpertEditorValidator {
         availableModelIDs: Set<String>,
         supportsExpertReasoning: Bool,
         supportedReasoningEfforts: () throws -> [String],
-        isReadableTemplate: (String) throws -> Bool,
         removingModelOverrides: Set<String> = [],
         unavailableModelMessage: String,
-        unavailableTemplateMessage: String,
         unsupportedReasoningMessage: String,
         unavailableReasoningMessage: String
     ) throws -> AppleCoreJSONValue {
         let previous = try AppleExpertConfigurationDraft(defaults: originalDefaults)
         if configuration.modelID != previous.modelID, !configuration.modelID.isEmpty, !availableModelIDs.contains(configuration.modelID) {
             throw AppleExpertEditorValidationError.rejected(unavailableModelMessage)
-        }
-        if configuration.templateID != previous.templateID, !configuration.templateID.isEmpty, !(try isReadableTemplate(configuration.templateID)) {
-            throw AppleExpertEditorValidationError.rejected(unavailableTemplateMessage)
         }
         if configuration.reasoningEffort != previous.reasoningEffort, !supportsExpertReasoning {
             throw AppleExpertEditorValidationError.rejected(unsupportedReasoningMessage)

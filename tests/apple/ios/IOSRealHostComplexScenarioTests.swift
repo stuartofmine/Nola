@@ -149,14 +149,13 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         let app = try IOSApplicationRuntime(databaseURL: url)
         let desktopKey = "assistant.auto_compact_trigger_percent"
         _ = try app.putProductSetting(key: desktopKey, valueJSON: #"{"schemaVersion":1,"value":73}"#, updatedAtMs: 100)
-        var preferences = try IOSChatPreferences.load(store: app)
-        XCTAssertEqual(preferences.autoCompactTriggerPercent, 73)
+        let compaction = AppleDirectoryPreferences.compaction
+        let saved = try compaction.read(from: app)
+        XCTAssertEqual(saved.value, 73)
         XCTAssertTrue(CorePresentationPolicy.compactionChoices(including: 73).contains(73))
-        preferences.autoCompactTriggerPercent = 92
-        try preferences.save(store: app)
+        _ = try compaction.save(92, replacing: saved, in: app)
         let other = try IOSApplicationRuntime(databaseURL: url)
-        XCTAssertEqual(try IOSChatPreferences.load(store: other).autoCompactTriggerPercent, 92)
-        XCTAssertEqual(try other.productSetting(key: desktopKey)?.valueJSON, "92")
+        XCTAssertEqual(try compaction.read(from: other).value, 92)
 
         let archive = AppleDirectoryPreferences.days
         let empty = try archive.read(from: app)
@@ -759,7 +758,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("archived-search.db")
-        let id: UUID
+        let id: UUID, history: [ConversationMessage]
         let marker = "FOLDED-QA-245"
         let family = "👩🏽‍💻"
         let archived = String(repeating: family, count: 210) + marker
@@ -770,7 +769,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             let rows = (0..<265).map { index -> ConversationMessage in
                 let text: String
                 switch index {
-                case 0: text = "SNAP-104"
+                case 0: text = "FIRST-104"
                 case 1: text = archived
                 case 264: text = "Active \(marker)"
                 default: text = "第 \(index) 条消息"
@@ -782,41 +781,25 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 )
             }
             try store.importMessages(conversationId: id, messages: rows, source: .externalArchive)
-            let history = try store.getMessages(conversationId: id, limit: 0)
+            history = try store.getMessages(conversationId: id, limit: 0)
             XCTAssertEqual(history.map(\.text), rows.map(\.text))
-            let source = try store.prepareContextCompaction(conversationId: id)
-            let input = AgentCoreContextPrepareInput(
-                messages: history.map {
-                    AgentCoreContextPrepareMessage(id: $0.canonicalMessageID, role: $0.role.rawValue, content: $0.text)
-                },
-                platform: .ios, budget: .init(contextWindowTokens: 32_768), mode: .forceSummary
-            )
-            let plan = try store.prepareContextMaintenance(source: source, input: input)
-            let archive = try XCTUnwrap(plan.output.archiveRequest)
-            XCTAssertTrue(archive.messageIds.contains(history[1].canonicalMessageID))
-            XCTAssertFalse(archive.messageIds.contains(history[264].canonicalMessageID))
-            try store.commitContextMaintenance(plan: plan, validatedSource: store.prepareContextCompaction(conversationId: id),
-                                               currentInput: input, summary: "保留会话摘要 ATLAS-607")
         }
         let runtime = try IOSApplicationRuntime(databaseURL: url)
         let store = try LocalConversationStore(applicationRuntime: runtime)
-        let manager = DefaultContextManager(store: store, profileStore: CanonicalChatMemoryProfileStore(applicationRuntime: runtime))
         let active = try await runtime.hasActiveConversationRun(id: id)
         XCTAssertFalse(active)
         let tail = try store.getMessages(conversationId: id, limit: 130)
         XCTAssertEqual(tail.count, 130)
         XCTAssertEqual(tail.first?.text, "第 135 条消息")
         XCTAssertEqual(tail.last?.text, "Active \(marker)")
-        let matches = try await manager.searchRawMemory(for: id, query: marker.lowercased())
-        XCTAssertEqual(matches.map(\.source), [.archivedMessage])
-        let preview = try XCTUnwrap(matches.first?.preview)
-        XCTAssertTrue(preview.hasPrefix("…" + family))
-        XCTAssertTrue(preview.hasSuffix(marker))
-        let snapshot = try await manager.searchRawMemory(for: id, query: "SNAP-104")
-        let summary = try await manager.searchRawMemory(for: id, query: "ATLAS-607")
-        let missing = try await manager.searchRawMemory(for: id, query: "UNMATCHED-245")
-        XCTAssertTrue(snapshot.contains { $0.source == .compactSnapshot })
-        XCTAssertTrue(summary.contains { $0.source == .sessionMemory })
+        // The search covers the whole chat, also what is not loaded, and ignores case.
+        let matches = try await runtime.searchChatAsync(id.uuidString, for: marker.lowercased())
+        XCTAssertEqual(Set(matches.map(\.messageID)), [history[1].canonicalMessageID, history[264].canonicalMessageID])
+        let old = try XCTUnwrap(matches.first { $0.messageID == history[1].canonicalMessageID })
+        XCTAssertTrue(old.snippet.contains(marker))
+        let first = try await runtime.searchChatAsync(id.uuidString, for: "FIRST-104")
+        XCTAssertEqual(first.map(\.messageID), [history[0].canonicalMessageID])
+        let missing = try await runtime.searchChatAsync(id.uuidString, for: "UNMATCHED-245")
         XCTAssertTrue(missing.isEmpty)
         #else
         throw XCTSkip("Uses an isolated simulator database")
@@ -1049,8 +1032,6 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         let owner = try store.createConversation(title: "健康数据", language: "zh-Hans").id
         let other = try store.createConversation(title: "独立会话", language: "zh-Hans").id
         let source = DataSourceType.health.conversationSourceKey
-        let manager = DefaultContextManager(store: store, profileStore: CanonicalChatMemoryProfileStore(applicationRuntime: runtime))
-        manager.dataSources = [HealthDataSource()]
         let tool = IOSHealthTool(enabled: { true }) { metric, start, _ in
             let today = Calendar.current.isDateInToday(start)
             switch metric {
@@ -1059,20 +1040,15 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             default: throw HealthDashboardError.unavailable
             }
         }
-        func prepare(_ id: UUID) async throws -> [AgentCoreContextComponent] {
-            try await manager.prepareOutboundPayload(for: id, maxTokens: 32768,
-                additionalComponents: [], tools: []).contextComponents
-        }
-        func deliver(_ components: [AgentCoreContextComponent], prompt: String, dataTools: IOSDataSourceTools? = nil) async throws -> String {
+        func deliver(prompt: String, dataTools: IOSDataSourceTools? = nil) async throws -> String {
             let turn = IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
             let result = try await IOSCoreAgentTurnRunner.run(runtime: runtime, conversationID: owner.uuidString,
                 runID: turn.submissionID, userMessageID: turn.userMessageID, assistantMessageID: turn.assistantMessageID,
-                prompt: prompt, systemPrompt: "Test conversation",
-                systemBlocks: IOSCoreAgentTurnRunner.buildSystemBlocks(from: components),
+                prompt: prompt, systemBlocks: [["id": "test", "text": "Test conversation"]],
                 route: ["protocol": "openai_chat", "endpoint": cfg.model_url, "api_key": "isolated-e2e",
                     "model": cfg.model_id, "context_window": 32768, "max_output_tokens": 512],
-                deviceTools: IOSCoreAgentTurnRunner.buildDeviceToolSchemas(), healthTool: tool, dataTools: dataTools, permissionProfile: "cautious", localModelClient: nil,
-                hostExecutor: IOSAgentHostExecutor(applicationRuntime: runtime), onPumpCreated: { _ in },
+                capabilities: IOSAgentHostExecutor.capabilities, healthTool: tool, dataTools: dataTools, permissionProfile: "cautious", localModelClient: nil,
+                hostExecutor: IOSAgentHostExecutor(applicationRuntime: runtime), permissionBroker: IOSAgentPermissionBroker(), onPumpCreated: { _ in },
                 callbacks: .init(onUserMessageCommitted: {}, onTextDelta: { _ in }, onReasoningDelta: { _ in },
                     onStreamReset: {}, onModelRetry: { _ in }, onToolStarted: { _, _, _ in }, onToolFinished: { _, _, _, _ in },
                     onJournalCommitted: {}, onApprovalRequest: { _, _ in .deny }, onUserQuestion: { _, _, _ in nil }))
@@ -1080,12 +1056,10 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         }
 
         try store.setSourceSelection(owner: owner, source: source, allowed: true)
-        let components = try await prepare(owner)
-        XCTAssertFalse(components.contains { $0.contextSystemSource == source })
         XCTAssertNil(try tool.schema(owner: other.uuidString, runtime: runtime))
-        let idle = try await deliver(components, prompt: "[E2E_HEALTH_IDLE]")
+        let idle = try await deliver(prompt: "[E2E_HEALTH_IDLE]")
         XCTAssertEqual(idle, "HEALTH_idle")
-        let received = try await deliver(components, prompt: "[E2E_HEALTH_READ]")
+        let received = try await deliver(prompt: "[E2E_HEALTH_READ]")
         XCTAssertEqual(received, "HEALTH_sample")
         let month = await tool.respond(owner: owner.uuidString, runtime: runtime, arguments: [
             "metrics": ["steps", "sleep"], "start_date": "2024-03-01", "end_date": "2024-03-31"
@@ -1113,18 +1087,14 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         ])
         XCTAssertNil(revoked["output"])
         XCTAssertEqual(revoked["is_error"] as? Bool, true)
-        let disabled = try await prepare(owner)
-        let absent = try await deliver(disabled, prompt: "[E2E_HEALTH_DISABLED]")
+        let absent = try await deliver(prompt: "[E2E_HEALTH_DISABLED]")
         XCTAssertEqual(absent, "HEALTH_absent")
 
         let feed = try installQueryFixture(runtime: runtime, owner: owner)
         let fetcher = URLFetcherService(logger: Logger(), applicationRuntime: runtime)
-        manager.urlFetcher = fetcher
         let tools = IOSDataSourceTools(fetcher: fetcher, model: cfg.model_id)
         XCTAssertTrue(try tools.schemas(owner: other.uuidString, runtime: runtime).isEmpty)
-        let active = try await prepare(owner)
-        XCTAssertFalse(active.contains { $0.contextSourceID != nil })
-        let response = try await deliver(active, prompt: "[E2E_CUSTOM_READ]", dataTools: tools)
+        let response = try await deliver(prompt: "[E2E_CUSTOM_READ]", dataTools: tools)
         XCTAssertEqual(response, "SOURCE_ok")
         let lastPage = await tools.respond(.custom, owner: owner.uuidString, runtime: runtime, arguments: [
             "source_id": feed.id.uuidString, "offset": 18, "limit": 2
@@ -1140,7 +1110,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         try store.setSourceSelection(owner: owner, source: feed.id.uuidString, allowed: false)
         let denied = await tools.respond(.custom, owner: owner.uuidString, runtime: runtime, arguments: ["source_id": feed.id.uuidString])
         XCTAssertNil(denied["output"])
-        let off = try await deliver(disabled, prompt: "[E2E_SOURCE_OFF]", dataTools: tools)
+        let off = try await deliver(prompt: "[E2E_SOURCE_OFF]", dataTools: tools)
         XCTAssertEqual(off, "SOURCE_off")
 
         if let id = cfg.device_fixture_id {
@@ -1148,9 +1118,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             for type in [DataSourceType.contacts, .calendars, .reminders] {
                 try store.setSourceSelection(owner: owner, source: type.conversationSourceKey, allowed: true)
             }
-            let scoped = try await prepare(owner)
-            XCTAssertFalse(scoped.contains { $0.contextSystemSource != nil })
-            let device = try await deliver(scoped, prompt: "[E2E_DEVICE_READ]", dataTools: tools)
+            let device = try await deliver(prompt: "[E2E_DEVICE_READ]", dataTools: tools)
             XCTAssertEqual(device, "SOURCE_device")
             let blocked = await tools.respond(.contacts, owner: other.uuidString, runtime: runtime, arguments: [:])
             XCTAssertNil(blocked["output"])
@@ -1161,7 +1129,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             for type in [DataSourceType.contacts, .calendars, .reminders] {
                 try store.setSourceSelection(owner: owner, source: type.conversationSourceKey, allowed: false)
             }
-            let after = try await deliver(disabled, prompt: "[E2E_SOURCE_OFF]", dataTools: tools)
+            let after = try await deliver(prompt: "[E2E_SOURCE_OFF]", dataTools: tools)
             XCTAssertEqual(after, "SOURCE_off")
         }
     }
@@ -2255,11 +2223,11 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             var reviewed = false
             _ = try await IOSCoreAgentTurnRunner.run(runtime: runtime, conversationID: owner.uuidString,
                 runID: turn.submissionID, userMessageID: turn.userMessageID, assistantMessageID: turn.assistantMessageID,
-                prompt: "[E2E_DIRECT_APPROVAL]", systemPrompt: "Test conversation", systemBlocks: [],
+                prompt: "[E2E_DIRECT_APPROVAL]", systemBlocks: [["id": "test", "text": "Test conversation"]],
                 route: ["protocol": "openai_chat", "endpoint": cfg.model_url, "api_key": "isolated-e2e",
                     "model": cfg.model_id, "context_window": 32768, "max_output_tokens": 512],
-                deviceTools: IOSCoreAgentTurnRunner.buildDeviceToolSchemas(), permissionProfile: "cautious", localModelClient: nil,
-                hostExecutor: IOSAgentHostExecutor(applicationRuntime: runtime), onPumpCreated: { _ in },
+                capabilities: IOSAgentHostExecutor.capabilities, permissionProfile: "cautious", localModelClient: nil,
+                hostExecutor: IOSAgentHostExecutor(applicationRuntime: runtime), permissionBroker: IOSAgentPermissionBroker(), onPumpCreated: { _ in },
                 callbacks: .init(onUserMessageCommitted: {}, onTextDelta: { _ in }, onReasoningDelta: { _ in },
                     onStreamReset: {}, onModelRetry: { _ in }, onToolStarted: { _, _, _ in }, onToolFinished: { _, _, _, _ in },
                     onJournalCommitted: {}, onApprovalRequest: { request, expiry in

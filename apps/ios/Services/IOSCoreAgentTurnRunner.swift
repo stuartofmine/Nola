@@ -113,28 +113,12 @@ nonisolated enum IOSCoreAgentTurnRunner {
         return try outcome.get()
     }
 
-    static func buildSystemBlocks(from contextComponents: [AgentCoreContextComponent]) -> [[String: Any]] {
-        contextComponents.enumerated().compactMap { idx, component in
-            let text: String
-            switch component.content {
-            case .string(let raw): text = raw
-            default:
-                guard let encoded = try? AppleJSONCodec.encoder.encode(component.content),
-                      let string = String(data: encoded, encoding: .utf8) else { return nil }
-                text = string
-            }
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            let trimmedID = component.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ["id": trimmedID.isEmpty ? "context_\(component.kind.rawValue)_\(idx)" : trimmedID, "text": text]
-        }
-    }
-
     static func run(
         runtime: IOSApplicationRuntime, conversationID: String, runID: String,
         userMessageID: String, assistantMessageID: String, prompt: String,
         userContentJSON: String? = nil, goalInstruction: AgentCoreJSONValue? = nil,
-        queuedMessageID: String? = nil, automationLease: IOSAutomationExecutionLease? = nil, systemPrompt: String,
-        attachments: [ModelInput.Attachment] = [], systemBlocks: [[String: Any]] = [],
+        queuedMessageID: String? = nil, automationLease: IOSAutomationExecutionLease? = nil,
+        attachments: [ModelInput.Attachment] = [], systemBlocks: [[String: String]] = [],
         route: [String: Any], capabilities: [AgentCoreCapability],
         healthTool: IOSHealthTool? = nil, dataTools: IOSDataSourceTools? = nil,
         permissionProfile: String? = nil, localModelClient: LLMClient?, hostExecutor: IOSAgentHostExecutor,
@@ -163,7 +147,6 @@ nonisolated enum IOSCoreAgentTurnRunner {
         if let automationLease {
             req["automation_lease"] = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(automationLease))
         }
-        if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { req["system_prompt"] = systemPrompt }
         // Preserve the composer order, including duplicate names, in the event and model input.
         if !attachments.isEmpty { req["attachments"] = attachments.map(\.corePayload) }
         if !systemBlocks.isEmpty { req["system_blocks"] = systemBlocks }

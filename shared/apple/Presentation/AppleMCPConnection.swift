@@ -15,7 +15,7 @@ nonisolated extension AppleMCPServerState {
         default: protocolVersion == nil ? .unknown : .available
         }
     }
-    var offers: Int { (tools?.count ?? 0) + (resources?.count ?? 0) + (resourceTemplates?.count ?? 0) + (prompts?.count ?? 0) }
+    var offers: Int { [tools?.count, resources?.count, resourceTemplates?.count, prompts?.count].compactMap { $0 }.reduce(0, +) }
 }
 
 /// What a person started on a connection. How it ended comes back with the state of the server, which Core keeps.

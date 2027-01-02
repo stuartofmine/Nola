@@ -56,48 +56,6 @@ nonisolated enum ModelParameterNumberParser {
     }
 }
 
-nonisolated public enum PromptResponseStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    case professional = "professional"
-    case casual = "casual"
-    case playful = "playful"
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .professional:
-            return NSLocalizedString(
-                "prompt.response_style.professional",
-                value: "Professional",
-                comment: "Professional response style name"
-            )
-        case .casual:
-            return NSLocalizedString(
-                "prompt.response_style.casual",
-                value: "Casual",
-                comment: "Casual response style name"
-            )
-        case .playful:
-            return NSLocalizedString(
-                "prompt.response_style.playful",
-                value: "Playful",
-                comment: "Playful response style name"
-            )
-        }
-    }
-
-    public var promptInstruction: String {
-        switch self {
-        case .professional:
-            return "Current response style: professional.\nBe restrained, accurate, polished, and direct. Preserve the user's language."
-        case .casual:
-            return "Current response style: casual.\nBe natural, calm, friendly, and reliable. Preserve the user's language."
-        case .playful:
-            return "Current response style: playful.\nBe lively and lightly humorous when appropriate without becoming exaggerated or distracting. Preserve the user's language."
-        }
-    }
-}
-
 nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     public var maxContextLength: Int = appleCoreDefaultContextWindowTokens
     public var compactThresholdTokens: Int? = nil
@@ -116,7 +74,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     /// Whether the UI should progressively display streaming chunks as they arrive.
     /// If false, the UI will only show the final generated output after the stream completes.
     public var streamOutput: Bool = true
-    public var responseStyle: PromptResponseStyle = .casual
     public var customSystemPrompt: String = ""
 
     private enum CodingKeys: String, CodingKey {
@@ -135,7 +92,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         case reasoningPreference
         case showThinking
         case streamOutput
-        case responseStyle
         case customSystemPrompt
     }
 
@@ -152,7 +108,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         stopSequences: "",
         showThinking: true,
         streamOutput: true,
-        responseStyle: .casual,
         customSystemPrompt: ""
     )
 
@@ -169,7 +124,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         stopSequences: "",
         showThinking: true,
         streamOutput: true,
-        responseStyle: .casual,
         customSystemPrompt: ""
     )
 
@@ -187,7 +141,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         stopSequences: String = "",
         showThinking: Bool = true,
         streamOutput: Bool = true,
-        responseStyle: PromptResponseStyle = .casual,
         customSystemPrompt: String = ""
     ) {
         self.maxContextLength = maxContextLength
@@ -203,7 +156,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         self.stopSequences = stopSequences
         self.showThinking = showThinking
         self.streamOutput = streamOutput
-        self.responseStyle = responseStyle
         self.customSystemPrompt = customSystemPrompt
     }
 
@@ -234,7 +186,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
             if let v = try fields.decodeIfPresent(String.self, forKey: .reasoningPreference) { value.reasoningPreference = v }
             if let v = try fields.decodeIfPresent(Bool.self, forKey: .showThinking) { value.showThinking = v }
             if let v = try fields.decodeIfPresent(Bool.self, forKey: .streamOutput) { value.streamOutput = v }
-            if let v = try fields.decodeIfPresent(PromptResponseStyle.self, forKey: .responseStyle) { value.responseStyle = v }
             if let v = try fields.decodeIfPresent(String.self, forKey: .customSystemPrompt) { value.customSystemPrompt = v }
             parameters = value
         }

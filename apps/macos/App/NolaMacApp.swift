@@ -770,7 +770,6 @@ struct MacSettingsView: View {
     }
     @State private var defaultExecutionBackend = MacAssistantPreferences.defaultExecutionBackend
     @State private var defaultReasoningEffort = MacAssistantPreferences.defaultReasoningEffort
-    @State private var defaultResponseStyle = MacAssistantPreferences.defaultResponseStyle
     private var autoCompactTriggerPercent: Int { MacConversationPreferences.shared.compaction.value }
     @State private var hooksEnabled = MacAssistantPreferences.hooksEnabled
     @State private var pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
@@ -794,8 +793,6 @@ struct MacSettingsView: View {
     @State private var isUpdatingNotificationSettings = false
     @State private var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     @State private var notificationFeedback: String?
-    @State private var userPreferences = MacAssistantPreferences.userPreferences
-    @State private var userPreferencesSaveTask: Task<Void, Never>?
     @AppStorage(MacRunNotificationPreferenceKeys.agentCompletion) private var agentCompletionNotifications = true
     @AppStorage(MacRunNotificationPreferenceKeys.notificationsEnabled) private var notificationsEnabled = true
     private let skipsAutomaticHostVerification: Bool
@@ -938,7 +935,6 @@ struct MacSettingsView: View {
         .onChange(of: selectedCategory) { old, _ in if old == .messaging { leaveHostVerification() } }
         .background { MacWindowCloseObserver(onClose: leaveHostVerification).frame(width: 0, height: 0) }
         .onDisappear {
-            flushUserPreferencesSave()
             providerSummaryTask?.cancel(); providerSummaryTask = nil; leaveHostVerification()
         }
     }
@@ -1074,35 +1070,15 @@ struct MacSettingsView: View {
         initialSection = MacAssistantPreferences.initialSection
         defaultExecutionBackend = MacAssistantPreferences.defaultExecutionBackend
         defaultReasoningEffort = MacAssistantPreferences.defaultReasoningEffort
-        defaultResponseStyle = MacAssistantPreferences.defaultResponseStyle
         hooksEnabled = MacAssistantPreferences.hooksEnabled
         pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
         externalAgentMcpBridgeEnabled = MacAssistantPreferences.externalAgentMcpBridgeEnabled
         userHooks = MacHooksStore.loadUserHooks()
-        // Text being typed is saved a moment later, so it stays.
-        if userPreferencesSaveTask == nil { userPreferences = MacAssistantPreferences.userPreferences }
         Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
     }
 
     private func persistedBinding<T>(_ binding: Binding<T>, save: @escaping (T) -> Void) -> Binding<T> {
         Binding(get: { binding.wrappedValue }, set: { binding.wrappedValue = $0; save($0) })
-    }
-
-    private func scheduleUserPreferencesSave(_ value: String) {
-        userPreferencesSaveTask?.cancel()
-        userPreferencesSaveTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1_000))
-            guard !Task.isCancelled else { return }
-            userPreferencesSaveTask = nil
-            MacAssistantPreferences.setUserPreferences(value)
-        }
-    }
-
-    private func flushUserPreferencesSave() {
-        guard userPreferencesSaveTask != nil else { return }
-        userPreferencesSaveTask?.cancel()
-        userPreferencesSaveTask = nil
-        MacAssistantPreferences.setUserPreferences(userPreferences)
     }
 
     private func leaveHostVerification() {
@@ -1364,12 +1340,6 @@ struct MacSettingsView: View {
                     Text(String(localized: "reasoning.effort.xhigh", table: "Reasoning")).tag("xhigh")
                     Text(String(localized: "reasoning.effort.max", table: "Reasoning")).tag("max")
                 }
-                Picker(macSettingsText("mac.settings.agent.response_style", "Response style"),
-                       selection: persistedBinding($defaultResponseStyle) { MacAssistantPreferences.setDefaultResponseStyle($0) }) {
-                    Text(String(localized: "Concise")).tag("concise")
-                    Text(String(localized: "Balanced")).tag("balanced")
-                    Text(String(localized: "Detailed")).tag("detailed")
-                }
                 Picker(macSettingsText("mac.settings.agent.auto_compact", "Auto-compact context at"),
                        selection: MacConversationPreferences.shared.compaction.binding(in: MacApplicationPort.shared, completion: directoryPreferenceSaved)) {
                     ForEach(CorePresentationPolicy.compactionChoices(including: autoCompactTriggerPercent), id: \.self) { pct in
@@ -1379,30 +1349,8 @@ struct MacSettingsView: View {
                 .disabled(!MacConversationPreferences.shared.compaction.canEdit)
                 .accessibilityIdentifier("settings.agent.compaction")
             }
+            MacAnsweringSection()
             Section(macSettingsText("mac.settings.section.long_term_memory", "Long-term Memory")) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(macSettingsText("mac.settings.agent.user_preferences", "User preferences"))
-                        .font(.callout.weight(.medium))
-                    MacInspectorDocumentEditor(
-                        text: Binding(
-                            get: { userPreferences },
-                            set: { newValue in
-                                guard userPreferences != newValue else { return }
-                                userPreferences = newValue
-                                scheduleUserPreferencesSave(newValue)
-                            }
-                        ),
-                        placeholder: macSettingsText("mac.settings.agent.user_preferences", "User preferences"),
-                        minHeight: 120,
-                        fontSize: 13,
-                        onFocusChange: { focused in
-                            if !focused {
-                                flushUserPreferencesSave()
-                            }
-                        }
-                    )
-                    .accessibilityLabel(macSettingsText("mac.settings.agent.user_preferences", "User preferences"))
-                }
                 Button {
                     openWindow(id: "memory-center")
                 } label: {

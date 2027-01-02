@@ -162,33 +162,6 @@ nonisolated public struct IntelligenceIngestRequest: Codable, Sendable {
     }
 }
 
-nonisolated public struct IntelligenceRecallRequest: Codable, Sendable {
-    public var query: String
-    public var limit: Int
-    public var kinds: [IntelligenceMemoryKind]
-    public var source: String?
-    public var minimumScore: Double
-
-    public init(
-        query: String,
-        limit: Int = 8,
-        kinds: [IntelligenceMemoryKind] = [],
-        source: String? = nil,
-        minimumScore: Double = 0.18
-    ) {
-        self.query = query
-        self.limit = limit
-        self.kinds = kinds
-        self.source = source
-        self.minimumScore = minimumScore
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case query, limit, kinds, source
-        case minimumScore = "minimum_score"
-    }
-}
-
 nonisolated public enum PersonalIntelligenceCore {
     public nonisolated static var isAvailable: Bool {
 #if canImport(NolaCore)
@@ -200,18 +173,6 @@ nonisolated public enum PersonalIntelligenceCore {
 
     public nonisolated static func ingest(_ request: IntelligenceIngestRequest) -> [String: AgentCoreJSONValue]? {
         IOSApplicationRuntime.shared?.ingestIntelligence(request)
-    }
-
-    public nonisolated static func recall(_ request: IntelligenceRecallRequest) -> [String: AgentCoreJSONValue]? {
-        IOSApplicationRuntime.shared?.recallIntelligence(request)
-    }
-
-    public nonisolated static func recallContext(for query: String, limit: Int = 6) -> String {
-        guard let value = recall(IntelligenceRecallRequest(query: query, limit: limit))?["context"],
-              case .string(let context) = value else {
-            return ""
-        }
-        return context.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
     }
 
     public nonisolated static func snapshot() -> [String: AgentCoreJSONValue]? {
@@ -265,16 +226,6 @@ extension IOSApplicationRuntime {
         #if canImport(NolaCore)
         withIntelligenceHandle { handle in
             PersonalIntelligenceCore.call(request) { nola_core_application_intelligence_ingest(handle, $0, $1) }
-        }
-        #else
-        nil
-        #endif
-    }
-
-    func recallIntelligence(_ request: IntelligenceRecallRequest) -> [String: AgentCoreJSONValue]? {
-        #if canImport(NolaCore)
-        withIntelligenceHandle { handle in
-            PersonalIntelligenceCore.call(request) { nola_core_application_intelligence_recall(handle, $0, $1) }
         }
         #else
         nil

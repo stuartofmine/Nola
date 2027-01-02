@@ -39,11 +39,9 @@ struct MacExpertDirectoryManagementView: View {
     @State private var pendingNavigation: Navigation?
     @State private var copiedPromptRoleID: String?
     @State private var showsAdvancedSettings = false
-    @StateObject private var templates = MacPromptLibrary.service
 
     private enum Navigation { case select(MacPersistentAgent?), preview(AppleExpertRoleTemplate), close }
 
-    private var readableTemplates: [PromptTemplate] { templates.templates.filter(templates.canReadTemplate) }
     private var filteredRoleTemplates: [AppleExpertRoleTemplate] {
         AppleExpertDirectoryFilter.filterRoles(roleTemplates, query: sidebarQuery, locale: locale)
     }
@@ -725,12 +723,7 @@ struct MacExpertDirectoryManagementView: View {
                     availableModelIDs: Set(currentOptions.map(\.id)),
                     supportsExpertReasoning: supportsExpertReasoning,
                     supportedReasoningEfforts: { try workspace.agentReasoningEfforts?(configuration.modelID) ?? [] },
-                    isReadableTemplate: { id in
-                        readableTemplates.contains(where: { $0.id.uuidString == id })
-                            || roleTemplates.contains(where: { $0.id == id })
-                    },
                     unavailableModelMessage: String(localized: "Choose an available expert model."),
-                    unavailableTemplateMessage: String(localized: "Choose a readable prompt template."),
                     unsupportedReasoningMessage: String(localized: "This Host does not support expert reasoning levels."),
                     unavailableReasoningMessage: String(localized: "Choose an available expert reasoning level.")
                 )

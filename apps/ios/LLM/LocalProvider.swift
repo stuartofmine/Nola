@@ -253,13 +253,6 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
 
     // New chat API: allow caller to provide a systemPrompt and control thinking output.
     public func chat(message: String, systemPrompt: String?, enableThinking: Bool, timeout: TimeInterval?) async throws -> String {
-        let system: String
-        if let systemPrompt {
-            system = systemPrompt
-        } else {
-            system = try PromptTemplates.chatSystem
-        }
-
         Logger.shared.log("LocalProvider.chat using model: \(selectedModel.name)", level: .debug)
 
         // Delegate to MLXService to generate a complete response honoring systemPrompt, thinking flag, and timeout
@@ -269,14 +262,14 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
                 resp = try await withTimeout(timeout) {
                     try await self.generateComplete(
                         prompt: message,
-                        systemPrompt: system,
+                        systemPrompt: systemPrompt,
                         enableThinking: enableThinking
                     )
                 }
             } else {
                 resp = try await generateComplete(
                     prompt: message,
-                    systemPrompt: system,
+                    systemPrompt: systemPrompt,
                     enableThinking: enableThinking
                 )
             }
@@ -291,15 +284,11 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
     public func generateSummaryStream(input: ModelInput) -> AsyncThrowingStream<String, Error> {
         // Detect chat mode by checking if candidates is empty and message is in userPrefs
         let isChat = input.candidates.isEmpty && input.userPrefs["message"] != nil
-        var corePreparedPrompt: (system: String, prompt: String)?
         
         // Build prompt based on mode
         let promptResult: Result<String, Error>
         do {
-            corePreparedPrompt = try decodePreparedCorePrompt(input: input)
-            if let corePreparedPrompt {
-                promptResult = .success(corePreparedPrompt.prompt)
-            } else if isChat {
+            if isChat {
                 promptResult = .success(input.userPrefs["message"] ?? "")
             } else {
                 // Summarization mode: structured JSON
@@ -307,12 +296,12 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
                 promptResult = .success(p)
             }
         } catch {
-            corePreparedPrompt = nil
             promptResult = .failure(error)
         }
 
-        let style = PromptResponseStyle(rawValue: input.userPrefs["response_style"] ?? "") ?? .casual
-        let customSystemPrompt = input.userPrefs["custom_system_prompt"]
+        // A chat message goes as it is: Core has already written what the model is told.
+        let told = input.userPrefs["custom_system_prompt"].flatMap { $0.isEmpty ? nil : $0 }
+        let systemPrompt = isChat ? told : PromptTemplates.summarizationSystem
 
         return AsyncThrowingStream { continuation in
             let task = Task {
@@ -323,17 +312,6 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
                 case .success(let prompt):
                     do {
                         try Task.checkCancellation()
-                        let systemPrompt: String
-                        if let corePreparedPrompt {
-                            systemPrompt = corePreparedPrompt.system
-                        } else if isChat {
-                            systemPrompt = try PromptTemplates.chatSystem(
-                                responseStyle: style,
-                                customSystemPrompt: customSystemPrompt
-                            )
-                        } else {
-                            systemPrompt = PromptTemplates.summarizationSystem
-                        }
                         let stream = try await self.generationStream(prompt: prompt, systemPrompt: systemPrompt, enableThinking: self.enableThinking)
                         for try await chunk in stream {
                             try Task.checkCancellation()
@@ -354,38 +332,6 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
     
     // MARK: - Prompt Building
 
-    private func decodePreparedCorePrompt(input: ModelInput) throws -> (system: String, prompt: String)? {
-        guard input.userPrefs["prepared_core_payload"] == "true" else { return nil }
-        guard let rawPayload = input.userPrefs["prepared_core_payload_json"],
-              let data = rawPayload.data(using: .utf8),
-              let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let systemPrompt = envelope["system_prompt"] as? String,
-              !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let rawMessages = envelope["messages"] as? [[String: Any]] else {
-            throw NolaError.invalidInput(reason: "Invalid prepared Core prompt envelope")
-        }
-
-        let conversation = rawMessages.filter { message in
-            (message["role"] as? String) != "system"
-        }
-        let conversationData = try JSONSerialization.data(
-            withJSONObject: conversation,
-            options: [.sortedKeys, .withoutEscapingSlashes]
-        )
-        guard let conversationJSON = String(data: conversationData, encoding: .utf8) else {
-            throw NolaError.invalidInput(reason: "Failed to encode prepared Core conversation")
-        }
-        return (
-            system: systemPrompt,
-            prompt: """
-            Continue the typed conversation below and answer the latest user message. Preserve role and tool-call boundaries exactly.
-            <conversation_json>
-            \(conversationJSON)
-            </conversation_json>
-            """
-        )
-    }
-    
     private func buildPrompt(input: ModelInput) throws -> String {
         // Convert input to JSON
         let encoder = JSONEncoder()

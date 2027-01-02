@@ -459,7 +459,6 @@ private enum PersonalCapabilityDeleteTarget: Identifiable {
 struct PersonalCapabilitiesLibraryView: View {
     private let onLibraryReloaded: ((ChatCapabilityLibrarySnapshot) -> Void)?
     var hostSkills: [UserUploadedContextItem] = []
-    var onUseSkill: ((String) -> Void)? = nil
     @EnvironmentObject private var container: ServiceContainer
     private enum ActiveSheet: Identifiable {
         case pairPluginHost
@@ -488,13 +487,11 @@ struct PersonalCapabilitiesLibraryView: View {
     init(
         initialKind: PersonalCapabilityKind = .skills,
         onLibraryReloaded: ((ChatCapabilityLibrarySnapshot) -> Void)? = nil,
-        hostSkills: [UserUploadedContextItem] = [],
-        onUseSkill: ((String) -> Void)? = nil
+        hostSkills: [UserUploadedContextItem] = []
     ) {
         _selectedKind = State(initialValue: initialKind)
         self.onLibraryReloaded = onLibraryReloaded
         self.hostSkills = hostSkills
-        self.onUseSkill = onUseSkill
     }
 
     @State private var selectedKind: PersonalCapabilityKind
@@ -807,8 +804,7 @@ struct PersonalCapabilitiesLibraryView: View {
                             detail: summary.isEmpty ? skillPreview(item.content) : summary,
                             icon: "nola-file", enabled: item.enabled,
                             onToggle: { toggleSkill(item, enabled: $0) }, onEdit: { openSkill(item) },
-                            onDelete: { prepareSkillDeletion(item) }, identifier: "intelligence.capabilities.skill.\(item.id.uuidString)",
-                            onUse: item.enabled ? onUseSkill.map { use in { use(item.name) } } : nil
+                            onDelete: { prepareSkillDeletion(item) }, identifier: "intelligence.capabilities.skill.\(item.id.uuidString)"
                         )
                         .disabled(pendingEdits.contains(item.id))
                     }
@@ -820,10 +816,6 @@ struct PersonalCapabilitiesLibraryView: View {
                     Text(skill.description).foregroundStyle(.secondary)
                     Text(skill.content).textSelection(.enabled)
                     Text("chat.more_settings.skills.host_managed").font(.subheadline).foregroundStyle(DesignTokens.contentColor)
-                    if let onUseSkill, skill.enabled {
-                        Button("chat.context.skills.use") { onUseSkill(skill.name) }
-                            .frame(minHeight: 44)
-                    }
                 }.disclosureGroupStyle(NolaRowDisclosureStyle())
             }
         case .mcp:
@@ -1061,7 +1053,6 @@ private struct PersonalCapabilityCard: View {
     let onToggle: (Bool) -> Void
     let onEdit, onDelete: () -> Void
     let identifier: String
-    var onUse: (() -> Void)?
     /// Set for a server that is on. It has no state before the first contact.
     var mcpState: AppleMCPServerState??
 
@@ -1105,15 +1096,6 @@ private struct PersonalCapabilityCard: View {
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel(Text("More")).accessibilityIdentifier("\(identifier).menu")
-            }
-            if let onUse {
-                Button(action: onUse) {
-                    Label("chat.context.skills.use", systemImage: "arrow.turn.down.left")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.actionColor)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(NolaPressableStyle()).accessibilityIdentifier("\(identifier).use")
             }
             Divider()
         }

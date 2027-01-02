@@ -28,22 +28,6 @@ nonisolated enum IOSContainerCloudConfigurationFailure: String, Error {
     }
 }
 
-private struct IOSPromptTemplatePersistence: PromptTemplatePersistence {
-    let store: IOSApplicationRuntime?
-
-    func load() throws -> PromptTemplateSnapshot? {
-        guard let store else { throw PromptTemplateReadError.unavailable }
-        guard let setting = try store.productSetting(key: "prompt.templates") else { return nil }
-        return try AppleJSONCodec.decoder.decode(PromptTemplateSnapshot.self, from: Data(setting.valueJSON.utf8))
-    }
-
-    func save(_ snapshot: PromptTemplateSnapshot) throws {
-        guard let store else { throw PromptTemplateReadError.unavailable }
-        guard let valueJSON = String(data: try AppleJSONCodec.encoder.encode(snapshot), encoding: .utf8) else { throw PromptTemplateReadError.unavailable }
-        _ = try store.putProductSetting(key: "prompt.templates", valueJSON: valueJSON, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
-    }
-}
-
 public struct DataSourceFetchSummary {
     public let events: [RawEvent]
     public let perSourceCounts: [String: Int]
@@ -85,7 +69,6 @@ public final class ServiceContainer: ObservableObject {
     @Published public var pendingNotificationDedupeKey: String? = nil
     @Published public var recentProcessedEvents: [ProcessedEvent] = []
     @Published var urlFetcher: URLFetcherService?
-    @Published var promptTemplates: PromptTemplateService?
     @Published var useLocalModel = false
     @Published var localModelStatus: LocalModelStatus? = nil
 
@@ -110,11 +93,14 @@ public final class ServiceContainer: ObservableObject {
         initial: UserDefaults.standard.object(forKey: IOSConversationOrganizationStore.autoArchiveDaysKey) as? Int,
         normalize: { CorePresentationPolicy.archiveDays($0) }
     )
+    let compactionControl = ApplePreferenceControl(
+        AppleDirectoryPreferences.compaction, normalize: { CorePresentationPolicy.effectiveCompactionPercent($0) }
+    )
     let dataManager: DataManager
     let localJSONStorage: LocalJSONStorage?
     let summaryStorage = SummaryStorageService()
     let chatMemoryProfileStore: ChatMemoryProfileStore
-    var dataSources: [DataSource] { didSet { contextManager?.dataSources = dataSources } }
+    var dataSources: [DataSource]
     public internal(set) var healthDataSource: HealthDataSource? = nil
     let preprocessor = EventPreprocessor()
     let rulesEngine = RulesEngine()
@@ -126,7 +112,6 @@ public final class ServiceContainer: ObservableObject {
     public var notificationStore: NotificationStore?
     public var notificationManager: NotificationManager?
     public var conversationStore: ConversationStore?
-    public var contextManager: ContextManager?
     lazy var scheduler: Scheduler = Scheduler(container: self, preprocessor: preprocessor, rules: rulesEngine)
 
     public func fetchEventsFromDataSources(pastWindow: TimeInterval = 7 * 24 * 3600, futureWindow: TimeInterval = 7 * 24 * 3600, urlFetchPolicy: URLFetchPolicy = .allEnabled) async -> DataSourceFetchSummary {
@@ -223,23 +208,17 @@ public final class ServiceContainer: ObservableObject {
         self.chatMemoryProfileStore = chatMemoryProfileStore ?? CanonicalChatMemoryProfileStore(applicationRuntime: applicationRuntime)
 
         do {
-            let convStore = try LocalConversationStore(applicationRuntime: applicationRuntime)
-            self.conversationStore = convStore
-            let cm = DefaultContextManager(store: convStore, profileStore: self.chatMemoryProfileStore)
-            cm.localJSONStorage = self.localJSONStorage
-            cm.dataSources = self.dataSources
-            self.contextManager = cm
+            self.conversationStore = try LocalConversationStore(applicationRuntime: applicationRuntime)
         } catch {
-            logger.log(.error, "ServiceContainer", "Failed to initialize ConversationStore/ContextManager", metadata: ["error": error.localizedDescription])
+            logger.log(.error, "ServiceContainer", "Failed to initialize ConversationStore", metadata: ["error": error.localizedDescription])
         }
 
         if !isRunningUnitTests {
             self.urlFetcher = URLFetcherService(logger: logger, maxURLs: ClientConfig.shared.effectiveURLLimit(), maxHistoryEntries: 90, userDefaults: UserDefaults.standard, applicationRuntime: applicationRuntime)
-            self.promptTemplates = PromptTemplateService(logger: logger, persistence: IOSPromptTemplatePersistence(store: applicationRuntime))
             self.medicationService = MedicationService(logger: logger)
         }
         self.llmClient = ModelService(provider: PlaceholderLocalProvider.shared)
-        self.dataManager.attachCanonicalServices(applicationRuntime: applicationRuntime, conversationStore: self.conversationStore, promptTemplates: self.promptTemplates)
+        self.dataManager.attachCanonicalServices(applicationRuntime: applicationRuntime)
 
         if !isRunningUnitTests {
             _ = self.scheduler
@@ -297,10 +276,6 @@ public final class ServiceContainer: ObservableObject {
             if let store = self?.unifiedStorage as? FileBasedUnifiedStorage {
                 let apply: @MainActor ([ProcessedEvent]) -> Void = { [weak self] in self?.recentProcessedEvents = $0 }
                 Task.detached(priority: .utility) { await apply((try? await store.fetchProcessedEventsAsync(limit: nil)) ?? []) }
-            }
-            if let dm = self?.contextManager as? DefaultContextManager, let client = self?.llmClient {
-                dm.llmClient = client; dm.urlFetcher = self?.urlFetcher
-                dm.dataSources = self?.dataSources; dm.localJSONStorage = self?.localJSONStorage
             }
             Task { @MainActor in
                 self?.mainActorWatchdog.setStage("startup:drainAndReplayCandidates")

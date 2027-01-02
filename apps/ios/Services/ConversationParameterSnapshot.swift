@@ -21,10 +21,6 @@ nonisolated enum ConversationParameterSnapshot {
         }
         result.showThinking = try boolean("showThinking", fallback: true)
         result.streamOutput = try boolean("streamOutput", fallback: true)
-        if let value = values["responseStyle"] {
-            guard case .string(let raw) = value, let style = PromptResponseStyle(rawValue: raw) else { throw IOSApplicationRuntimeError.invalidResponse }
-            result.responseStyle = style
-        } else { result.responseStyle = .casual }
         if let value = values["customSystemPrompt"] {
             guard case .string(let text) = value else { throw IOSApplicationRuntimeError.invalidResponse }
             result.customSystemPrompt = text
@@ -127,8 +123,11 @@ nonisolated enum ConversationParameterSnapshot {
         ]) { _, new in new }
         models[modelKey] = fields; root["modelOverrides"] = models
         var options = root["clientModelPresentation"] as? [String: Any] ?? [:]
-        options[modelKey] = ["showThinking": parameters.showThinking, "streamOutput": parameters.streamOutput,
-            "responseStyle": parameters.responseStyle.rawValue, "customSystemPrompt": parameters.customSystemPrompt]
+        // What another version or device keeps here stays as it is.
+        var own = options[modelKey] as? [String: Any] ?? [:]
+        own.merge(["showThinking": parameters.showThinking, "streamOutput": parameters.streamOutput,
+            "customSystemPrompt": parameters.customSystemPrompt]) { _, new in new }
+        options[modelKey] = own
         root["clientModelPresentation"] = options
         return String(decoding: try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys]), as: UTF8.self)
     }

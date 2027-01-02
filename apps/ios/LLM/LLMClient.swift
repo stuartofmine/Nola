@@ -151,7 +151,6 @@ public struct LLMSummaryInvocation {
     public let scenario: LLMAuxiliaryInvocationScenario
     private let provider: LLMClient
     private let scope: LLMAuxiliaryInvocationScope
-    private var ledgerOverride: IOSApplicationRuntime?
 
     public init(ownerID: String, operationID: UUID = UUID(), configurationRevision: UInt64 = 0, provider: LLMClient,
                 scope: LLMAuxiliaryInvocationScope? = nil, scenario: LLMAuxiliaryInvocationScenario = .eventSummary) {
@@ -164,12 +163,6 @@ public struct LLMSummaryInvocation {
         self.scenario = scenario
     }
 
-    func usingLedger(_ runtime: IOSApplicationRuntime) -> Self {
-        var copy = self
-        copy.ledgerOverride = runtime
-        return copy
-    }
-
     public func generate(input: ModelInput, timeout: TimeInterval?) async throws -> ModelOutput {
         try await generateReceipt(input: input, timeout: timeout).output
     }
@@ -179,7 +172,7 @@ public struct LLMSummaryInvocation {
             throw NolaError.llm(.unknown)
         }
         try Task.checkCancellation()
-        guard let ledger = ledgerOverride ?? IOSApplicationRuntime.shared else {
+        guard let ledger = IOSApplicationRuntime.shared else {
             throw NolaError.invalidInput(reason: "Canonical auxiliary invocation ledger is unavailable")
         }
         if let remote = provider as? LLMRemoteAuxiliaryInvocationProviding {
@@ -420,18 +413,6 @@ nonisolated public struct LLMAgentCapabilities: Sendable, Equatable, Encodable {
 
 public protocol LLMAgentCapabilityProviding: LLMClient {
     var agentCapabilities: LLMAgentCapabilities { get }
-}
-
-/// Optional provider capability for preserving the stable Core-composed prompt
-/// prefix across Agent turns. This belongs to the provider contract so every
-/// platform can use the same cache identity without depending on an iOS Host adapter.
-public protocol AgentPromptCacheIdentityClient: LLMClient {
-    func chatAgentTurn(
-        message: String,
-        systemPrompt: String,
-        enableThinking: Bool,
-        stablePrefixSHA256: String
-    ) async throws -> String
 }
 
 // Default implementation for chat method

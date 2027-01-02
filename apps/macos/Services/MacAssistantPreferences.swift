@@ -13,7 +13,9 @@ nonisolated enum MacProductSettingKeys {
     static let defaultExecutionBackend = "assistant.default_execution_backend"
     static let defaultPermissionProfile = "assistant.default_permission_profile"
     static let defaultReasoningEffort = "assistant.default_reasoning_effort"
-    static let defaultResponseStyle = "assistant.default_response_style"
+    static let responseStyle = "assistant.response_style"
+    /// The name of the same setting in earlier versions.
+    static let formerResponseStyle = "assistant.default_response_style"
     static let autoCompactTriggerPercent = AppleDirectoryPreferences.compaction.key
     static let hooksEnabled = "assistant.hooks.enabled"
     static let pluginHooksEnabled = "assistant.hooks.plugin_enabled"
@@ -35,7 +37,8 @@ nonisolated enum MacProductSettingKeys {
         defaultExecutionBackend,
         defaultPermissionProfile,
         defaultReasoningEffort,
-        defaultResponseStyle,
+        responseStyle,
+        formerResponseStyle,
         autoCompactTriggerPercent,
         hooksEnabled,
         pluginHooksEnabled,
@@ -99,10 +102,6 @@ enum MacAssistantPreferences {
         let value: Value
     }
 
-    static var userPreferences: String {
-        userPreferences(in: MacApplicationPort.shared)
-    }
-
     static var retrievalEnabled: Bool {
         retrievalEnabled(in: MacApplicationPort.shared)
     }
@@ -117,14 +116,6 @@ enum MacAssistantPreferences {
 
     static var contextLimit: Int {
         contextLimit(in: MacApplicationPort.shared)
-    }
-
-    static func userPreferences(in store: MacApplicationPort) -> String {
-        value(for: MacProductSettingKeys.userPreferences, default: "", in: store)
-    }
-
-    static func setUserPreferences(_ value: String, in store: MacApplicationPort = MacApplicationPort.shared) {
-        set(value, for: MacProductSettingKeys.userPreferences, in: store)
     }
 
     nonisolated static func retrievalEnabled(in store: MacApplicationPort) -> Bool {
@@ -174,16 +165,6 @@ enum MacAssistantPreferences {
 
     static func setDefaultReasoningEffort(_ effort: String, in store: MacApplicationPort = MacApplicationPort.shared) {
         set(effort.isEmpty ? "automatic" : effort, for: MacProductSettingKeys.defaultReasoningEffort, in: store)
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
-    }
-
-    static var defaultResponseStyle: String {
-        value(for: MacProductSettingKeys.defaultResponseStyle, default: "balanced", in: MacApplicationPort.shared)
-    }
-
-    static func setDefaultResponseStyle(_ style: String, in store: MacApplicationPort = MacApplicationPort.shared) {
-        let normalized = ["concise", "balanced", "detailed"].contains(style) ? style : "balanced"
-        set(normalized, for: MacProductSettingKeys.defaultResponseStyle, in: store)
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
 

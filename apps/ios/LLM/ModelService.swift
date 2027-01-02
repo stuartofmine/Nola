@@ -35,25 +35,6 @@ public final class ModelService: LLMClient {
         }
     }
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
-    private struct AuxiliaryRefreshCursor: Codable, Sendable {
-        let source_host_id: String
-        let operation_id: String
-        var wire: AgentCoreJSONValue { .object(["source_host_id": .string(source_host_id), "operation_id": .string(operation_id)]) }
-    }
-    private struct AuxiliaryRefreshPage: Decodable {
-        struct Reference: Decodable { let source_host_id: String; let operation_id: String; let attempt_id: String }
-        let references: [Reference]
-        let next_cursor: AuxiliaryRefreshCursor?
-    }
-    private var auxiliaryRefreshCursors: [UUID: AuxiliaryRefreshCursor] = [:]
-    public struct AuxiliarySourceRefreshReport: Sendable {
-        public let refreshed: Int
-        public let skipped: Int
-        public let failed: Int
-        public let pending: Int
-        public let hasMore: Bool
-    }
-
     public init(provider: LLMClient) {
         self.installedProvider = provider
     }
@@ -86,85 +67,6 @@ public final class ModelService: LLMClient {
         providerLock.lock()
         defer { providerLock.unlock() }
         return (installedProvider, installedProviderRevision)
-    }
-
-    /// Explicit source refresh, including late usage on an already terminal
-    /// operation. This never admits or dispatches a new physical request.
-    public func refreshAuxiliarySource(scope: LLMAuxiliaryInvocationScope,
-        sourceHostID: String, operationID: String) async throws -> Bool {
-        let (provider, ledger) = captureAuxiliaryRefreshContext()
-        guard let remote = provider as? LLMRemoteAuxiliaryInvocationProviding,
-              remote.remoteAuxiliarySourceHostID == sourceHostID, let ledger else {
-            throw NolaError.invalidInput(reason: "Auxiliary refresh requires the original paired source Host")
-        }
-        let owner = scope.wire
-        let receipt = try ledger.executeAgentCommand(.object([
-            "type": .string("auxiliary_invocation"), "command": .object([
-                "type": .string("inspect_source"), "local_owner": owner,
-                "source_host_id": .string(sourceHostID), "operation_id": .string(operationID)
-            ])
-        ]))
-        let observation: AgentCoreJSONValue = .object([
-            "source_host_id": .string(sourceHostID), "operation_id": .string(operationID),
-            "attempt_id": .string("\(operationID):physical"), "receipt": receipt
-        ])
-        return try await remote.inspectRemoteAuxiliary(observation) { observation in
-            _ = try ledger.executeAuxiliaryInvocation([
-                "type": .string("observe_source"), "local_owner": owner, "observation": observation
-            ])
-        }
-    }
-
-    private func captureAuxiliaryRefreshContext() -> (LLMClient, IOSApplicationRuntime?) {
-        providerLock.lock()
-        defer { providerLock.unlock() }
-        return (installedProvider, IOSApplicationRuntime.shared)
-    }
-
-    /// Manual context reload only. Read at most sixteen original references;
-    /// paginate across reloads, never inspect full history on token updates.
-    public func refreshConversationAuxiliarySources(conversationID: UUID) async throws -> AuxiliarySourceRefreshReport {
-        let (_, ledger) = captureAuxiliaryRefreshContext()
-        guard let ledger else { throw NolaError.invalidInput(reason: "Canonical auxiliary source observations unavailable") }
-        let after = auxiliaryRefreshCursor(for: conversationID)
-        let raw = try ledger.executeAgentCommand(.object([
-            "type": .string("list_conversation_auxiliary_sources"), "conversation_id": .string(conversationID.uuidString),
-            "after": after?.wire ?? .null, "limit": .number(16)
-        ]))
-        let page = try JSONDecoder().decode(AuxiliaryRefreshPage.self, from: JSONEncoder().encode(raw))
-        guard page.references.count <= 16 else { throw NolaError.invalidInput(reason: "Auxiliary source reference page exceeds bound") }
-        var refreshed = 0, skipped = 0, failed = 0, pending = 0
-        for reference in page.references {
-            try Task.checkCancellation()
-            let (provider, _) = captureAuxiliaryRefreshContext()
-            guard let remote = provider as? LLMRemoteAuxiliaryInvocationProviding,
-                  remote.remoteAuxiliarySourceHostID == reference.source_host_id else {
-                skipped += 1 // Never guess another Host, endpoint or credential.
-                continue
-            }
-            do {
-                guard reference.attempt_id == "\(reference.operation_id):physical" else {
-                    throw NolaError.invalidInput(reason: "Auxiliary source reference identity mismatch")
-                }
-                let terminal = try await refreshAuxiliarySource(scope: .conversation(conversationID),
-                    sourceHostID: reference.source_host_id, operationID: reference.operation_id)
-                refreshed += 1
-                if !terminal { pending += 1 }
-            } catch is CancellationError { throw CancellationError() }
-            catch { failed += 1 }
-        }
-        setAuxiliaryRefreshCursor(page.next_cursor, for: conversationID)
-        return AuxiliarySourceRefreshReport(refreshed: refreshed, skipped: skipped, failed: failed,
-            pending: pending, hasMore: page.next_cursor != nil)
-    }
-
-    private func auxiliaryRefreshCursor(for conversationID: UUID) -> AuxiliaryRefreshCursor? {
-        providerLock.lock(); defer { providerLock.unlock() }
-        return auxiliaryRefreshCursors[conversationID]
-    }
-    private func setAuxiliaryRefreshCursor(_ cursor: AuxiliaryRefreshCursor?, for conversationID: UUID) {
-        providerLock.lock(); defer { providerLock.unlock() }
-        auxiliaryRefreshCursors[conversationID] = cursor
     }
 
     /// Capture the provider and revision together. Background work must never

@@ -73,6 +73,16 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     // MARK: - Isolated Test Helpers
 
+    /// Changes the isolated Core database from outside, as another program would.
+    private func alterDatabase(_ url: URL, _ sql: String) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+              sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+            throw NSError(domain: "SQLite", code: Int(sqlite3_errcode(db)), userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))])
+        }
+    }
+
     private func makeTempDirectory(_ prefix: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("nola-mac-allpages-\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -1290,11 +1300,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             createdAtMs: now, updatedAtMs: now, workspaceRoot: root.path)).created)
         XCTAssertFalse(try port.listConversations().contains { $0.id == id })
         // Use the same on-disk event journal as the long history workflow.
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return XCTFail("Cannot open isolated automation history")
-        }
         let sql = """
             BEGIN IMMEDIATE;
             WITH RECURSIVE positions(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM positions WHERE n<100)
@@ -1306,10 +1311,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             INSERT INTO event_watermarks VALUES ('\(id)',1,100);
             COMMIT;
             """
-        let result = sqlite3_exec(db, sql, nil, nil, nil)
-        let error = String(cString: sqlite3_errmsg(db))
-        sqlite3_close(db)
-        guard result == SQLITE_OK else { return XCTFail(error) }
+        try alterDatabase(database, sql)
 
         for scheme in [ColorScheme.light, .dark] {
             let history = MacConversationWindowModel(store: port)
@@ -1363,11 +1365,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let port = try MacApplicationPort(databaseURL: database)
         _ = try port.listConversations()
         // Seed the isolated Core database in one transaction, outside the timed selection.
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return XCTFail("Cannot open isolated history fixture")
-        }
         let sql = """
             BEGIN IMMEDIATE;
             INSERT INTO sessions(id,title,workspace_root,created_at_ms,updated_at_ms)
@@ -1386,10 +1383,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             INSERT INTO event_watermarks VALUES ('history',1,5000),('other',1,1);
             COMMIT;
             """
-        let result = sqlite3_exec(db, sql, nil, nil, nil)
-        let error = String(cString: sqlite3_errmsg(db))
-        sqlite3_close(db)
-        guard result == SQLITE_OK else { return XCTFail(error) }
+        try alterDatabase(database, sql)
         let wm = try makeIsolatedWorkspaceModel(root: root, port: port)
         struct Canvas: View {
             let workspace: MacWorkspaceModel
@@ -2332,7 +2326,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     func testNewConversationSingleClick() async throws {
         let root = try makeTempDirectory("new-chat-click")
-        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("click.db"))
+        let database = root.appendingPathComponent("click.db")
+        let port = try MacApplicationPort(databaseURL: database)
         // First terminal takeover stops a session that doesn't exist yet. That
         // operation must return an idle snapshot and release the daemon write lock.
         let idle = try port.externalTerminalStop(conversationID: UUID().uuidString)
@@ -2506,15 +2501,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
         // Failure must preserve the previous draft even for plugin actions.
         model.setDraft("保留原草稿", conversationID: sibling.id)
-        let defaultKey = MacProductSettingKeys.defaultPromptTemplate
-        _ = try port.putProductSetting(key: defaultKey, valueJSON: "{}", updatedAtMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+        try alterDatabase(database, "CREATE TRIGGER refuse_chats BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'refused'); END")
         model.requestNewConversation(onCreated: { id, _ in model.setDraft("plugin", conversationID: id) })
         try await waitForCreate()
         XCTAssertNotNil(model.conversationOperationError)
         XCTAssertEqual(model.selectedConversationID, sibling.id)
         XCTAssertEqual(model.draft, "保留原草稿")
         XCTAssertEqual(try port.listConversations().count, count + 1)
-        try port.deleteProductSetting(key: defaultKey)
+        try alterDatabase(database, "DROP TRIGGER refuse_chats")
         model.conversationOperationError = nil
         model.searchText = "无结果"
         navigation.newConversation()
@@ -3381,7 +3375,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(MacAssistantPreferences.memoryEnabled(in: verifyPort), false)
         XCTAssertEqual(MacAssistantPreferences.defaultPermissionMode(in: verifyPort), .cautious)
         XCTAssertEqual(MacAssistantPreferences.retrievalEnabled(in: verifyPort), false)
-        XCTAssertEqual(MacAssistantPreferences.userPreferences(in: verifyPort), "Prefer terse Rust diffs and explicit SQLite assertions.")
+        XCTAssertEqual(try verifyPort.loadAnswering().instructions, "Prefer terse Rust diffs and explicit SQLite assertions.")
         XCTAssertEqual(MacAssistantPreferences.contextLimit(in: verifyPort), 131_072)
 
         let verifyRegistry = MacDataSourceRegistry(

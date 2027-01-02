@@ -341,20 +341,17 @@ struct MacStoredConversation: Codable, Sendable {
     let conversation: MacConversation
     let messages: [MacChatMessage]
     let knowledge: MacConversationKnowledge?
-    let estimatedUsedTokens: Int?
     let contextUsage: MacCanonicalConversationProjectionV1.ContextUsage?
 
     init(
         conversation: MacConversation,
         messages: [MacChatMessage],
         knowledge: MacConversationKnowledge? = nil,
-        estimatedUsedTokens: Int? = nil,
         contextUsage: MacCanonicalConversationProjectionV1.ContextUsage? = nil
     ) {
         self.conversation = conversation
         self.messages = messages
         self.knowledge = knowledge
-        self.estimatedUsedTokens = estimatedUsedTokens
         self.contextUsage = contextUsage
     }
 }
@@ -583,7 +580,6 @@ final class MacCanonicalConversationRepository {
     func retrievalEnabledDefaultAsync() async -> Bool {
         let store = store; return await Task.detached(priority: .userInitiated) { MacAssistantPreferences.retrievalEnabled(in: store) }.value
     }
-    var userPreferences: String { MacAssistantPreferences.userPreferences(in: store) }
     func activeCanonicalRunID(conversationID: String) throws -> String? { try Self.activeConversationRun(store: store, conversationID: conversationID)?.runID }
     func permissionConfigurationSnapshot(conversationID: String, unresolvedRunIDs: [String], sourceUnconfirmed: Bool) throws -> MacApplicationPort.PermissionConfigurationSnapshot {
         try store.permissionConfigurationSnapshot(conversationID: conversationID, unresolvedRunIDs: unresolvedRunIDs, sourceUnconfirmed: sourceUnconfirmed)
@@ -684,7 +680,7 @@ final class MacCanonicalConversationRepository {
             }
             return (summaries, metadata)
         }
-        var changed: [MacConversation] = []
+        var changed: [MacStoredConversation] = []
         for summary in summaries where known[summary.id] != Self.sidebarStamp(summary) {
             sidebarStamps[summary.id] = Self.sidebarStamp(summary)
             let configuration = metadata[summary.id]
@@ -704,7 +700,7 @@ final class MacCanonicalConversationRepository {
     private func buildStoredConversation(
         id: String, title: String, summary: MacCanonicalConversationSummary,
         configuration: MacCanonicalConversationMetadata?, messages: [MacChatMessage],
-        estimatedUsedTokens: Int? = nil, contextUsage: MacCanonicalConversationProjectionV1.ContextUsage?
+        contextUsage: MacCanonicalConversationProjectionV1.ContextUsage?
     ) throws -> MacStoredConversation {
         let metadata = try configuration?.settingsJSON.map { try decodeStoredMetadata(Data($0.utf8)) }
         let canonical = MacConversation(id: id, title: title, preview: "", updatedAt: Self.date(milliseconds: summary.updatedAtMs), isPinned: false, isPersisted: true)
@@ -717,7 +713,7 @@ final class MacCanonicalConversationRepository {
         if summary.isPinned != nil { conversation.shelf = summary.shelf }
         if let latestUserText = messages.last(where: { $0.role == .user })?.text { conversation.preview = String(latestUserText.prefix(120)) }
         return MacStoredConversation(conversation: conversation, messages: messages, knowledge: metadata?.knowledge,
-            estimatedUsedTokens: estimatedUsedTokens, contextUsage: contextUsage)
+            contextUsage: contextUsage)
     }
 
     func load(conversationID: String, windowed: Bool = false) throws -> MacStoredConversation? {
@@ -742,18 +738,12 @@ final class MacCanonicalConversationRepository {
         -> (window: MacCanonicalConversationWindow, archive: MacStoredConversation)? {
         while true {
             try Task.checkCancellation()
-            let (snapshot, messages, estimatedUsedTokens, summary, metadataJSON) = try await readAsync { backgroundStore in
+            let (snapshot, messages, summary, metadataJSON) = try await readAsync { backgroundStore in
                 let loaded = try Self.loadJournalTranscript(store: backgroundStore, conversationID: conversationID, windowed: windowed)
-                try Task.checkCancellation()
-                let messages = loaded.messages
-                let transcriptBytes = messages.reduce(into: 0) { $0 += $1.text.utf8.count }
-                let estimate = transcriptBytes > 1_000_000
-                    ? max(1, transcriptBytes / 4)
-                    : MacContextTokenEstimator.estimate(messages: messages, draft: "", promptTemplate: "", userPreferences: "")
                 try Task.checkCancellation()
                 let summary = try backgroundStore.listConversations().first { $0.id == conversationID }
                 try Task.checkCancellation()
-                return (loaded.snapshot, messages, estimate, summary, try backgroundStore.loadConversationMetadata(conversationID))
+                return (loaded.snapshot, loaded.messages, summary, try backgroundStore.loadConversationMetadata(conversationID))
             }
             try Task.checkCancellation()
             if let current = projectionSequences[conversationID], current > snapshot.eventSequence { continue }
@@ -761,7 +751,7 @@ final class MacCanonicalConversationRepository {
             guard let summary else { return nil }
             let archive = try buildStoredConversation(id: snapshot.projection.conversationID, title: snapshot.projection.title,
                 summary: summary, configuration: metadataJSON, messages: messages,
-                estimatedUsedTokens: estimatedUsedTokens, contextUsage: snapshot.projection.contextUsage)
+                contextUsage: snapshot.projection.contextUsage)
             return (snapshot, archive)
         }
     }
@@ -1166,10 +1156,10 @@ final class MacCanonicalConversationRepository {
     func restoreCanonicalBackupSnapshotAsync(_ conversations: [MacBackupConversation]) async throws {
         try await readAsync(priority: .utility) { try MacArchiveRestoreWriter.restore(conversations, port: $0) }
     }
-    private func emptyConversation(localModel: MacLocalModelProfile?, templateID: UUID?) -> MacConversation {
+    private func emptyConversation(localModel: MacLocalModelProfile?) -> MacConversation {
         let option = localModel.map { MacChatModelOption(source: .local, modelID: $0.id, displayName: $0.displayName) }
         return MacConversation(title: "", preview: "", updatedAt: .now,
-            isPinned: false, promptTemplateID: templateID, promptTemplateSelectionIsExplicit: true,
+            isPinned: false,
             modelSelectionID: option?.id, executionHostRawValue: option == nil ? nil : MacExecutionHost.local.rawValue,
             executionBackendRawValue: option == nil ? nil : "nola")
     }
@@ -1187,7 +1177,7 @@ final class MacCanonicalConversationRepository {
     }
 
     func createEmptyConversation(localModel: MacLocalModelProfile? = nil) throws -> MacConversation {
-        var conversation = try emptyConversation(localModel: localModel, templateID: MacPromptLibrary.defaultTemplateID(using: store))
+        var conversation = emptyConversation(localModel: localModel)
         let input = try creationInput(for: MacStoredConversation(conversation: conversation, messages: []))
         conversation.configurationRevision = try Self.createNew(input, using: store)
         conversation.isPersisted = true
@@ -1195,8 +1185,7 @@ final class MacCanonicalConversationRepository {
     }
 
     func createEmptyConversationAsync(localModel: MacLocalModelProfile? = nil) async throws -> MacConversation {
-        let template = try await MacPromptLibrary.defaultTemplateIDAsync(using: store)
-        var conversation = emptyConversation(localModel: localModel, templateID: template)
+        var conversation = emptyConversation(localModel: localModel)
         let input = try creationInput(for: MacStoredConversation(conversation: conversation, messages: []))
         let port = store
         // Once submitted, always observe the result even if navigation changes.

@@ -26,13 +26,10 @@
 		C1000000000000000000000B /* apps/ios/Services/Localizable.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000B /* apps/ios/Services/Localizable.swift */; };
 		C1000000000000000000000C /* apps/ios/Services/Logger.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000C /* apps/ios/Services/Logger.swift */; };
 		C1000000000000000000000D /* apps/ios/Services/LogFileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000D /* apps/ios/Services/LogFileStore.swift */; };
-		C1000000000000000000000E /* apps/ios/Services/PromptTemplateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000E /* apps/ios/Services/PromptTemplateService.swift */; };
-		C1000000000000000000000F /* apps/ios/Services/PromptTemplateDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000F /* apps/ios/Services/PromptTemplateDefaults.swift */; };
 		C10000000000000000000010 /* apps/ios/Services/HealthSummarySync.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000010 /* apps/ios/Services/HealthSummarySync.swift */; };
 		C10000000000000000000011 /* apps/ios/Models/AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000011 /* apps/ios/Models/AgentModels.swift */; };
 		C10000000000000000000012 /* apps/ios/Services/MedicationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000012 /* apps/ios/Services/MedicationService.swift */; };
 		C10000000000000000000013 /* apps/ios/Services/ModelDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000013 /* apps/ios/Services/ModelDownloader.swift */; };
-		C10000000000000000000015 /* apps/ios/Services/AgentCorePromptComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000015 /* apps/ios/Services/AgentCorePromptComposer.swift */; };
 		C1000000000000000000D221 /* apps/ios/Services/AgentCoreModelPrivacy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000D221 /* apps/ios/Services/AgentCoreModelPrivacy.swift */; };
 		D41000000000000000000001 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = 9AC100022EF03C1000B71A10 /* SwiftMath */; };
 		D5A000000000000000000001 /* apps/ios/Services/AgentCoreDataSourceResolution.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5A000000000000000000002 /* apps/ios/Services/AgentCoreDataSourceResolution.swift */; };
@@ -129,14 +126,11 @@
 		C2000000000000000000000B /* apps/ios/Services/Localizable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/Localizable.swift; sourceTree = SOURCE_ROOT; };
 		C2000000000000000000000C /* apps/ios/Services/Logger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/Logger.swift; sourceTree = SOURCE_ROOT; };
 		C2000000000000000000000D /* apps/ios/Services/LogFileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/LogFileStore.swift; sourceTree = SOURCE_ROOT; };
-		C2000000000000000000000E /* apps/ios/Services/PromptTemplateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/PromptTemplateService.swift; sourceTree = SOURCE_ROOT; };
-		C2000000000000000000000F /* apps/ios/Services/PromptTemplateDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/PromptTemplateDefaults.swift; sourceTree = SOURCE_ROOT; };
 		C20000000000000000000010 /* apps/ios/Services/HealthSummarySync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/HealthSummarySync.swift; sourceTree = SOURCE_ROOT; };
 		C20000000000000000000011 /* apps/ios/Models/AgentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Models/AgentModels.swift; sourceTree = SOURCE_ROOT; };
 		C20000000000000000000012 /* apps/ios/Services/MedicationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/MedicationService.swift; sourceTree = SOURCE_ROOT; };
 		C20000000000000000000013 /* apps/ios/Services/ModelDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/ModelDownloader.swift; sourceTree = SOURCE_ROOT; };
 		C20000000000000000000014 /* apps/ios/LLM/MLXService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/LLM/MLXService.swift; sourceTree = SOURCE_ROOT; };
-		C20000000000000000000015 /* apps/ios/Services/AgentCorePromptComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/AgentCorePromptComposer.swift; sourceTree = SOURCE_ROOT; };
 		C2000000000000000000D221 /* apps/ios/Services/AgentCoreModelPrivacy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/AgentCoreModelPrivacy.swift; sourceTree = SOURCE_ROOT; };
 		D50000000000000000000001 /* NolaMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NolaMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		D5A000000000000000000002 /* apps/ios/Services/AgentCoreDataSourceResolution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/AgentCoreDataSourceResolution.swift; sourceTree = SOURCE_ROOT; };
@@ -293,14 +287,11 @@
 				C2000000000000000000000B /* apps/ios/Services/Localizable.swift */,
 				C2000000000000000000000C /* apps/ios/Services/Logger.swift */,
 				C2000000000000000000000D /* apps/ios/Services/LogFileStore.swift */,
-				C2000000000000000000000E /* apps/ios/Services/PromptTemplateService.swift */,
-				C2000000000000000000000F /* apps/ios/Services/PromptTemplateDefaults.swift */,
 				C20000000000000000000010 /* apps/ios/Services/HealthSummarySync.swift */,
 				C20000000000000000000011 /* apps/ios/Models/AgentModels.swift */,
 				C20000000000000000000012 /* apps/ios/Services/MedicationService.swift */,
 				C20000000000000000000013 /* apps/ios/Services/ModelDownloader.swift */,
 				C20000000000000000000014 /* apps/ios/LLM/MLXService.swift */,
-				C20000000000000000000015 /* apps/ios/Services/AgentCorePromptComposer.swift */,
 				C2000000000000000000D221 /* apps/ios/Services/AgentCoreModelPrivacy.swift */,
 				D5A000000000000000000002 /* apps/ios/Services/AgentCoreDataSourceResolution.swift */,
 				D61000000000000000000001 /* tests/fixtures/a2ui/form_interaction_v0_9_1.json */,
@@ -812,13 +803,10 @@
 				C1000000000000000000000B /* apps/ios/Services/Localizable.swift in Sources */,
 				C1000000000000000000000C /* apps/ios/Services/Logger.swift in Sources */,
 				C1000000000000000000000D /* apps/ios/Services/LogFileStore.swift in Sources */,
-				C1000000000000000000000E /* apps/ios/Services/PromptTemplateService.swift in Sources */,
-				C1000000000000000000000F /* apps/ios/Services/PromptTemplateDefaults.swift in Sources */,
 				C10000000000000000000010 /* apps/ios/Services/HealthSummarySync.swift in Sources */,
 				C10000000000000000000011 /* apps/ios/Models/AgentModels.swift in Sources */,
 				C10000000000000000000012 /* apps/ios/Services/MedicationService.swift in Sources */,
 				C10000000000000000000013 /* apps/ios/Services/ModelDownloader.swift in Sources */,
-				C10000000000000000000015 /* apps/ios/Services/AgentCorePromptComposer.swift in Sources */,
 				C1000000000000000000D221 /* apps/ios/Services/AgentCoreModelPrivacy.swift in Sources */,
 				D5A000000000000000000001 /* apps/ios/Services/AgentCoreDataSourceResolution.swift in Sources */,
 			);

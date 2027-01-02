@@ -23,7 +23,6 @@ extension ChatManager {
         userMessageID: UUID? = nil,
         assistantMessageID: UUID? = nil,
         agentMode _: Bool = false,
-        responseStyle: PromptResponseStyle? = nil,
         inputOrigin: AgentCoreInputOrigin = .interactiveUser,
         selectedExperts: [AppleMainExpertSelectionEntry] = [],
         expertMentions: AppleExpertMentions? = nil,
@@ -43,7 +42,7 @@ extension ChatManager {
             return try await session.processMessage(
                 message, displayMessage: displayMessage, userMessageMeta: userMessageMeta,
                 attachments: attachments, userMessageID: userMessageID, assistantMessageID: assistantMessageID,
-                responseStyle: responseStyle, inputOrigin: inputOrigin, selectedExperts: selectedExperts,
+                inputOrigin: inputOrigin, selectedExperts: selectedExperts,
                 expertMentions: expertMentions, expertSelectionSourceEpoch: expertSelectionSourceEpoch,
                 goalInstruction: goalInstruction, queuedMessageID: queuedMessageID, expectedModel: expectedModel,
                 onConfirmedCompletion: onConfirmedCompletion
@@ -173,7 +172,6 @@ extension ChatManager {
            !botEffort.isEmpty, botEffort.lowercased() != "automatic" {
             uiParams.reasoningPreference = botEffort
         }
-        let resolvedResponseStyle = responseStyle ?? conversation()?.promptResponseStyle ?? uiParams.responseStyle
         let thinkingEnabled = uiParams.showThinking
         guard ModelParameterLimits.remoteContextTokens.contains(uiParams.maxContextLength),
               ModelParameterLimits.outputTokens.contains(uiParams.maxOutputTokens) else {
@@ -193,75 +191,22 @@ extension ChatManager {
         enteredStreamingPhase = true
 
         do {
-            var promptToSend = message
-            var preparedCorePayload: CorePreparedOutboundPayload?
-            var preparedPromptComposition: AgentCorePromptComposition?
-            if let ctx = effectiveContextManager, let convId = generationConversationId {
-                do {
-                    logger.log(.debug, "ChatManager", ">>> Building context", metadata: ["conversationId": convId.uuidString])
-                    let customInstructions = uiParams.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                    var userInstructionFragments: [AgentCorePromptFragment] = [
-                        .init(id: "ios:user-response-style", layer: .responseStyle, trust: .userInstruction, cacheable: false, content: PromptTemplates.agentResponseStyle(resolvedResponseStyle))
-                    ]
-                    if !customInstructions.isEmpty {
-                        userInstructionFragments.append(.init(id: "ios:user-custom-instructions", layer: .responseStyle, trust: .userInstruction, cacheable: false, content: customInstructions))
-                    }
-                    var components: [AgentCoreContextComponent] = []
-                    if let store = container.conversationStore, let conversation = try store.getConversation(conversationId: convId), let templates = container.promptTemplates {
-                        let template: PromptTemplate?
-                        if let id = conversation.selectedPromptTemplateID { template = try templates.instructionTemplate(id: id) }
-                        else if let language = conversation.language { template = try templates.getTemplate(for: language) }
-                        else { template = nil }
-                        if let template {
-                            userInstructionFragments.append(.init(id: "prompt_template:\(template.id)", layer: .responseStyle, trust: .userInstruction, cacheable: false, content: template.content))
-                            components.append(.init(kind: .promptTemplate, id: "prompt_template:\(template.id)", content: .string(template.content), source: .init(platform: .ios, title: template.name)))
-                        }
-                    }
-                    for (index, attachment) in attachments.enumerated() {
-                        components.append(.init(kind: .attachment, id: "attachment:\(index):\(attachment.name)", content: .string(attachment.name), source: .init(platform: .ios, title: attachment.name, mimeType: attachment.mimeType)))
-                    }
-                    let payload = try await ctx.prepareOutboundPayload(for: convId, maxTokens: uiParams.maxContextLength, reservedOutputTokens: uiParams.maxOutputTokens, preserveRecentMessages: 8, additionalComponents: components)
-                    preparedCorePayload = payload
-                    let composition = try AgentCorePromptComposer.compose([.init(id: "ios:host-identity", layer: .identity, trust: .hostFact, cacheable: true, content: PromptTemplates.agentIdentity)] + userInstructionFragments)
-                    preparedPromptComposition = composition
-                    let coreScopedContext = payload.messages.filter { $0.role == "system" && $0.contextKind != .promptTemplate }.map(\.content)
-                    let renderedSystemPrompt = ([composition.rendered] + coreScopedContext).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
-                    promptToSend = try payload.providerEnvelopeJSON(systemPrompt: renderedSystemPrompt, userQuery: message)
-                    currentTokenCount = payload.metrics.totalPromptTokens
-                } catch {
-                    logger.log(.error, "ChatManager", "Outbound context preparation failed; request blocked", metadata: ["error": error.localizedDescription])
-                    throw error
-                }
-            }
-
-            let preparedAgentTurn = ConversationTurnInput(currentUserText: message, historySource: .prepared((preparedCorePayload?.messages ?? []).map { .init(role: $0.role, content: $0.content) }))
-            func recordPreparedDataSourceUsage() {
-                guard let payload = preparedCorePayload, let conversationId = generationConversationId else { return }
-                effectiveContextManager?.recordPreparedDataSourceUsage(payload: payload, conversationId: conversationId, model: model.coreName)
-            }
-
             if useAutomaticDeviceAgent {
                 guard let preparedRunModel else { throw NolaError.llm(.invalidInput(reason: "Run model was not prepared")) }
-                recordPreparedDataSourceUsage()
                 return try await runDeviceAgentTurn(
-                    sessionId: generationConversationId?.uuidString, input: goalInstruction == nil && queuedMessageID == nil ? preparedAgentTurn.input : message,
-                    history: (preparedCorePayload?.preparedContextHistory ?? []) + preparedAgentTurn.history.map { AgentCoreMessage(role: $0.role, content: $0.content) },
-                    conversationId: generationConversationId, preparedModel: preparedRunModel, turnIdentity: turnIdentity,
-                    persistedUserText: expertMentions == nil ? message : (displayMessage ?? message),
+                    sessionId: generationConversationId?.uuidString, input: message, conversationId: generationConversationId, preparedModel: preparedRunModel, turnIdentity: turnIdentity,
                     userContentJSON: try? String(decoding: AppleJSONCodec.encoder.encode(canonicalUserMessageMeta), as: UTF8.self),
                     attachments: attachments, inputOrigin: inputOrigin, expectedConfigurationRevision: submittedConfigurationRevision,
                     expectedParentMessageID: submittedParentMessageID,
-                    contextComponents: (preparedCorePayload?.contextComponents ?? []) + (try mainExpertSelectionComponents(selectedExperts, expectedSourceEpoch: expertSelectionSourceEpoch, mentions: expertMentions)),
-                    promptComposition: preparedPromptComposition,
+                    systemBlocks: try mainExpertSelectionBlocks(selectedExperts, expectedSourceEpoch: expertSelectionSourceEpoch, mentions: expertMentions),
                     goalInstruction: goalInstruction, queuedMessageID: queuedMessageID,
                     expectedModel: expectedModel,
                     onConfirmedCompletion: onConfirmedCompletion
                 )
             }
 
-            recordPreparedDataSourceUsage()
-            // Context preparation can suspend. Recheck Core before allocating
-            // a remote intent so a rejected draft has no orphaned submission.
+            // Recheck Core before allocating a remote intent, so that a
+            // rejected draft has no orphaned submission.
             guard myGeneration == activeGenerationId, currentConversationId == owner, !Task.isCancelled else {
                 throw CancellationError()
             }
@@ -294,14 +239,7 @@ extension ChatManager {
             let streamOutputEnabled = uiParams.streamOutput
             showThinking = thinkingEnabled
 
-            var userPrefs: [String: String] = ["message": expertMentions == nil ? message : (displayMessage ?? message), "response_style": resolvedResponseStyle.rawValue]
-            if let preparedCorePayload {
-                userPrefs["prepared_core_payload"] = "true"
-                userPrefs["prepared_core_payload_digest"] = preparedCorePayload.payloadDigest
-                userPrefs["prepared_core_payload_json"] = promptToSend
-            }
-            let customSystemPrompt = uiParams.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !customSystemPrompt.isEmpty, preparedCorePayload == nil || model.isWebBackend { userPrefs["custom_system_prompt"] = customSystemPrompt }
+            var userPrefs: [String: String] = ["message": expertMentions == nil ? message : (displayMessage ?? message)]
             if !thinkingEnabled { userPrefs["enable_thinking"] = "false" }
             if model.isWebBackend {
                 userPrefs["expected_parent_message_id"] = submittedParentMessageID
@@ -380,6 +318,8 @@ extension ChatManager {
             let frozenPayload: AgentCoreJSONValue
             let bound: IOSRemoteSubmissionIntent
             var payload = journalProvider.makeHostAgentPayload(input: input)
+            let answering = try container.applicationRuntime.answeringForPairedComputer(conversationID: owner.uuidString)
+            if !answering.isEmpty { payload["answering"] = answering }
             if let queuedMessageID { payload["queued_message_id"] = queuedMessageID }
             if let turns = editedTurn?.replacement { payload["replacement"] = ["from_run_id": turns.from_run_id, "latest_run_id": turns.latest_run_id] }
             do {
@@ -844,19 +784,19 @@ extension ChatManager {
         return String(parsed[start...])
     }
 
-    func mainExpertSelectionComponents(_ selected: [AppleMainExpertSelectionEntry], expectedSourceEpoch: String? = nil, mentions: AppleExpertMentions? = nil) throws -> [AgentCoreContextComponent] {
+    /// Core itself tells the model about the person and the chat. Only what belongs to this turn goes with it.
+    func mainExpertSelectionBlocks(_ selected: [AppleMainExpertSelectionEntry], expectedSourceEpoch: String? = nil, mentions: AppleExpertMentions? = nil) throws -> [[String: String]] {
         guard !selected.isEmpty else { return [] }
         let selection = AppleMainExpertSelectionContext(selectedExperts: selected, expectedSourceStoreEpoch: expectedSourceEpoch, expertMentions: mentions)
         try selection.validate()
-        return [.init(kind: .mainExpertSelection, id: "nola.main-expert-selection", content: try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: AppleJSONCodec.encoder.encode(selection)), source: nil)]
+        return [["id": "nola.main-expert-selection", "text": String(decoding: try AppleJSONCodec.encoder.encode(selection), as: UTF8.self)]]
     }
 
     func runCoreAgentTurn(
         sessionId: String?, input: String, conversationId: UUID?, preparedModel: IOSPreparedRunModel,
         permissionProfileOverride: String?,
         turnIdentity: IOSCanonicalAgentTurnIdentity?, userContentJSON: String?,
-        attachments: [ModelInput.Attachment], contextComponents: [AgentCoreContextComponent],
-        promptComposition: AgentCorePromptComposition?, owningGeneration: UInt64,
+        attachments: [ModelInput.Attachment], systemBlocks: [[String: String]], owningGeneration: UInt64,
         goalInstruction: AgentCoreJSONValue? = nil, queuedMessageID: String? = nil,
         automationLease: IOSAutomationExecutionLease? = nil, scheduledSources: Set<String>? = nil
     ) async throws -> (text: String, completed: Bool) {
@@ -866,8 +806,6 @@ extension ChatManager {
         await agentCoreHostExecutor.acquireAgentSession(sessionId: canonicalConversationID)
         defer { Task { await agentCoreHostExecutor.releaseAgentSession(sessionId: canonicalConversationID) } }
 
-        let systemPrompt = promptComposition?.rendered ?? PromptTemplates.agentIdentity
-        let systemBlocks = IOSCoreAgentTurnRunner.buildSystemBlocks(from: contextComponents)
         let route = IOSCoreAgentTurnRunner.buildRoutePayload(preparedModel: preparedModel, enableThinking: showThinking)
 
         currentResponse = ""; thinking = ""; thinkingFinished = false; hostToolEvents = []
@@ -1038,7 +976,7 @@ extension ChatManager {
                 runtime: applicationStore, conversationID: canonicalConversationID, runID: canonicalIdentity.submissionID,
                 userMessageID: canonicalIdentity.userMessageID, assistantMessageID: canonicalIdentity.assistantMessageID,
                 prompt: input, userContentJSON: userContentJSON, goalInstruction: goalInstruction, queuedMessageID: queuedMessageID,
-                automationLease: automationLease, systemPrompt: systemPrompt,
+                automationLease: automationLease,
                 attachments: attachments, systemBlocks: systemBlocks,
                 // A task that starts by itself has nobody to ask, so it gets none of these.
                 route: route, capabilities: automationLease == nil ? IOSAgentHostExecutor.capabilities : [], healthTool: IOSHealthTool(container: container),
@@ -1077,12 +1015,11 @@ extension ChatManager {
     }
 
     func runDeviceAgentTurn(
-        sessionId: String?, input: String, history: [AgentCoreMessage], conversationId: UUID?,
+        sessionId: String?, input: String, conversationId: UUID?,
         preparedModel: IOSPreparedRunModel, turnIdentity: IOSCanonicalAgentTurnIdentity?,
-        persistedUserText: String, userContentJSON: String?, attachments: [ModelInput.Attachment] = [],
+        userContentJSON: String?, attachments: [ModelInput.Attachment] = [],
         inputOrigin: AgentCoreInputOrigin, expectedConfigurationRevision: Int64? = nil,
-        expectedParentMessageID: String? = nil, contextComponents: [AgentCoreContextComponent] = [],
-        promptComposition: AgentCorePromptComposition? = nil, automationLease: IOSAutomationExecutionLease? = nil,
+        expectedParentMessageID: String? = nil, systemBlocks: [[String: String]] = [], automationLease: IOSAutomationExecutionLease? = nil,
         automationSpec: IOSAutomationExecutionSpec? = nil,
         goalInstruction: AgentCoreJSONValue? = nil, queuedMessageID: String? = nil,
         expectedModel: ModelInfo? = nil,
@@ -1104,7 +1041,7 @@ extension ChatManager {
             sessionId: sessionId, input: input, conversationId: conversationId, preparedModel: preparedModel,
             permissionProfileOverride: permissionProfileOverride,
             turnIdentity: turnIdentity, userContentJSON: userContentJSON, attachments: attachments,
-            contextComponents: contextComponents, promptComposition: promptComposition, owningGeneration: activeGenerationId,
+            systemBlocks: systemBlocks, owningGeneration: activeGenerationId,
             goalInstruction: goalInstruction, queuedMessageID: queuedMessageID, automationLease: automationLease,
             scheduledSources: automationSpec.map { Set($0.contextRefs.map(\.id)) }
         )

@@ -3,19 +3,6 @@ import Foundation
 
 nonisolated public enum ChatRole: String, Codable, Sendable { case user, assistant, system }
 
-nonisolated public struct CompactedMemoryEntry: Identifiable, Codable, Equatable, Sendable {
-    public let id: UUID
-    public let createdAt: Date
-    public let summary, rawExcerpt: String
-    public let archivedMessageIDs: [String]
-    public let archiveID, archiveDigest, payloadDigest: String?
-
-    public init(id: UUID = UUID(), createdAt: Date = Date(), summary: String, rawExcerpt: String, archivedMessageIDs: [String], archiveID: String? = nil, archiveDigest: String? = nil, payloadDigest: String? = nil) {
-        self.id = id; self.createdAt = createdAt; self.summary = summary; self.rawExcerpt = rawExcerpt
-        self.archivedMessageIDs = archivedMessageIDs; self.archiveID = archiveID; self.archiveDigest = archiveDigest; self.payloadDigest = payloadDigest
-    }
-}
-
 nonisolated public struct ConversationAgentRoomOwner: Equatable, Sendable {
     public let roomID, participantID, agentID: String
 
@@ -34,8 +21,7 @@ nonisolated public struct Conversation: Identifiable, Codable, Sendable {
     public let id: UUID
     public var title, language, modelSelectionID, modelUnavailableReason: String?
     public var createdAt, lastActiveAt: Date
-    public var sessionMemory, knowledgePoints, wiki, executionBackend: String
-    public var lastCompactedAt: Date?
+    public var knowledgePoints, wiki, executionBackend: String
     public var selectedPromptTemplateID: UUID?
     public var dataSourceOverrides: [String: Bool]
     public var selectedModelInfo: ModelInfo?
@@ -46,25 +32,25 @@ nonisolated public struct Conversation: Identifiable, Codable, Sendable {
     public var configurationRevision: Int64? = nil
     public fileprivate(set) var agentRoomOwner: ConversationAgentRoomOwner? = nil
     public var appearsInOrdinaryHistory: Bool { agentRoomOwner == nil }
-    public var promptResponseStyle: PromptResponseStyle? = nil
+    /// A reply style that was chosen for this chat only. The names of all styles come from Core.
+    public var promptResponseStyle: String? = nil
     public var externalExecutionSessions: [String: String]
     public var persistenceEnabled: Bool
     public var permissionMode: ApplePermissionMode
-    public var compactedMemoryEntries: [CompactedMemoryEntry]
 
-    public init(id: UUID = UUID(), title: String? = nil, createdAt: Date = Date(), lastActiveAt: Date = Date(), language: String? = nil, sessionMemory: String = "", knowledgePoints: String = "", wiki: String = "", lastCompactedAt: Date? = nil, selectedPromptTemplateID: UUID? = nil, dataSourceOverrides: [String: Bool] = [:], selectedModelInfo: ModelInfo? = nil, executionBackend: String = "nola", externalExecutionSessions: [String: String] = [:], persistenceEnabled: Bool = true, permissionMode: ApplePermissionMode = .workspaceAuto, compactedMemoryEntries: [CompactedMemoryEntry] = []) {
+    public init(id: UUID = UUID(), title: String? = nil, createdAt: Date = Date(), lastActiveAt: Date = Date(), language: String? = nil, knowledgePoints: String = "", wiki: String = "", selectedPromptTemplateID: UUID? = nil, dataSourceOverrides: [String: Bool] = [:], selectedModelInfo: ModelInfo? = nil, executionBackend: String = "nola", externalExecutionSessions: [String: String] = [:], persistenceEnabled: Bool = true, permissionMode: ApplePermissionMode = .workspaceAuto) {
         self.id = id; self.title = title; self.createdAt = createdAt; self.lastActiveAt = lastActiveAt; self.language = language
-        self.sessionMemory = sessionMemory; self.knowledgePoints = knowledgePoints; self.wiki = wiki; self.lastCompactedAt = lastCompactedAt
+        self.knowledgePoints = knowledgePoints; self.wiki = wiki
         self.selectedPromptTemplateID = selectedPromptTemplateID; self.dataSourceOverrides = dataSourceOverrides
         self.selectedModelInfo = selectedModelInfo; self.executionBackend = executionBackend
         self.externalExecutionSessions = externalExecutionSessions; self.persistenceEnabled = persistenceEnabled
-        self.permissionMode = permissionMode; self.compactedMemoryEntries = compactedMemoryEntries
+        self.permissionMode = permissionMode
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, createdAt, lastActiveAt, language, sessionMemory, knowledgePoints, wiki, lastCompactedAt
+        case id, title, createdAt, lastActiveAt, language, knowledgePoints, wiki
         case selectedPromptTemplateID, dataSourceOverrides, modelSelectionID, promptResponseStyle, executionBackend
-        case externalExecutionSessions, configurationRevision, persistenceEnabled, permissionMode, compactedMemoryEntries
+        case externalExecutionSessions, configurationRevision, persistenceEnabled, permissionMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -74,21 +60,18 @@ nonisolated public struct Conversation: Identifiable, Codable, Sendable {
         createdAt = try v.decode(Date.self, forKey: .createdAt)
         lastActiveAt = try v.decode(Date.self, forKey: .lastActiveAt)
         language = try v.decodeIfPresent(String.self, forKey: .language)
-        sessionMemory = try v.decode(String.self, forKey: .sessionMemory)
         knowledgePoints = try v.decode(String.self, forKey: .knowledgePoints)
         wiki = try v.decode(String.self, forKey: .wiki)
-        lastCompactedAt = try v.decodeIfPresent(Date.self, forKey: .lastCompactedAt)
         selectedPromptTemplateID = try v.decodeIfPresent(UUID.self, forKey: .selectedPromptTemplateID)
         dataSourceOverrides = try v.decode([String: Bool].self, forKey: .dataSourceOverrides)
         selectedModelInfo = nil
         modelSelectionID = try v.decodeIfPresent(String.self, forKey: .modelSelectionID)
         configurationRevision = try v.decodeIfPresent(Int64.self, forKey: .configurationRevision)
-        promptResponseStyle = try v.decodeIfPresent(PromptResponseStyle.self, forKey: .promptResponseStyle)
+        promptResponseStyle = try v.decodeIfPresent(String.self, forKey: .promptResponseStyle)
         executionBackend = try v.decode(String.self, forKey: .executionBackend)
         externalExecutionSessions = try v.decode([String: String].self, forKey: .externalExecutionSessions)
         persistenceEnabled = try v.decode(Bool.self, forKey: .persistenceEnabled)
         permissionMode = v.contains(.permissionMode) ? try v.decode(ApplePermissionMode.self, forKey: .permissionMode) : .workspaceAuto
-        compactedMemoryEntries = try v.decode([CompactedMemoryEntry].self, forKey: .compactedMemoryEntries)
     }
 }
 
@@ -103,11 +86,6 @@ nonisolated public struct ConversationMessage: Identifiable, Codable, Sendable {
     public init(id: UUID = UUID(), conversationId: UUID, role: ChatRole, text: String, createdAt: Date = Date(), meta: [String: String]? = nil) {
         self.id = id; self.conversationId = conversationId; self.role = role; self.text = text; self.createdAt = createdAt; self.meta = meta
     }
-}
-
-protocol ConversationContextStore {
-    func prepareContextCompaction(conversationId: UUID) throws -> IOSContextCompactionSource
-    func replaceContextSummary(source: IOSContextCompactionSource, summary: String) throws
 }
 
 nonisolated public enum ConversationMessageImportSource: String, Codable {
@@ -136,8 +114,7 @@ nonisolated public protocol ConversationStore: AnyObject {
     func exportConversation(conversationId: UUID) throws -> Data
     func getAllConversations() throws -> [Conversation]
     func updateConversationTitle(conversationId: UUID, title: String) throws
-    func setPromptResponseStyle(conversationId: UUID, style: PromptResponseStyle?) throws
-    func updateConversationMetadata(conversationId: UUID, language: String?, selectedPromptTemplateID: UUID?, dataSourceOverrides: [String: Bool]?) throws
+    func setPromptResponseStyle(conversationId: UUID, style: String?) throws
     func updateConversationConfiguration(_ conversation: Conversation) throws
     /// Saves notes that were edited from `base`. Core refuses an edit of a text that changed elsewhere since.
     func saveConversationNotes(conversationId: UUID, _ notes: ConversationNotes, from base: ConversationNotes) throws -> SavedConversationNotes
@@ -212,7 +189,7 @@ nonisolated private struct ConversationStoreMutex: @unchecked Sendable {
 }
 
 nonisolated final class LocalConversationStore: Sendable, ConversationPermissionStore, ConversationStore, ConversationProjectionStore, ConfiguredConversationCreationStore,
-    ConversationRemoteTurnStore, ConversationGenerationOverrideStore, ConversationParameterSnapshotStore, ConversationContextStore {
+    ConversationRemoteTurnStore, ConversationGenerationOverrideStore, ConversationParameterSnapshotStore {
     private let queue = ConversationStoreMutex()
     private let applicationRuntime: IOSApplicationRuntime
 
@@ -375,7 +352,6 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         try queue.sync { try applicationRuntime.executeAgentCommand(command) }
     }
 
-    @MainActor func bindAuxiliaryInvocation(_ invocation: LLMSummaryInvocation) -> LLMSummaryInvocation { invocation.usingLedger(applicationRuntime) }
 
     public func getConversation(conversationId: UUID) throws -> Conversation? {
         try queue.sync {
@@ -451,46 +427,6 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         }
     }
 
-    public func updateConversationMetadata(conversationId: UUID, language: String?, selectedPromptTemplateID: UUID?, dataSourceOverrides: [String: Bool]?) throws {
-        try queue.sync {
-            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString, includeSourceOverrides: true) else {
-                throw NSError(domain: "LocalConversationStore", code: -1, userInfo: [NSLocalizedDescriptionKey: L10n.format("conversation_store.error.conversation_not_found_format", conversationId.uuidString)])
-            }
-            var conv = try domainConversation(stored)
-            if let lang = language { conv.language = lang }
-            if let tid = selectedPromptTemplateID { conv.selectedPromptTemplateID = tid }
-            else if dataSourceOverrides != nil || language == nil { conv.selectedPromptTemplateID = nil }
-            if let dataSourceOverrides {
-                let now = Date().millisecondsSince1970
-                for source in try applicationRuntime.listDataSources() {
-                    let desired: IOSCanonicalDataSourceOverride = dataSourceOverrides[source.id].map { $0 ? .enabled : .disabled } ?? .inherit
-                    if try applicationRuntime.dataSourceOverride(conversationID: conversationId.uuidString, sourceID: source.id) != desired {
-                        try applicationRuntime.setDataSourceOverride(conversationID: conversationId.uuidString, sourceID: source.id, value: desired, updatedAtMs: now)
-                    }
-                }
-                conv.dataSourceOverrides = dataSourceOverrides
-            }
-            conv.lastActiveAt = Date()
-            try patchConfiguration(stored: stored, conversation: conv)
-        }
-    }
-
-    func prepareContextMaintenance(source: IOSContextCompactionSource, input: AgentCoreContextPrepareInput) throws -> IOSContextMaintenancePlan {
-        try queue.sync { try applicationRuntime.prepareContextMaintenance(source: source, input: input) }
-    }
-
-    func commitContextMaintenance(plan: IOSContextMaintenancePlan, validatedSource: IOSContextCompactionSource, currentInput: AgentCoreContextPrepareInput, summary: String) throws {
-        try queue.sync { try applicationRuntime.commitContextMaintenance(plan: plan, validatedSource: validatedSource, currentInput: currentInput, summary: summary) }
-    }
-
-    func prepareContextCompaction(conversationId: UUID) throws -> IOSContextCompactionSource {
-        try queue.sync { try applicationRuntime.prepareContextCompaction(conversationID: conversationId.uuidString) }
-    }
-
-    func replaceContextSummary(source: IOSContextCompactionSource, summary: String) throws {
-        try queue.sync { try applicationRuntime.replaceContextSummary(source: source, summary: summary) }
-    }
-
     func setConversationPermission(_ command: SetConversationPermissionCommand) throws {
         try queue.sync { try applicationRuntime.setConversationPermission(command).requireCommitted() }
     }
@@ -521,12 +457,12 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         }
     }
 
-    public func setPromptResponseStyle(conversationId: UUID, style: PromptResponseStyle?) throws {
+    public func setPromptResponseStyle(conversationId: UUID, style: String?) throws {
         try queue.sync {
             guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
                 throw IOSApplicationRuntimeError.rejected("Conversation not found: \(conversationId)")
             }
-            try patchConfiguration(stored: stored, patchJSON: String(decoding: JSONSerialization.data(withJSONObject: ["promptResponseStyle": style.map { $0.rawValue as Any } ?? NSNull()]), as: UTF8.self))
+            try patchConfiguration(stored: stored, patchJSON: String(decoding: JSONSerialization.data(withJSONObject: ["promptResponseStyle": style.map { $0 as Any } ?? NSNull()]), as: UTF8.self))
         }
     }
 
@@ -600,7 +536,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
                 "selectedPromptTemplateID": value.selectedPromptTemplateID?.uuidString as Any? ?? NSNull(),
                 "dataSourceOverrides": value.dataSourceOverrides.filter { !canonicalSourceIDs.contains($0.key) },
                 "executionBackend": value.executionBackend, "externalExecutionSessions": value.externalExecutionSessions,
-                "persistenceEnabled": value.persistenceEnabled, "promptResponseStyle": value.promptResponseStyle?.rawValue as Any? ?? NSNull()
+                "persistenceEnabled": value.persistenceEnabled, "promptResponseStyle": value.promptResponseStyle as Any? ?? NSNull()
             ]
         }
         let before = fields(current), after = fields(conversation)
@@ -630,7 +566,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
             merged["titleSource"] = (conversation.title ?? "").isEmpty ? "automatic" : "user"
             if let identity = conversation.modelSelectionID { merged["modelSelectionID"] = identity }
         }
-        merged["promptResponseStyle"] = settings.promptResponseStyle.map { $0.rawValue as Any } ?? NSNull()
+        merged["promptResponseStyle"] = settings.promptResponseStyle as Any? ?? NSNull()
         merged.removeValue(forKey: "permissionMode")
         // Only a deliberate draft choice seeds a new conversation. Metadata
         // edits preserve an inherited profile and never write a UI fallback.
@@ -660,11 +596,6 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         var conversation = Conversation(id: UUID(uuidString: stored.id) ?? UUID(), title: stored.title, createdAt: Date(millisecondsSince1970: stored.createdAtMs), lastActiveAt: Date(millisecondsSince1970: stored.updatedAtMs))
         conversation.permissionMode = try permissionMode(for: stored.id, fields: fields)
         if let owner = fields["agentRoomOwner"], !(owner is NSNull) { conversation.agentRoomOwner = try ConversationAgentRoomOwner.read(owner) }
-        conversation.sessionMemory = fields["sessionMemory"] as? String ?? ""
-        if let date = fields["lastCompactedAt"] as? String { conversation.lastCompactedAt = AppleJSONCodec.parseISO8601Date(date) }
-        if let entries = fields["compactedMemoryEntries"] as? [Any] {
-            conversation.compactedMemoryEntries = try AppleJSONCodec.iso8601Decoder.decode([CompactedMemoryEntry].self, from: JSONSerialization.data(withJSONObject: entries))
-        }
         if let language = fields["language"] as? String { conversation.language = language }
         if let template = fields["selectedPromptTemplateID"] as? String { conversation.selectedPromptTemplateID = UUID(uuidString: template) }
         if let backend = fields["executionBackend"] as? String { conversation.executionBackend = backend }
@@ -727,7 +658,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
             let name = (hostDisplay?.isEmpty == false ? hostDisplay! : fallbackName)
             conversation.selectedModelInfo = ModelInfo(id: "web-backend:local-host", name: name, source: "web", isLocal: false, baseURL: baseURL, tlsCertificateSHA256: binding["tlsCertificateSHA256"] as? String)
         }
-        conversation.promptResponseStyle = (fields["promptResponseStyle"] as? String).flatMap(PromptResponseStyle.init(rawValue:))
+        conversation.promptResponseStyle = fields["promptResponseStyle"] as? String
         let overrides: [String: IOSCanonicalDataSourceOverride]
         if let bundled = stored.sourceOverrides {
             overrides = bundled
@@ -860,25 +791,23 @@ nonisolated enum IOSConversationGenerationOverrides {
 }
 
 nonisolated private struct IOSConversationSettings: Encodable {
-    static let ownedKeys = ["version", "language", "sessionMemory", "knowledgePoints", "wiki", "lastCompactedAt", "selectedPromptTemplateID", "dataSourceOverrides", "selectedModelInfo", "executionBackend", "externalExecutionSessions", "persistenceEnabled", "permissionMode", "compactedMemoryEntries", "promptResponseStyle"]
+    static let ownedKeys = ["version", "language", "knowledgePoints", "wiki", "selectedPromptTemplateID", "dataSourceOverrides", "selectedModelInfo", "executionBackend", "externalExecutionSessions", "persistenceEnabled", "permissionMode", "promptResponseStyle"]
     let version = 1
     let language: String?
-    let sessionMemory, knowledgePoints, wiki, executionBackend: String
-    let lastCompactedAt: Date?
+    let knowledgePoints, wiki, executionBackend: String
     let selectedPromptTemplateID: UUID?
     let dataSourceOverrides: [String: Bool]
-    let promptResponseStyle: PromptResponseStyle?
+    let promptResponseStyle: String?
     let externalExecutionSessions: [String: String]
     let persistenceEnabled: Bool
     let permissionMode: ApplePermissionMode?
-    let compactedMemoryEntries: [CompactedMemoryEntry]
 
     init(_ c: Conversation) {
-        language = c.language; sessionMemory = c.sessionMemory; knowledgePoints = c.knowledgePoints; wiki = c.wiki
-        lastCompactedAt = c.lastCompactedAt; selectedPromptTemplateID = c.selectedPromptTemplateID
+        language = c.language; knowledgePoints = c.knowledgePoints; wiki = c.wiki
+        selectedPromptTemplateID = c.selectedPromptTemplateID
         dataSourceOverrides = c.dataSourceOverrides; promptResponseStyle = c.promptResponseStyle
         executionBackend = c.executionBackend; externalExecutionSessions = c.externalExecutionSessions
-        persistenceEnabled = c.persistenceEnabled; permissionMode = c.permissionMode; compactedMemoryEntries = c.compactedMemoryEntries
+        persistenceEnabled = c.persistenceEnabled; permissionMode = c.permissionMode
     }
 }
 

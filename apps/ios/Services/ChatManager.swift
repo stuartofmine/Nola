@@ -36,7 +36,6 @@ nonisolated extension ModelInfo {
         let displayText: String
         let metadata: [String: String]?
         let attachments: [ChatAttachmentDraft]
-        let responseStyle: PromptResponseStyle
         let preferredHostID: String
         let hybridToolsEnabled: Bool
         let hybridCapabilities: Set<String>
@@ -121,7 +120,7 @@ nonisolated extension ModelInfo {
                 result = .success(try await execution.processMessage(
                     input.prompt, displayMessage: input.displayText, userMessageMeta: input.metadata,
                     attachments: attachments, userMessageID: prepared.identity.visibleUserMessageID,
-                    assistantMessageID: identity, responseStyle: input.responseStyle,
+                    assistantMessageID: identity,
                     selectedExperts: input.selectedExperts, expertMentions: input.expertMentions,
                     expertSelectionSourceEpoch: input.expertSelectionSourceEpoch,
                     queuedMessageID: input.queuedMessageID,
@@ -195,8 +194,6 @@ nonisolated extension ModelInfo {
 @MainActor
 public final class ChatManager: ObservableObject {
     let inspectorDisplayCache = AppleInspectorDisplayCache<IOSInspectorDisplayEntry>()
-    public nonisolated static let autoCompactTriggerPercentDefault = CorePresentationPolicy.autoCompactDefault
-    public nonisolated static let autoCompactTriggerPercentRange = CorePresentationPolicy.autoCompactRange
     private static let maxCachedConversationExecutions = 16
 
     public struct V2UserQuestionPrompt: Identifiable, Equatable, Sendable {
@@ -291,7 +288,6 @@ public final class ChatManager: ObservableObject {
     @Published public internal(set) var localAgentPermissionRequest: IOSAgentPermissionRequest?
     @Published public internal(set) var localAgentScopedResourceRequest: IOSAgentPermissionRequest?
     var localAgentPermissionQueue: [IOSAgentPermissionRequest] = []
-    @Published public var currentTokenCount: Int = 0
     @Published public var selectedModelInfo: ModelInfo?
     @Published public internal(set) var activeConversationHostPinnedSHA256: String? = nil
     var hostPinnedSHA256Cache: [UUID: String?] = [:]
@@ -319,7 +315,6 @@ public final class ChatManager: ObservableObject {
     var queuedUIInput: IOSCanonicalAgentTurnIdentity?
     var queuedSuccessorReady = false
     var queuedSuccessorTask: Task<Void, Never>?
-    var executionContextManager: ContextManager?
     var conversationExecutions: [UUID: ChatManager] = [:]
     var conversationExecutionAccessOrder: [UUID] = []
     var newlyCreatedConversationID: UUID?
@@ -627,19 +622,6 @@ public final class ChatManager: ObservableObject {
         isConversationExecution ? rejectedUIQueue?.conversationID == currentConversationId : (selectedExecution?.canCancelRejectedUIQueue ?? false)
     }
     var effectiveLLMClient: LLMClient { executionClient ?? container.llmClient }
-    var effectiveContextManager: ContextManager? {
-        guard isConversationExecution else { return container.contextManager }
-        if executionContextManager == nil, let store = container.conversationStore {
-            let context = DefaultContextManager(store: store, profileStore: container.chatMemoryProfileStore)
-            context.localJSONStorage = container.contextManager?.localJSONStorage
-            executionContextManager = context
-        }
-        executionContextManager?.urlFetcher = container.urlFetcher
-        executionContextManager?.dataSources = container.dataSources
-        executionContextManager?.llmClient = effectiveLLMClient
-        return executionContextManager
-    }
-
     private func touchConversationExecution(_ conversationID: UUID) {
         if let idx = conversationExecutionAccessOrder.firstIndex(of: conversationID) { conversationExecutionAccessOrder.remove(at: idx) }
         conversationExecutionAccessOrder.append(conversationID)
@@ -729,7 +711,7 @@ public final class ChatManager: ObservableObject {
             committedAssistantProjection = nil; committedAssistantJournalContent = nil; committedAssistantJournalBatch = []; committedJournalPresentation = nil
             agentTraceProjection = AgentRunProjection(); agentTaskProjection = AgentCoreTaskProjection()
             agentCoreSnapshot = nil; permissionConfigurationOwner = .inactive; latestResponseMeta = [:]
-            currentTokenCount = 0; modelRetry = nil; thinkingFinished = false; sourceReferences = []
+            modelRetry = nil; thinkingFinished = false; sourceReferences = []
             hostPermissionSubmissionError = nil; submittingHostPermissionRequestID = nil; modelFallbackNotice = nil
             remoteObservationUnresolved = false
             remoteSubmissionPending = false; remoteRunObservationError = nil
@@ -790,7 +772,6 @@ public final class ChatManager: ObservableObject {
         bind(session.$agentTaskProjection, to: \.agentTaskProjection)
         bind(session.$localAgentPermissionRequest, to: \.localAgentPermissionRequest)
         bind(session.$localAgentScopedResourceRequest, to: \.localAgentScopedResourceRequest)
-        bindEq(session.$currentTokenCount, to: \.currentTokenCount)
         bindEq(session.$modelFallbackNotice, to: \.modelFallbackNotice)
         bindEq(session.$modelRetry, to: \.modelRetry)
         bindEq(session.$remoteRunObservationError, to: \.remoteRunObservationError)
@@ -982,7 +963,7 @@ public final class ChatManager: ObservableObject {
 
     public func reset() {
         if !isConversationExecution { selectedExecution?.reset() }
-        currentResponse = ""; processingState = .idle; currentTokenCount = 0
+        currentResponse = ""; processingState = .idle
         if currentConversationId == nil { activeConversationHostPinnedSHA256 = Self.hostPinnedSHA256(for: selectedModelInfo) }
     }
 

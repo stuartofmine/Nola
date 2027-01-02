@@ -116,7 +116,7 @@ extension ChatManager {
         }
     }
 
-    public func setConversationPromptResponseStyle(_ style: PromptResponseStyle?) throws {
+    public func setConversationPromptResponseStyle(_ style: String?) throws {
         guard let store = container.conversationStore,
               let conversationID = ensureCurrentConversation() else {
             throw ChatManagerError.failedToCreateConversation("conversation store unavailable")
@@ -193,17 +193,6 @@ extension ChatManager {
         }
         return try store.conversationParameters(conversationId: conversationID,
             modelKey: IOSConversationGenerationOverride.modelKey(for: model))
-    }
-
-    var resolvedAutoCompactTriggerPercent: Int {
-        do {
-            return try IOSChatPreferences.load().autoCompactTriggerPercent
-        } catch {
-            logger.log(.error, "ChatManager", "Failed to load canonical chat preferences", metadata: [
-                "error": error.localizedDescription
-            ])
-            return Self.autoCompactTriggerPercentDefault
-        }
     }
 
     @discardableResult
@@ -298,34 +287,6 @@ extension ChatManager {
         return conversation
     }
 
-    @discardableResult
-    public func updateConversationContext(
-        promptTemplateID: UUID?,
-        dataSourceOverrides: [String: Bool]?,
-        for conversationId: UUID? = nil
-    ) throws -> UUID {
-        guard let store = container.conversationStore else {
-            throw ChatManagerError.failedToCreateConversation("conversation store unavailable")
-        }
-        guard let convId = conversationId ?? ensureCurrentConversation() else {
-            throw ChatManagerError.failedToCreateConversation("failed to initialize conversation")
-        }
-        try store.updateConversationMetadata(
-            conversationId: convId, language: nil,
-            selectedPromptTemplateID: promptTemplateID,
-            dataSourceOverrides: dataSourceOverrides
-        )
-        if conversationId == nil {
-            currentConversationId = convId
-        }
-        logger.log(.info, "ChatManager", "Updated conversation context", metadata: [
-            "conversationId": convId.uuidString,
-            "hasPromptTemplate": String(promptTemplateID != nil),
-            "dataSourceOverrideCount": String(dataSourceOverrides?.count ?? 0)
-        ])
-        return convId
-    }
-
     /// Missing committed occupancy is unknown. Never carry the totals of the
     /// previous Run into a newly admitted one that has not published usage yet.
     func committedContextUsage(for conversationID: UUID) -> ConversationContextUsage? {
@@ -361,51 +322,8 @@ extension ChatManager {
         return IOSContextUsageEvidence.committed(usage)
     }
 
-    public func searchConversationRawMemory(
-        _ query: String,
-        for conversationId: UUID? = nil,
-        limit: Int = 12
-    ) async throws -> [ContextMemorySearchHit] {
-        guard let ctx = effectiveContextManager else {
-            throw ChatManagerError.failedToCreateConversation("context manager unavailable")
-        }
-        guard let resolvedId = conversationId ?? currentConversationId else {
-            return []
-        }
-        return try await ctx.searchRawMemory(for: resolvedId, query: query, limit: limit)
-    }
-
     public func chatMemoryProfile() -> ChatMemoryProfile {
         container.chatMemoryProfileStore.loadProfile()
-    }
-
-    @discardableResult
-    public func updateContextMemoryText(
-        sessionMemory: String,
-        longTermMemory: String,
-        userPreferences: String,
-        expected: ChatMemoryProfile,
-        for conversationId: UUID? = nil
-    ) async throws -> ChatMemoryProfile {
-        let saved = try container.chatMemoryProfileStore.saveMemoryText(
-            longTermMemory: longTermMemory, userPreferences: userPreferences, expected: expected
-        )
-        if conversationId != nil || currentConversationId != nil || !sessionMemory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            _ = try await updateSessionMemory(sessionMemory, for: conversationId)
-        }
-        return saved
-    }
-
-    @discardableResult
-    public func updateSessionMemory(_ sessionMemory: String, for conversationId: UUID? = nil) async throws -> UUID {
-        guard let ctx = effectiveContextManager else {
-            throw ChatManagerError.failedToCreateConversation("context manager unavailable")
-        }
-        guard let convId = conversationId ?? ensureCurrentConversation() else {
-            throw ChatManagerError.failedToCreateConversation("failed to initialize conversation")
-        }
-        try await ctx.updateSessionMemory(for: convId, sessionMemory: sessionMemory)
-        return convId
     }
 
     @discardableResult
@@ -426,10 +344,7 @@ extension ChatManager {
     }
 
     @discardableResult
-    public func compactConversationContext(for conversationId: UUID? = nil, preserveRecentMessages: Int = 8, force: Bool = true) async throws -> (conversationID: UUID, notice: String) {
-        guard let ctx = effectiveContextManager else {
-            throw ChatManagerError.failedToCreateConversation("context manager unavailable")
-        }
+    public func compactConversationContext(for conversationId: UUID? = nil) async throws -> (conversationID: UUID, notice: String) {
         guard let convId = conversationId ?? ensureCurrentConversation() else {
             throw ChatManagerError.failedToCreateConversation("failed to initialize conversation")
         }
@@ -449,18 +364,13 @@ extension ChatManager {
             }
             let receipt = try await provider.compactContext(owner: owner)
             await execution.restoreRemoteJournalIfNeeded()
-            let notice = receipt.compacted
-                ? String(localized: "chat.context.host.compacted")
-                : String(localized: "chat.context.host.no_history")
-            return (convId, notice)
+            return (convId, Self.compactionNotice(receipt.compacted))
         }
-        try await ctx.compactConversation(
-            for: convId,
-            maxTokens: currentContextTokenLimit(),
-            preserveRecentMessages: preserveRecentMessages,
-            force: force
-        )
-        return (convId, NSLocalizedString("chat.context.compact.completed", value: "Context maintenance completed.", comment: "Local context maintenance result"))
+        return (convId, Self.compactionNotice(try await container.applicationRuntime.compactConversation(id: convId.uuidString)))
+    }
+
+    private static func compactionNotice(_ compacted: Bool) -> String {
+        compacted ? String(localized: "chat.context.host.compacted") : String(localized: "chat.context.host.no_history")
     }
     
 }

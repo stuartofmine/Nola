@@ -577,7 +577,14 @@ nonisolated extension AppleModelConnectionService {
         for connection in try connections() {
             try enable(connection, modelIDs: [])
             if let latest: AppleModelConnectionSnapshot = try command(["type": .string("get_connection"), "id": .string(connection.id)]),
-               latest.document.connection.enabled { _ = try disconnect(latest) }
+               latest.document.connection.enabled {
+                var off = latest.document.connection
+                off.enabled = false
+                let _: AppleModelConnectionSnapshot = try command([
+                    "type": .string("save_connection"), "input": try Self.toJSONValue(off),
+                    "expected_revision": .signedInteger(latest.revision), "updated_at_ms": now,
+                ])
+            }
         }
         for account in try accounts() {
             if account.account.source == "nola_chatgpt" {

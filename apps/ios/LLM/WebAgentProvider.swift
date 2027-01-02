@@ -1005,17 +1005,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    private var frozenAuxiliaryProfile:(String,AgentCoreJSONValue)?
-    func freezeAuxiliaryModel() async throws -> WebAgentProvider {
-        guard let host=config.expectedHostId else {throw IOSApplicationRuntimeError.invalidResponse}
-        let value=try await auxiliaryRequest(.object(["expected_host_id":.string(host)]),path:"prepare",timeout:30)
-        guard let fields=value.objectFields,fields["source_host_id"] == .string(host),
-              let profile=fields["profile_id"]?.stringScalar,let revision=fields["revision"] else {throw IOSApplicationRuntimeError.invalidResponse}
-        var client=WebAgentProvider(config:config)
-        client.frozenAuxiliaryProfile=(profile,revision)
-        return client
-    }
-
     public func generateSummary(input: ModelInput, timeout: TimeInterval?) async throws -> ModelOutput {
         try await LLMSummaryInvocation(ownerID: "local-account", provider: self).generate(input: input, timeout: timeout)
     }
@@ -1161,9 +1150,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             let inspected = try record(await auxiliaryRequest(control, path: "inspect", timeout: 30))
             let op = try fields(try fields(inspected)["operation"] ?? .null)
             if op["state"] != .string("ready") { return try result(inspected) }
-        } else if let frozenAuxiliaryProfile {
-            profile=frozenAuxiliaryProfile.0; revision=frozenAuxiliaryProfile.1
-            duration = .unsignedInteger(UInt64(max(1,min(timeout ?? 300,3600))*1000))
         } else {
             let preparation: [String: AgentCoreJSONValue] = ["expected_host_id": .string(host)]
             let prepared = try fields(await auxiliaryRequest(.object(preparation), path: "prepare", timeout: 30))
@@ -2247,9 +2233,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         if let commandID = input.userPrefs["queued_user_command_id"] { payload["queued_user_command_id"] = commandID }
         if let profile = input.userPrefs["permission_profile"]?.trimmingCharacters(in: .whitespacesAndNewlines), ApplePermissionMode(rawValue: profile) != nil {
             payload["permission_profile"] = profile; payload["permissionProfile"] = profile
-        }
-        for key in ["response_style", "custom_system_prompt"] {
-            if let v = input.userPrefs[key], !v.isEmpty { payload[key] = v }
         }
         return payload
     }

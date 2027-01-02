@@ -146,11 +146,6 @@ nonisolated struct IOSCanonicalMemoryCandidate: Codable, Equatable {
 
 nonisolated struct IOSCanonicalMemoryQuality: Codable, Equatable { let applicable, durable, legible: Bool; let rationale: String }
 
-nonisolated struct IOSContextCompactionSource: Codable, Equatable {
-    let conversation_id: String; let message_count: Int; let source_fingerprint, context_fingerprint: String
-    var has_archive_candidates: Bool? = nil
-}
-
 nonisolated extension AppleConfigurationCommitResult {
     func requireCommitted() throws {
         guard status == .committed, snapshot != nil else {
@@ -458,6 +453,19 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try await runDetached { try $0.resolveDataSources(conversationID: conversationID, model: model) }
     }
 
+    nonisolated func searchChatAsync(_ id: String, for query: String) async throws -> [AppleChatSearchHit] {
+        try await runDetached { try $0.searchChat(id, for: query) }
+    }
+
+    /// Lets Core shorten a chat now. True when there was something to shorten.
+    nonisolated func compactConversation(id: String) async throws -> Bool {
+        struct Report: Decodable { let compacted: Bool }
+        return try await runDetached { runtime in
+            let report: Report = try runtime.executeCommand(AppleDynamicRPCCommand(type: "compact_conversation", ["conversation_id": id]))
+            return report.compacted
+        }
+    }
+
     nonisolated func listMemoriesAsync(limit: Int = Int.max) async throws -> [IOSCanonicalMemoryRecord] {
         try await runDetached { try $0.listMemories(limit: limit) }
     }
@@ -734,11 +742,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try executeList(AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: limit)), wrapperKeys: ["items"])
     }
 
-    func recallProfileMemories(query: String, limit: Int) throws -> [IOSCanonicalMemoryRecord] {
-        try executeList(AppleDomainEnvelope.memory(AppleInputCommand(type: "recall", input: AppleDynamicRPCCommand(["query": query, "limit": limit]))),
-                        wrapperKeys: ["memories", "items", "records"])
-    }
-
     func upsertMemory(_ input: IOSCanonicalMemoryCandidate) throws -> IOSCanonicalMemoryRecord {
         try executeMutation(AppleDomainEnvelope.memory(AppleDynamicRPCCommand(type: "commit", ["input": input, "intent": "explicit_user"])))
     }
@@ -953,30 +956,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         guard try executeBoolMutation(AppleDynamicRPCCommand(type: "rename_conversation", [
             "conversation_id": id, "title": title, "title_source": "user", "updated_at_ms": updatedAtMs
         ])) else { throw IOSApplicationRuntimeError.invalidResponse }
-    }
-
-    func prepareContextMaintenance(source: IOSContextCompactionSource, input: AgentCoreContextPrepareInput) throws -> IOSContextMaintenancePlan {
-        try executeQuery(AppleDomainEnvelope.context(AppleDynamicRPCCommand(type: "prepare_maintenance", ["source": source, "input": input])))
-    }
-
-    func commitContextMaintenance(plan: IOSContextMaintenancePlan, validatedSource: IOSContextCompactionSource, currentInput: AgentCoreContextPrepareInput, summary: String) throws {
-        let input = AppleDynamicRPCCommand([
-            "source": plan.source, "validated_source": validatedSource, "original_input": plan.input,
-            "current_input": currentInput, "summary": summary, "committed_at_ms": Int64(Date().timeIntervalSince1970 * 1000)
-        ])
-        let output: AgentCoreContextPrepareResponse = try executeMutation(AppleDomainEnvelope.context(AppleInputCommand(type: "commit_maintenance", input: input)))
-        if output.action == "cannot_fit" { throw ContextOutboundPreparationError.cannotFit }
-        guard output.action == "ready" else { throw ContextOutboundPreparationError.invalidCoreAction(output.action) }
-    }
-
-    func prepareContextCompaction(conversationID: String) throws -> IOSContextCompactionSource {
-        try executeQuery(AppleDomainEnvelope.context(AppleDynamicRPCCommand(type: "prepare_compaction", ["conversation_id": conversationID])))
-    }
-
-    func replaceContextSummary(source: IOSContextCompactionSource, summary: String) throws {
-        let _: Bool = try executeMutation(AppleDomainEnvelope.context(AppleDynamicRPCCommand(type: "replace_summary", [
-            "source": source, "summary": summary, "committed_at_ms": Int64(Date().timeIntervalSince1970 * 1000)
-        ])))
     }
 
     func patchConversationConfiguration(id: String, expectedRevision: Int64?, patchJSON: String, updatedAtMs: Int64) throws -> IOSConfigurationCommitResult {
@@ -1410,9 +1389,3 @@ nonisolated struct IOSCanonicalDataSourceContextSelection: Decodable, Equatable 
     }
 }
 
-nonisolated struct IOSContextMaintenancePlan: Codable, Sendable {
-    let source: IOSContextCompactionSource
-    let input: AgentCoreContextPrepareInput
-    let output: AgentCoreContextPrepareResponse
-    let instructions: String?
-}

@@ -480,9 +480,6 @@
 "chat.composer.attach_files" = "Joindre des fichiers";
 "chat.composer.remove_attachment" = "Retirer la pièce jointe";
 "chat.composer.stop_generation" = "Arrêter la génération";
-"prompt.response_style.professional" = "Professionnel";
-"prompt.response_style.casual" = "Décontracté";
-"prompt.response_style.playful" = "Enjoué";
 "autogen.DataSources.33b55947" = "Statistiques des sources de données";
 "autogen.HealthDataSource.5609f5e3" = "Votre moyenne quotidienne de pas est faible. Essayez d'augmenter votre activité quotidienne — visez au moins 7 000–10 000 pas par jour. Astuces : marcher après les repas, prendre les escaliers, se garer plus loin.";
 "autogen.HealthDataSource.f4335811" = "Pas : moyenne quotidienne %d pas";
@@ -576,23 +573,7 @@
 "autogen.DataSourcePermissionManager.93633305" = "Restreint";
 "autogen.DataSourcePermissionManager.beff4a1c" = "Indisponible";
 "autogen.DataSourcePermissionManager.30b06e2f" = "Cet appareil ne supporte pas HealthKit";
-"autogen.PromptTemplateService.bee8164c" = "Plage de dates (ex : 2025-11-11 à 2025-11-18)";
-"autogen.PromptTemplateService.f29b6953" = "Liste d'événements (format JSON)";
-"autogen.PromptTemplateService.7864544e" = "Nombre d'items attendu en sortie";
-"autogen.PromptTemplateService.ccea14b5" = "Préférences utilisateur (JSON)";
-"autogen.PromptTemplateService.ce9829e6" = "Contexte additionnel (résultats RAG)";
-"autogen.PromptTemplateService.ccb412b9" = "Générer le prompt";
-"autogen.PromptTemplateService.db4dd68f" = "Contenu du modèle vide";
-"autogen.PromptTemplateService.5a6d1c7f" = "Modèle trop long (plus de 10000 caractères)";
 
-"autogen.PromptTemplateService.summary_name" = "Modèle de résumé";
-"autogen.PromptTemplateService.summary_description" = "Modèle pour la synthèse de texte/contenu";
-"autogen.PromptTemplateService.reminder_name" = "Modèle de rappel";
-"autogen.PromptTemplateService.reminder_description" = "Modèle pour générer des rappels/notifications à partir d'événements";
-"autogen.PromptTemplateService.dddd7bf6" = "Modèle de rappel d'anniversaire";
-"autogen.PromptTemplateService.9c2f12d3" = "Modèle dédié aux rappels d'anniversaire";
-"autogen.PromptTemplateService.1f17e67f" = "Modèle pour tâches";
-"autogen.PromptTemplateService.a85c7a56" = "Modèle de tri par priorité des tâches";
 "autogen.Scheduler.abcf95e0" = "Handler de tâches en arrière‑plan non configuré (Scheduler non initialisé; les callbacks BGTask seront ignorés)";
 "autogen.Scheduler.e74c7118" = "Handler de traitements en arrière‑plan non configuré (Scheduler non initialisé; les callbacks BGTask seront ignorés)";
 "autogen.Scheduler.0f36e286" = "Enregistrement de la tâche en arrière‑plan réussi";
@@ -703,7 +684,6 @@
 "chat.more_settings.model_output.footer" = "Les valeurs par défaut avancées sont enregistrées pour le modèle sélectionné et s’appliquent à toutes les conversations qui l’utilisent.";
 "chat.more_settings.model_output.header" = "Modèle et sortie";
 "chat.more_settings.model.not_selected" = "Aucun modèle sélectionné";
-"chat.more_settings.response_style" = "Style de réponse";
 "chat.more_settings.skills.host_managed" = "Fourni par l’hôte ; gérez-le dans la bibliothèque de compétences sur votre Mac.";
 "chat.more_settings.temperature.hint" = "Des valeurs plus élevées augmentent la créativité ; des valeurs inférieures améliorent la stabilité.";
 "chat.more_settings.title" = "Plus de paramètres";
@@ -712,8 +692,6 @@
 "chat.suggest.schedule" = "Planifier ma journée selon mon agenda et mes priorités";
 "chat.suggest.translate" = "Analyser mon fichier et en extraire les faits et implications";
 
-"model.parameters.response_style" = "Style de réponse";
-"model.parameters.response_style.hint" = "Seule l'invite de style de réponse sélectionnée est injectée dans l'invite système. Vous pouvez également changer par conversation.";
 "model.parameters.seed.optional" = "Graine (facultatif)";
 "model.parameters.stop_sequences" = "Séquences d'arrêt, une par ligne";
 "model.parameters.stop_sequences.hint" = "Ne renseignez la graine ou les séquences d’arrêt que si le modèle et le protocole les prennent en charge.";
@@ -815,6 +793,7 @@
 "model.center.use" = "Utiliser";
 "model.parameters.behavior" = "Répétition et pénalités";
 "model.parameters.cloud_title" = "Paramètres du modèle cloud";
+"model.parameters.custom_system_prompt" = "Invite système personnalisée";
 "model.parameters.custom_system_prompt.hint" = "Facultatif : ajouté après le prompt système intégré. Utilisez des préférences stables à long terme comme le format de sortie, le ton et les priorités.";
 "model.parameters.frequency_penalty" = "Pénalité de fréquence";
 "model.parameters.limits" = "Contexte et sortie";
@@ -1000,7 +979,6 @@
 "chat.host_pairing.forget.confirm.message" = "Cet appareil supprimera le jumelage et le jeton d’accès. Vos conversations seront conservées. Un nouveau jumelage sera nécessaire pour vous reconnecter.";
 
 "chat.scope.current_conversation" = "Cette conversation";
-"chat.scope.across_conversations" = "Toutes les conversations";
 
 // MARK: - First-run guide v2
 "onboarding.guide.runtime.auto" = "Connexions de modèles";
@@ -1055,9 +1033,6 @@
 /* Centre d’extensions macOS */
 
 /* Chat Skill and MCP deletion */
-"chat.context.delete" = "Supprimer";
-"chat.context.skills.delete_title" = "Supprimer ce Skill ?";
-"chat.context.skills.delete_message" = "Il ne sera plus injecté dans les prochaines conversations.";
 
 /* macOS extension detail and Chrome manager */
 
@@ -1077,7 +1052,6 @@
 "Pause" = "Pause";
 "Resume" = "Reprendre";
 "Logs Paused" = "Journaux en pause";
-"Detailed" = "Détaillé";
 "%lld entries" = "%lld entrées";
 "Level" = "Niveau";
 "All" = "Tout";
@@ -1386,7 +1360,6 @@
 "chat.host_pairing.verified" = "Vérifié";
 "chat.host_pairing.unverified" = "Non vérifié";
 "chat.more_settings.scope.current" = "Contexte et mémoire";
-"chat.more_settings.conversation.header" = "Cette conversation";
 
 "chat.permission.validity.choice" = "Une fois ou pour cette conversation";
 
@@ -1436,7 +1409,6 @@
 "chat.context.notes_changed_elsewhere" = "Ce texte a aussi été modifié ailleurs. Votre version est toujours là.";
 "chat.context.notes_use_mine" = "Garder la mienne";
 "chat.context.notes_see_other" = "Voir l’autre version";
-"chat.more_settings.immediate_changes" = "Les changements de cette page s’appliquent immédiatement. Les paramètres du modèle s’enregistrent séparément.";
 "chat.context.knowledge.draft_footer" = "Conservez les faits, décisions, contraintes et points en suspens de cette conversation. Enregistrez pour appliquer les modifications.";
 "scheduled_actions.history.unavailable" = "L’historique d’exécution est indisponible. Réessayez lorsque le stockage local sera prêt.";
 "personal.intelligence.clear.failed" = "Impossible d’effacer les données apprises. Réessayez lorsque le stockage local sera prêt.";
@@ -1504,9 +1476,6 @@
 "The result is still unconfirmed. Refresh before trying again." = "Le résultat reste à confirmer. Actualisez avant de réessayer.";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "La demande %@ a été acceptée, mais son résultat n’est pas encore confirmé. Actualisez avant de la renvoyer.";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "L’opération est en conflit avec une révision plus récente de %@ (%llu attendue, %llu actuelle).";
-"chat.context.auxiliary.refresh_unavailable" = "État local chargé ; l’adaptateur du modèle actuel ne peut pas actualiser les sources auxiliaires d’origine.";
-"chat.context.auxiliary.refresh_report" = "Sources auxiliaires : %d actualisées, %d non confirmées, %d sur d’autres hôtes ignorées, %d en échec.";
-"chat.context.auxiliary.refresh_more" = "D’autres sources restent disponibles ; rechargez pour traiter le lot suivant.";
 "Some attachments could not be restored. Please attach them again." = "Certaines pièces jointes n’ont pas pu être restaurées. Veuillez les joindre à nouveau.";
 "This draft changed in another window. Your local edits are kept; copy them before reopening the draft." = "Ce brouillon a été modifié dans une autre fenêtre. Vos modifications locales sont conservées ; copiez-les avant de rouvrir le brouillon.";
 "This draft was deleted or submitted in another window. Your local edits are kept but cannot overwrite it." = "Ce brouillon a été supprimé ou envoyé dans une autre fenêtre. Vos modifications locales sont conservées, mais ne peuvent pas l’écraser.";
@@ -1558,7 +1527,6 @@
 "chat.context.host.unconfirmed" = "La maintenance du contexte sur le Host n’a pas pu être confirmée. Rechargez l’état du Host avant de réessayer.";
 "chat.context.host.compacted" = "Contexte compressé.";
 "chat.context.host.no_history" = "Aucun espace gagné. Conversation inchangée.";
-"chat.context.compact.completed" = "Maintenance du contexte terminée.";
 "Experts" = "Experts";
 "Search experts" = "Rechercher des experts";
 
@@ -1575,11 +1543,6 @@
 
 /* Conversation settings labels and host status */
 "chat.more_settings.permission_mode" = "Mode d’autorisation";
-"chat.more_settings.scope.intelligence" = "Intelligence personnelle";
-"chat.more_settings.scope.skills" = "Bibliothèque de compétences";
-"chat.more_settings.intelligence.header" = "Intelligence et connaissances";
-"chat.more_settings.intelligence.footer" = "L’intelligence personnelle apprend au fil des conversations. Les compétences sont des capacités réutilisables dans toute l’application.";
-"chat.more_settings.scope.global" = "Réglages généraux de l’application";
 "chat.more_settings.model_output.advanced" = "Valeurs par défaut avancées du modèle";
 "chat.more_settings.computer_use.title" = "Hôte de contrôle de l’ordinateur";
 "chat.more_settings.computer_use.capacity" = "Outils de bureau";
@@ -1640,7 +1603,6 @@
 "experts.savedModelUnavailable" = "Modèle enregistré (indisponible)";
 
 
-"experts.templateUnavailable" = "Les instructions sélectionnées ne sont plus accessibles.";
 
 "work.tools.title" = "Travail en cours";
 
@@ -1773,12 +1735,6 @@
 "information.sources.detail" = "Documents, connexions et règles d’accès";
 "model.execution.reasoning" = "Résumés du raisonnement";
 "personal.intelligence.memories.load_more" = "Charger plus de souvenirs";
-"prompt.templates.error.catalog" = "Le catalogue de modèles d’instructions contient des identités en conflit.";
-"prompt.templates.error.definition" = "Ce modèle ne peut pas être utilisé comme instruction.";
-"prompt.templates.error.denied" = "Vous n’avez pas l’autorisation de lire ce modèle.";
-"prompt.templates.error.identity" = "Ce modèle ne possède pas d’identité d’accès valide.";
-"prompt.templates.error.missing" = "Le modèle sélectionné n’est pas disponible. Choisissez-en un autre.";
-"prompt.templates.error.unavailable" = "Impossible de lire le catalogue de modèles d’instructions.";
 "Task conversation · Read only" = "Conversation de la tâche · Lecture seule";
 "Load earlier messages" = "Charger les messages précédents";
 "Task instructions" = "Instructions de la tâche";
@@ -1808,8 +1764,7 @@
 "navigation.library" = "Bibliothèque";
 "chat.history.draft" = "Brouillon";
 
-"chat.search.loaded.title" = "Rechercher dans cette conversation";
-"chat.search.loaded.scope" = "Recherche dans les messages actuellement chargés sur cet appareil.";
+"chat.search.title" = "Rechercher dans cette conversation";
 
 "mcp.mobile.http_execution" = "Avec votre accord, cet appareil appelle les outils via HTTP et envoie les résultats au modèle sélectionné. Les serveurs qui lancent un processus s’exécutent sur un ordinateur connecté.";
 
@@ -1847,7 +1802,6 @@
 
 "model.action.resume" = "Reprendre le téléchargement";
 
-"chat.context.cannot_fit.recovery" = "La fenêtre de contexte de ce modèle est trop petite. Choisissez un modèle avec une fenêtre plus grande, puis réessayez. La conversation est conservée.";
 "onboarding.guide.action.later" = "Ignorer pour le moment";
 
 "settings.navigation.general" = "Général";
@@ -1976,7 +1930,6 @@
 "Icon could not be rendered" = "Impossible d’afficher l’icône";
 
 "model.center.selection_error.title" = "Impossible de sélectionner le modèle";
-"prompt.templates.copy_name" = "%@ (copie)";
 "chat.message.share" = "Partager";
 "chat.permission.add_guidance" = "Ajouter une consigne";
 "chat.permission.details" = "Détails";
@@ -2008,15 +1961,6 @@
 "chat.context.diagnostics.header" = "Diagnostic";
 "chat.context.usage.empty" = "Aucune statistique d’utilisation du contexte pour le moment.";
 "chat.context.usage.header" = "Utilisation du contexte";
-"chat.context.usage.footer" = "La compression résume les anciens messages dans la mémoire de session. L’historique local est conservé.";
-"chat.context.search.placeholder" = "Rechercher dans la mémoire avant compression";
-"chat.context.search.action" = "Rechercher";
-"chat.context.search.empty" = "Aucun résultat de recherche pour le moment.";
-"chat.context.search.score_prefix" = "Pertinence";
-"chat.context.search.header" = "Recherche dans les enregistrements d’origine";
-"chat.context.search.footer" = "Recherchez dans les résumés et les messages archivés. Les résultats ne sont pas ajoutés automatiquement au contexte du modèle.";
-"chat.context.session.header" = "Mémoire de session";
-"chat.context.session.footer" = "Conserve l’étape de la tâche et les contraintes temporaires de cette conversation uniquement.";
 "chat.context.knowledge.header" = "Connaissances de la conversation";
 "chat.context.wiki.header" = "Wiki de la conversation";
 "chat.context.wiki.footer" = "Consignez en Markdown les termes, l’architecture, les personnes, les procédures et les références propres à cette conversation.";
@@ -2024,22 +1968,10 @@
 "chat.context.long_term.footer" = "Conserve les faits durables, les conventions du projet et le contexte à long terme d’une conversation à l’autre.";
 "chat.context.preferences.header" = "Préférences utilisateur (globales)";
 "chat.context.preferences.footer" = "Conserve vos préférences de ton, d’interaction et de prise de décision.";
-"chat.context.memory.save" = "Enregistrer la mémoire à long terme et les préférences";
-"chat.context.compact.run" = "Compresser maintenant";
-"chat.context.reload" = "Recharger l’état du contexte";
-"chat.context.compact.header" = "Compresser le contexte";
 "chat.context.compact.footer" = "Résume les anciens messages pour réduire le nombre de jetons. L’historique d’origine reste sur l’appareil.";
 "chat.context.mcp.header" = "Fonctionnalités MCP";
-"chat.context.skills.library" = "Bibliothèque de compétences";
-"chat.context.skills.library.footer" = "Chaque compétence décrit une procédure réutilisable. Les compétences activées sont disponibles dans les conversations suivantes et peuvent être appelées depuis le chat.";
-"chat.context.skills.enabled_count" = "activées";
-"chat.context.skills.total_count" = "compétences";
-"chat.context.skills.header" = "Compétences";
-"chat.context.skills.new_skill_name" = "Nouvelle compétence";
 "chat.context.skills.new_skill_description" = "Décrivez dans quels cas utiliser cette compétence.";
-"chat.context.skills.template_created" = "Compétence créée à partir du modèle.";
 "chat.context.skills.create_template" = "Créer une compétence";
-"chat.context.skills.footer" = "Vous pouvez modifier et supprimer les compétences locales. L’hôte connecté gère ses propres compétences. Les compétences activées sont disponibles dans les autres conversations.";
 "chat.context.documents.empty" = "Aucun document importé pour le moment.";
 "chat.context.documents.upload" = "Importer un document";
 "chat.context.documents.header" = "Documents de l’utilisateur";
@@ -2047,7 +1979,6 @@
 "chat.context.pane.overview" = "Vue d’ensemble";
 "chat.context.pane.knowledge" = "Connaissances";
 "chat.context.pane.tools" = "Outils";
-"chat.context.skills.sheet_subtitle" = "Organisez les compétences par usage. Les compétences activées seront disponibles dans les prochaines conversations.";
 "chat.context.cache.disabled" = "Désactivé";
 "chat.context.cache.invalid" = "Identifiant non valide";
 "chat.context.cache.first_request" = "Première requête";
@@ -2062,34 +1993,9 @@
 "chat.context.unit.characters" = "caractères";
 "chat.context.skills.empty_title" = "Aucune compétence pour le moment";
 "chat.context.skills.empty" = "Créez ou importez une compétence pour réutiliser une procédure.";
-"chat.context.skills.local" = "Sur cet appareil";
-"chat.context.skills.host" = "Hôte";
-"chat.context.skills.local_editable" = "Stockée et modifiable sur cet appareil";
-"chat.context.skills.name" = "Nom de la compétence";
-"chat.context.skills.description" = "Description : quand utiliser cette compétence";
-"chat.context.skills.identity" = "Nom et objectif";
-"chat.context.skills.instructions" = "Instructions de la compétence";
-"chat.context.skills.use" = "Utiliser dans la conversation";
-"chat.context.skills.copied" = "Commande d’appel copiée";
-"chat.context.copy" = "Copier la commande d’appel";
-"chat.context.skills.host_managed" = "Fournie et gérée par l’hôte connecté";
-"chat.context.skills.purpose" = "Quand l’utiliser";
-"chat.context.skills.category.documents" = "Documents et feuilles de calcul";
-"chat.context.skills.category.data" = "Analyse de données";
-"chat.context.skills.category.design" = "Design et création";
-"chat.context.skills.category.communication" = "Communication";
-"chat.context.skills.category.automation" = "Planification et automatisation";
-"chat.context.skills.category.research" = "Connaissances et recherche";
-"chat.context.skills.category.workspace" = "Espace de travail et code";
-"chat.context.skills.category.custom" = "Autres";
 "chat.context.mcp.default_name" = "Serveur MCP";
-"chat.context.skills.untitled" = "Compétence sans titre";
-"chat.context.skills.enabled_desc" = "Activée et disponible dans les conversations suivantes";
-"chat.context.skills.disabled_desc" = "Désactivée, n’occupe pas de contexte";
 "chat.context.skills.host.enabled" = "Activée sur l’hôte";
 "chat.context.use" = "Utiliser";
-"chat.context.skills.invocation.default_name" = "Compétence";
-"chat.context.skills.invocation.format" = "Utilisez la compétence « %@ » :";
 "chat.attachments.limited_extraction" = "L’extraction de texte est partielle pour %d fichiers joints.";
 "chat.task.state.queued" = "En file d’attente";
 "chat.task.state.running" = "En cours";
@@ -2098,7 +2004,6 @@
 "chat.task.state.completed" = "Terminée";
 "chat.task.state.failed" = "Échec";
 "chat.task.state.cancelled" = "Annulée";
-"chat.context.skills.template.body" = "# Compétence : nouvelle compétence\n\n## Quand l’utiliser\nDécrivez la situation précise où utiliser cette compétence.\n\n## Procédure\n1. Clarifier l’objectif.\n2. Examiner le contexte pertinent.\n3. Fournir un résultat concis et concret.\n\n## Réponse\n- Structurer la réponse.\n- Préciser les hypothèses et les risques.";
 "chat.v2.question.placeholder" = "Saisissez votre réponse…";
 "chat.v2.question.submit" = "Envoyer";
 "chat.v2.question.skip" = "Ignorer";
@@ -2331,8 +2236,6 @@
 "chat.execution.stage.delegating.group" = "Délégation";
 "chat.execution.stage.analyzing.group" = "Analyse";
 "chat.execution.stage.working.group" = "Actions";
-"chat.more_settings.permissions_and_data.hint" = "Gérez les niveaux de confiance, le masquage PII, les politiques d'outils et les règles enregistrées.";
-"chat.more_settings.global.header" = "Sécurité et réglages globaux";
 "chat.execution.stage.reading.active" = "Lecture des fichiers…";
 "chat.execution.stage.reading.group" = "Lecture";
 "chat.execution.stage.searching.active" = "Recherche dans le code…";
@@ -2487,8 +2390,6 @@
 "context.field.memory_record" = "Entrée mémoire";
 "context.field.skill_named" = "Compétence : %@";
 "context.field.document_named" = "Document : %@";
-"context.search.source.compact_snapshot" = "Instantané de compactage";
-"context.search.source.archived_message" = "Message replié";
 "permission.error.denied" = "L'autorisation pour %@ a été refusée";
 "permission.error.request_failed" = "Échec de la demande d'autorisation pour %@ : %@";
 "health.workout.inactivity_reminder" = "Vous n'avez pas fait d'exercice depuis %d jours. Visez au moins 150 minutes d'activité aérobie modérée par semaine pour rester actif.";

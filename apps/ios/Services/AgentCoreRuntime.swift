@@ -66,32 +66,6 @@ nonisolated public struct AgentCoreToolCall: Codable, Sendable, Equatable {
     }
 }
 
-nonisolated public struct AgentCoreMessage: Codable, Sendable, Equatable {
-    public var role: String
-    public var content: String
-    public var name: String?
-    var contextKind: AgentCoreContextComponentKind? = nil
-    var contextSourceID: String? = nil
-    var contextSystemSource: String? = nil
-    public var toolCallId: String?
-    public var toolCalls: [AgentCoreToolCall]
-
-    public init(role: String, content: String, name: String? = nil, toolCallId: String? = nil, toolCalls: [AgentCoreToolCall] = []) {
-        self.role = role; self.content = content; self.name = name; self.toolCallId = toolCallId; self.toolCalls = toolCalls
-    }
-
-    enum CodingKeys: String, CodingKey { case role, content, name, toolCallId = "tool_call_id", toolCalls = "tool_calls" }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        role = try c.decode(String.self, forKey: .role)
-        content = try c.decode(String.self, forKey: .content)
-        name = try c.decodeIfPresent(String.self, forKey: .name)
-        toolCallId = try c.decodeIfPresent(String.self, forKey: .toolCallId)
-        toolCalls = try c.decodeIfPresent([AgentCoreToolCall].self, forKey: .toolCalls) ?? []
-    }
-}
-
 nonisolated public struct AgentCoreTokenUsage: Codable, Sendable, Equatable {
     public var promptTokens, cachedInputTokens, cacheWriteInputTokens, completionTokens, totalTokens, reasoningTokens: Int?
 
@@ -355,131 +329,6 @@ nonisolated public struct AgentCorePendingPermissionRequest: Codable, Sendable {
     }
 }
 
-nonisolated public enum AgentCoreContextPrepareMode: String, Codable, Sendable {
-    case normal, contextLimitRecovery = "context_limit_recovery", forceSummary = "force_summary"
-}
-
-nonisolated public enum AgentCoreContextPlatform: String, Codable, Sendable {
-    case ios, android, macos, cli, web, host, shared, unknown
-}
-
-nonisolated public enum AgentCoreContextComponentKind: String, Codable, Sendable {
-    case system, memory, skill, document, mcp, attachment
-    case mainExpertSelection = "main_expert_selection", promptTemplate = "prompt_template"
-    case sessionMemory = "session_memory", userPreference = "user_preference"
-    case personalIntelligence = "personal_intelligence", webRetrieval = "web_retrieval", platformData = "platform_data"
-}
-
-nonisolated public struct AgentCoreContextComponentSource: Codable, Sendable, Equatable {
-    public var platform: AgentCoreContextPlatform?
-    public var uri, title, mimeType, observedAt, authorization: String?
-    public var maximumAgeMinutes: UInt64?
-
-    public init(platform: AgentCoreContextPlatform? = nil, uri: String? = nil, title: String? = nil, mimeType: String? = nil, observedAt: String? = nil, authorization: String? = nil, maximumAgeMinutes: UInt64? = nil) {
-        self.platform = platform; self.uri = uri; self.title = title; self.mimeType = mimeType
-        self.observedAt = observedAt; self.authorization = authorization; self.maximumAgeMinutes = maximumAgeMinutes
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case platform, uri, title, authorization
-        case mimeType = "mime_type", observedAt = "observed_at", maximumAgeMinutes = "maximum_age_minutes"
-    }
-}
-
-nonisolated public struct AgentCoreContextComponent: Codable, Sendable, Equatable {
-    public var kind: AgentCoreContextComponentKind
-    public var id: String
-    public var content: AgentCoreJSONValue
-    public var contextSourceID, contextSystemSource: String?
-    public var source: AgentCoreContextComponentSource?
-
-    enum CodingKeys: String, CodingKey {
-        case kind, id, content, source
-        case contextSourceID = "context_source_id", contextSystemSource = "context_system_source"
-    }
-
-    public init(kind: AgentCoreContextComponentKind, id: String, content: AgentCoreJSONValue, contextSourceID: String? = nil, contextSystemSource: String? = nil, source: AgentCoreContextComponentSource? = nil) {
-        self.kind = kind; self.id = id; self.content = content
-        self.contextSourceID = contextSourceID; self.contextSystemSource = contextSystemSource; self.source = source
-    }
-}
-
-nonisolated public struct AgentCoreContextPrepareMessage: Codable, Sendable, Equatable {
-    public var id, role, content: String
-    public var name, toolCallId: String?
-    var contextKind: AgentCoreContextComponentKind? = nil
-    var contextSourceID, contextSystemSource: String?
-    public var toolCalls: [AgentCoreToolCall]
-    public var ephemeral, nolaEphemeral: Bool
-
-    public init(id: String, role: String, content: String, name: String? = nil, toolCallId: String? = nil, toolCalls: [AgentCoreToolCall] = [], ephemeral: Bool = false, nolaEphemeral: Bool = false) {
-        self.id = id; self.role = role; self.content = content; self.name = name
-        self.toolCallId = toolCallId; self.toolCalls = toolCalls; self.ephemeral = ephemeral; self.nolaEphemeral = nolaEphemeral
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id, role, content, name, ephemeral
-        case contextKind = "context_kind", contextSourceID = "context_source_id", contextSystemSource = "context_system_source"
-        case toolCallId = "tool_call_id", toolCalls = "tool_calls", nolaEphemeral = "_nola_ephemeral"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
-        role = try c.decode(String.self, forKey: .role)
-        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
-        name = try c.decodeIfPresent(String.self, forKey: .name)
-        contextKind = try c.decodeIfPresent(AgentCoreContextComponentKind.self, forKey: .contextKind)
-        contextSourceID = try c.decodeIfPresent(String.self, forKey: .contextSourceID)
-        contextSystemSource = try c.decodeIfPresent(String.self, forKey: .contextSystemSource)
-        toolCallId = try c.decodeIfPresent(String.self, forKey: .toolCallId)
-        toolCalls = try c.decodeIfPresent([AgentCoreToolCall].self, forKey: .toolCalls) ?? []
-        ephemeral = try c.decodeIfPresent(Bool.self, forKey: .ephemeral) ?? false
-        nolaEphemeral = try c.decodeIfPresent(Bool.self, forKey: .nolaEphemeral) ?? false
-    }
-}
-
-nonisolated public struct AgentCoreContextPrepareBudget: Codable, Sendable, Equatable {
-    public var contextWindowTokens, promptTokenLimit, tokenThreshold, reservedOutputTokens, thresholdPercent, minMessagesBeforeCompaction, compactedToolChars, compactedAssistantChars: Int?
-    public var keepRecentMessages: Int
-
-    public init(contextWindowTokens: Int?, promptTokenLimit: Int? = nil, tokenThreshold: Int? = nil, reservedOutputTokens: Int? = nil, thresholdPercent: Int? = nil, keepRecentMessages: Int = 8, minMessagesBeforeCompaction: Int? = nil, compactedToolChars: Int? = nil, compactedAssistantChars: Int? = nil) {
-        self.contextWindowTokens = contextWindowTokens; self.promptTokenLimit = promptTokenLimit; self.tokenThreshold = tokenThreshold
-        self.reservedOutputTokens = reservedOutputTokens; self.thresholdPercent = thresholdPercent; self.keepRecentMessages = keepRecentMessages
-        self.minMessagesBeforeCompaction = minMessagesBeforeCompaction; self.compactedToolChars = compactedToolChars; self.compactedAssistantChars = compactedAssistantChars
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case contextWindowTokens = "context_window_tokens", promptTokenLimit = "prompt_token_limit", tokenThreshold = "token_threshold"
-        case reservedOutputTokens = "reserved_output_tokens", thresholdPercent = "threshold_percent", keepRecentMessages = "keep_recent_messages"
-        case minMessagesBeforeCompaction = "min_messages_before_compaction", compactedToolChars = "compacted_tool_chars", compactedAssistantChars = "compacted_assistant_chars"
-    }
-}
-
-nonisolated public struct AgentCoreContextPrepareInput: Codable, Sendable, Equatable {
-    public var schemaVersion: Int
-    public var messages: [AgentCoreContextPrepareMessage]
-    public var tools: [AgentCoreJSONValue]
-    public var platform: AgentCoreContextPlatform
-    public var components: [AgentCoreContextComponent]
-    public var budget: AgentCoreContextPrepareBudget
-    public var mode: AgentCoreContextPrepareMode
-    public var existingSummary: String?
-
-    public init(schemaVersion: Int = 1, messages: [AgentCoreContextPrepareMessage], tools: [AgentCoreJSONValue] = [], platform: AgentCoreContextPlatform = .unknown, components: [AgentCoreContextComponent] = [], budget: AgentCoreContextPrepareBudget, mode: AgentCoreContextPrepareMode = .normal, existingSummary: String? = nil) {
-        self.schemaVersion = schemaVersion; self.messages = messages; self.tools = tools; self.platform = platform
-        self.components = components; self.budget = budget; self.mode = mode; self.existingSummary = existingSummary
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case schemaVersion = "schema_version", messages, tools, platform, components, budget, mode, existingSummary = "existing_summary"
-    }
-}
-
-public typealias AgentCoreContextPrepareMetrics = AppleContextMetrics
-public typealias AgentCoreContextComponentMetric = AppleContextComponentMetric<AgentCoreContextComponentKind>
-public typealias AgentCoreContextPrepareResponse = AppleContextResponse<AgentCoreContextPrepareMessage, AgentCoreJSONValue, AgentCoreContextComponentKind>
-
 nonisolated public enum AgentCoreRuntimeError: LocalizedError {
     case libraryUnavailable, incompatibleABI(UInt32), runtimeCreationFailed, missingResult, invalidUTF8
     case core(String), coreProtocol(message: String, code: String, category: String)
@@ -493,11 +342,5 @@ nonisolated public enum AgentCoreRuntimeError: LocalizedError {
         case .invalidUTF8: "NolaCore returned invalid UTF-8"
         case .core(let message), .coreProtocol(let message, _, _): message
         }
-    }
-}
-
-nonisolated public enum AgentCoreContextEngine {
-    public static func contextPrepare(_ input: AgentCoreContextPrepareInput) -> AgentCoreContextPrepareResponse? {
-        AppleContextPreparation.prepare(input, as: AgentCoreContextPrepareResponse.self)
     }
 }

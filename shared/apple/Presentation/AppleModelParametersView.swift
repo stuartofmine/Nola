@@ -439,8 +439,7 @@ struct AppleModelParametersView: View {
                 macEditorBox($parameters.stopSequences, font: .system(.body, design: .monospaced), minHeight: 70)
             }
             #else
-            Picker(NSLocalizedString("model.parameters.response_style", value: "Response Style", comment: ""), selection: $parameters.responseStyle) { ForEach(PromptResponseStyle.allCases) { Text($0.displayName).tag($0) } }.pickerStyle(.segmented)
-            Text(NSLocalizedString("model.parameters.response_style.hint", value: "Only the selected response style prompt is injected into the system prompt. You can also switch it temporarily in a new chat.", comment: "")).font(.caption).foregroundColor(.secondary)
+            Text(NSLocalizedString("model.parameters.custom_system_prompt", value: "Custom system prompt", comment: "")).font(.body.weight(.medium))
             TextEditor(text: $parameters.customSystemPrompt).accessibilityIdentifier("model-parameters-system-prompt").focused($focusedField, equals: .systemPrompt)
                 .frame(minHeight: 100).font(.body).padding(DesignTokens.spacing_sm).scrollContentBackground(.hidden)
                 .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
@@ -624,7 +623,7 @@ struct AppleModelParametersView: View {
     private var currentFingerprint: ModelParameterDraftFingerprint {
         let topK = String(LocalSamplingSettings(parameters: parameters).topK), rep = String(LocalSamplingSettings(parameters: parameters).repetitionPenalty)
         return ModelParameterDraftFingerprint(
-            values: [String(parameters.maxContextLength), parameters.compactThresholdTokens.map(String.init) ?? "", String(parameters.maxOutputTokens), topK, parameters.topK.map(String.init) ?? "", String(parameters.topP), String(parameters.temperature), String(parameters.presencePenalty), String(parameters.frequencyPenalty), rep, seedText, parameters.stopSequences, reasoningPreference, String(parameters.showThinking), String(parameters.streamOutput), String(describing: parameters.responseStyle), parameters.customSystemPrompt],
+            values: [String(parameters.maxContextLength), parameters.compactThresholdTokens.map(String.init) ?? "", String(parameters.maxOutputTokens), topK, parameters.topK.map(String.init) ?? "", String(parameters.topP), String(parameters.temperature), String(parameters.presencePenalty), String(parameters.frequencyPenalty), rep, seedText, parameters.stopSequences, reasoningPreference, String(parameters.showThinking), String(parameters.streamOutput), parameters.customSystemPrompt],
             numericInput: Dictionary(uniqueKeysWithValues: numericText.map { ($0.key.rawValue, $0.value) }),
             displayedNumbers: [FieldKey.context.rawValue: String(parameters.maxContextLength), FieldKey.output.rawValue: String(parameters.maxOutputTokens),
                                FieldKey.compactThreshold.rawValue: parameters.compactThresholdTokens.map(String.init) ?? "",
