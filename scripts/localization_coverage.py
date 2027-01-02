@@ -987,6 +987,8 @@ def audit_shipped_tool_names() -> list[str]:
             source = path.read_text(encoding="utf-8")
             for match in re.finditer(r'ToolSchema\s*\{[^}]*?name:\s*"([\w.-]+)"', source, re.DOTALL):
                 host_ids.add(match.group(1).lower().replace("-", "_"))
+    # Offered in a model test and never run, so nobody sees its name.
+    host_ids.discard("nola_connection_check")
     roles_path = ROOT / "crates/nola-modules/src/expert_roles.rs"
     if not roles_path.is_file():
         return ["tool names: missing crates/nola-modules/src/expert_roles.rs"]

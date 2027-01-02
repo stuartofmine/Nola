@@ -27,6 +27,16 @@ pub(crate) struct Channel {
     pub send: Box<dyn Fn(Value) -> bool + Send + Sync>,
 }
 
+/// The schema of a tool that an app offers, with or without the `function` around it.
+fn tool_schema(raw: &Value) -> Option<ToolSchema> {
+    let function = raw.get("function").filter(|function| function.is_object()).unwrap_or(raw);
+    Some(ToolSchema {
+        name: function.str_non_empty(&["name"])?.to_owned(),
+        description: function.str_or(&["description"], "").to_owned(),
+        parameters: function.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+    })
+}
+
 pub(crate) struct Declaration {
     spec: ToolSpec,
     capability: String,
@@ -35,7 +45,7 @@ pub(crate) struct Declaration {
 
 impl Declaration {
     pub(crate) fn local(store: &Store, raw: &Value) -> Option<Self> {
-        let schema = crate::core_llm_bridge::parse_tool_schema(raw)?;
+        let schema = tool_schema(raw)?;
         if let Some(tool) = DeviceRead::named(&schema.name) {
             return Self::source(store, tool, raw, false);
         }
@@ -124,8 +134,8 @@ impl Declaration {
             (body["deviceTools"].as_array(), false), (body["device_tools"].as_array(), false),
         ];
         for (raw, trusted_source) in entries.into_iter().flat_map(|(tools, bound)| tools.into_iter().flatten().map(move |raw| (raw, bound))) {
-            let Some(mut schema) = crate::core_llm_bridge::parse_tool_schema(raw.get("schema").unwrap_or(raw))
-                .or_else(|| crate::core_llm_bridge::parse_tool_schema(&json!({"name":raw["tool_id"],
+            let Some(mut schema) = tool_schema(raw.get("schema").unwrap_or(raw))
+                .or_else(|| tool_schema(&json!({"name":raw["tool_id"],
                     "parameters":raw["parameters"],"description":raw["description"]}))) else { continue };
             let capability = raw.str_non_empty(&["capability"]).unwrap_or("none");
             if let Some(tool) = DeviceRead::named(&schema.name) {

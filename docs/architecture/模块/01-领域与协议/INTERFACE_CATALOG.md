@@ -6,7 +6,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 
 ## Rust Host 固定路由
 
-由 [`web_server.rs`](../../../../crates/nola-app/src/web_server.rs) 中字面量 `(Method, "/路径")` 分支生成，共 158 条。带参数的路径（例如 `/api/bots/{id}`）、更早的前置分派和已配对移动端的加密载荷不在表里，不能把“未列出”解释为接口不存在。认证与方法限制以实际分支及 handler 为准。
+由 [`web_server.rs`](../../../../crates/nola-app/src/web_server.rs) 中字面量 `(Method, "/路径")` 分支生成，共 153 条。带参数的路径（例如 `/api/bots/{id}`）、更早的前置分派和已配对移动端的加密载荷不在表里，不能把“未列出”解释为接口不存在。认证与方法限制以实际分支及 handler 为准。
 
 | 方法 | 路径 |
 | --- | --- |
@@ -30,11 +30,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | GET | `/api/automations` |
 | POST | `/api/automations` |
 | POST | `/api/automations/tick` |
-| POST | `/api/auxiliary/admit` |
-| POST | `/api/auxiliary/cancel` |
-| POST | `/api/auxiliary/inspect` |
-| POST | `/api/auxiliary/invoke` |
-| POST | `/api/auxiliary/prepare` |
 | GET | `/api/bots` |
 | POST | `/api/bots` |
 | GET | `/api/bots/capabilities/catalog` |
@@ -179,7 +174,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 
 ## Application 顶层命令 tag
 
-由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 230 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
+由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 219 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
 
 | wire tag | 类别 |
 | --- | --- |
@@ -192,7 +187,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `answering_for_paired_computer` | 读取 |
 | `append_content_chunk` | 修改 |
 | `apply_pending_task_notice` | 修改 |
-| `apply_remote_sync_page` | 修改 |
 | `archive_directory_revision` | 读取 |
 | `assistant_defaults` | 读取 |
 | `assistant_defaults_set` | 修改 |
@@ -237,7 +231,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `conversation_side_question_promote` | 修改 |
 | `conversation_transcript` | 读取 |
 | `create_conversation` | 修改 |
-| `current_run` | 读取 |
 | `custom_tool_create` | 修改 |
 | `custom_tool_delete` | 修改 |
 | `custom_tool_test` | 修改 |
@@ -257,7 +250,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `get_conversation_access` | 读取 |
 | `get_conversation_system_sources` | 读取 |
 | `get_product_setting` | 读取 |
-| `get_sync_cursor` | 读取 |
 | `health` | 读取 |
 | `import_conversation_transcript` | 修改 |
 | `list_activity` | 读取 |
@@ -267,7 +259,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `list_root_conversations` | 读取 |
 | `list_ui_surfaces` | 读取 |
 | `load_activity_detail` | 读取 |
-| `load_auxiliary_source_slot` | 读取 |
 | `load_conversation` | 读取 |
 | `load_conversation_context_usage_v1` | 读取 |
 | `load_conversation_export_page` | 读取 |
@@ -320,7 +311,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `orchestration_merge` | 修改 |
 | `patch_conversation_configuration` | 修改 |
 | `peek_agent_command` | 读取 |
-| `pending_sync_changes` | 读取 |
 | `plugin_configuration_get` | 读取 |
 | `plugin_configuration_save` | 修改 |
 | `plugin_model_provider_activate` | 修改 |
@@ -340,8 +330,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `projection_snapshot` | 读取 |
 | `put_product_setting` | 修改 |
 | `put_product_setting_checked` | 修改 |
-| `query_canonical_history` | 读取 |
-| `read_admitted_remote_run_identity` | 读取 |
 | `read_assistant_journal` | 读取 |
 | `read_assistant_journal_part_changes` | 读取 |
 | `read_assistant_journal_parts` | 读取 |
@@ -359,7 +347,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `read_permission_configuration` | 读取 |
 | `read_remote_submission_intent` | 读取 |
 | `read_run_message_admissions` | 读取 |
-| `read_ui_capability` | 读取 |
 | `read_ui_surface_changes` | 读取 |
 | `read_ui_surface_revision` | 读取 |
 | `receive_assistant_journal_record` | 修改 |
@@ -374,15 +361,12 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `request_run_cancellation` | 修改 |
 | `resolve_chat_model` | 读取 |
 | `resolve_model_reasoning` | 读取 |
-| `resolve_remote_model_profile` | 读取 |
-| `resolve_sync_change` | 修改 |
 | `respond_to_conversation_wait` | 修改 |
 | `run_message_admission_reception_state` | 读取 |
 | `runtime_environment_policy_set` | 修改 |
 | `runtime_environments_list` | 读取 |
 | `runtime_plugin_env_ensure` | 修改 |
 | `runtime_plugin_env_remove` | 修改 |
-| `save_sync_cursor` | 修改 |
 | `seal_content_upload` | 修改 |
 | `search_conversation_text` | 读取 |
 | `security_policy_get` | 读取 |

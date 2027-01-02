@@ -109,8 +109,9 @@ pub(super) fn catalog_entry(model: &Value, id: &str) -> ModelEntry {
         frequency_penalty: params["frequencyPenalty"].as_f64(),
         seed: params["seed"].as_i64(),
         stop_sequences: params["stopSequences"].as_str().filter(|text| !text.is_empty()).map(str::to_owned),
-        // Models with budgets name their levels concise, balanced and detailed.
-        reasoning_effort: crate::runtime_state::normalize_reasoning_effort(reasoning.str_any(&["defaultPreference", "defaultEffort"])),
+        // Models with budgets name their levels concise, balanced and detailed. A native client keeps the level with the other parameters.
+        reasoning_effort: crate::runtime_state::normalize_reasoning_effort(reasoning.str_any(&["defaultPreference", "defaultEffort"]))
+            .or_else(|| crate::conversation_model::read_level(params, || serde_json::from_value(reasoning["budgets"].clone()).ok())?),
         thinking_budgets: (reasoning["control"] == "budget").then(|| serde_json::from_value(reasoning["budgets"].clone()).ok()).flatten(),
         chat_output_token_field: capabilities.as_ref().and_then(|caps| caps.chat_output_token_field),
         sampling_requires_no_reasoning: capabilities.as_ref().is_some_and(|caps| caps.sampling_requires_no_reasoning),
@@ -133,22 +134,35 @@ fn profile_endpoint_valid(endpoint: &str) -> bool {
 pub(crate) fn native_budget(store: &Store, name: &str) -> Option<nola_types::ModelRouteConfig> {
     let id = name.strip_prefix("configured:").unwrap_or(name);
     let row = store.get_module_record::<Value>("model", id).ok()??;
+    let mut route = native_entry(&row)?.declared_route(row["model_name"].as_str()?, false);
+    route.connection_id = format!("configured:{id}");
+    route.endpoint.clear();
+    Some(route)
+}
+
+/// The same model with its address. The key comes with the request.
+pub(crate) fn native_route(store: &Store, cfg: &crate::config::AppliedConfig, row: &Value) -> Result<nola_types::ModelRouteConfig, String> {
+    let (Some(connection), Some(model)) = (native_entry(row), row["model_name"].as_str()) else { return Err("model_not_configured".into()) };
+    let mut route = connection.declared_route(model, cfg.network_policy.as_deref() != Some("deny"));
+    route.data_tier = nola_store::data_tier::connection_tier(store, &route.connection_id).map_err(|e| e.to_string())?;
+    Ok(route)
+}
+
+fn native_entry(row: &Value) -> Option<ConnectionConfig> {
     if row["runtime"] != "remote" || row["enabled"] == false || !row["deleted_at_ms"].is_null() { return None; }
     let mut source: Value = serde_json::from_str(row["source_json"].as_str()?).ok()?;
     if source.str_non_empty(&["connectionID"]).is_some() || source["endpointEnabled"] != true
         || source["modelEnabled"] != true || !active_chat_profile(&source) { return None; }
     let model = row.str_non_empty(&["model_name"])?;
     source["parameters"] = serde_json::from_str(row["parameters_json"].as_str().unwrap_or("{}")).ok()?;
-    let connection = ConnectionConfig {
-        id: format!("configured:{id}"),
-        endpoint: source.str_non_empty(&["baseURL"]).filter(|url| profile_endpoint_valid(url))?.to_owned(),
+    let address = source.str_non_empty(&["baseURL"]).filter(|url| profile_endpoint_valid(url))?;
+    Some(ConnectionConfig {
+        id: source.str_non_empty(&["endpointID"]).unwrap_or(address).to_owned(),
+        endpoint: address.to_owned(),
         protocol: source.str_non_empty(&["wireProtocol"]).map(str::to_owned),
         models: vec![catalog_entry(&source, model)],
         ..Default::default()
-    };
-    let mut route = connection.declared_route(model, false);
-    route.endpoint.clear();
-    Some(route)
+    })
 }
 
 fn drop_test_page_declarations(rows: &mut Vec<Value>, redeclared: &[(&str, &str, &str)], connection: &str) {

@@ -656,25 +656,16 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
 }
 pub(crate) fn is_plan_reference(s: &str) -> bool { s.starts_with(SOURCE_PREFIX) }
 
-/// Both native agent turns and auxiliary streams resolve credentials in the
-/// owning application. A caller cannot override the URL, key, or headers.
-pub(crate) fn native_route(
-    store: &Store, obj: &serde_json::Map<String, Value>, endpoint: &str, model: &str,
-) -> std::result::Result<ModelRouteConfig, String> {
-    let source = if is_plan_reference(endpoint) {
-        endpoint
-    } else {
-        model.split_once('/').map(|(id, _)| id).unwrap_or_default()
-    };
-    let mut route = route(store, source, model)
-        .map_err(|e| format!("chatgpt_plan route unavailable: {e}"))?;
-    route.max_output_tokens = obj.u64_any(&["max_output_tokens", "max_completion_tokens"])
-        .and_then(|n| usize::try_from(n).ok()).filter(|&n| n > 0);
-    route.reasoning_effort = obj.str_non_empty(&["reasoning_effort"]).map(str::to_owned);
-    Ok(route)
+/// Every reason has words in `reasons`. What went wrong between here and the service is one of them.
+pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<ModelRouteConfig> {
+    signed_in_route(store, source, selection).map_err(|reason| match reason {
+        REAUTHORIZE | "invalid_token_response" => REAUTHORIZE,
+        "chatgpt_model_unavailable" | "model_not_configured" => reason,
+        _ => "chatgpt_request_failed",
+    })
 }
 
-pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<ModelRouteConfig> {
+fn signed_in_route(store: &Store, source: &str, selection: &str) -> Result<ModelRouteConfig> {
     if is_off(store, selection.strip_prefix(source).and_then(|rest| rest.strip_prefix('/')).unwrap_or(selection)) { return Err("model_not_configured"); }
     let data_tier = nola_store::data_tier::connection_tier(store, source).map_err(|_| "storage_error")?;
     if plan_vault_path(store).is_file() {

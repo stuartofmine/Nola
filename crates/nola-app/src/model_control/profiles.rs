@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Native model profiles. Web endpoint drafts have a different owner and schema.
 use super::connections::{build_connection_snapshot, configured_connection_record, normalize_chatgpt_connection_name, normalize_wire_protocol};
+use crate::conversation_model::{clear_level, read_level, write_level};
 use crate::json_args::{pick_i64, pick_str_non_empty, JsonValueExt, StorageErrExt};
 use crate::model_catalog::{ProfileIndex, wire_protocol};
 use nola_store::{Store, StoreTx, StoreError};
@@ -106,6 +107,8 @@ impl Accepts {
     }
 }
 
+fn budgets(entry: &Value) -> Option<[u64; 3]> { serde_json::from_value(entry["thinking_budgets"].clone()).ok() }
+
 const PARAMETERS_MOVED: &str = "model_parameters_in_catalog";
 const WEB_PROFILES: &str = "web_model_profiles";
 
@@ -136,6 +139,8 @@ impl Catalog {
             params.remove(snake);
             if let Some(value) = entry.get(snake).filter(|v| !v.is_null()) { params.insert(camel.into(), value.clone()); }
         }
+        clear_level(&mut params);
+        if let Some(level) = entry["reasoning_effort"].as_str() { write_level(&mut params, level, budgets(entry)); }
         set_native_parameters(row, params);
     }
 
@@ -153,6 +158,17 @@ impl Catalog {
             entry.insert(snake.into(), next);
             changed = true;
         }
+        let params = Value::Object(params);
+        // A client that says nothing about thinking leaves it as it is.
+        if let Some(level) = read_level(&params, || serde_json::from_value(entry.get("thinking_budgets")?.clone()).ok()) {
+            let next = json!(level);
+            if entry.get("reasoning_effort").unwrap_or(&Value::Null) != &next {
+                entry.insert("reasoning_effort".into(), next);
+                changed = true;
+            }
+        }
+        let Value::Object(mut params) = params else { return None };
+        clear_level(&mut params);
         set_native_parameters(row, params);
         changed.then_some(connection)
     }
@@ -237,8 +253,9 @@ fn set_native_parameters(row: &mut Value, params: serde_json::Map<String, Value>
 /// them. Keep what the user set there: only an endpoint saved from Web, or a
 /// row the user never filled in, already has its current value in the catalog.
 /// The second step takes what only the saved Web form knew, so no run could follow it.
+/// The third takes the thinking level that a native client had set for the model itself.
 pub(crate) fn move_parameters_to_catalog(store: &Store) -> Outcome<()> {
-    if store.get_kv(PARAMETERS_MOVED).storage_err()?.is_some_and(|step| step == 2) { return Ok(()); }
+    if store.get_kv(PARAMETERS_MOVED).storage_err()?.is_some_and(|step| step == 3) { return Ok(()); }
     store.with_write_tx(|tx| {
         let mut catalog = Catalog::read(tx)?;
         let web = tx.get_kv(WEB_PROFILES)?.unwrap_or(Value::Null);
@@ -271,11 +288,12 @@ pub(crate) fn move_parameters_to_catalog(store: &Store) -> Outcome<()> {
                     params.insert(camel.into(), value.clone());
                 }
             }
+            if entry["reasoning_effort"].is_string() { write_level(&mut params, entry["reasoning_effort"].as_str().unwrap_or_default(), budgets(&entry)); }
             set_native_parameters(&mut row, params);
             touched.extend(catalog.absorb(&mut row));
         }
         if let (false, Some(config)) = (touched.is_empty(), &catalog.0) { tx.set_kv(crate::config::KV_APPLIED_CONFIG, config)?; }
-        tx.set_kv(PARAMETERS_MOVED, &json!(2))
+        tx.set_kv(PARAMETERS_MOVED, &json!(3))
     }).storage_err()?;
     crate::web_api::invalidate_read_caches(store.instance_id());
     Ok(())
@@ -328,15 +346,6 @@ pub(crate) fn native_endpoints(store: &Store) -> Outcome<Vec<NativeEndpoint>> {
         }
     }
     Ok(found)
-}
-
-/// The saved address that a native client means when it only sends where to call. When several
-/// accounts use the same address and model, the one that may receive the least counts.
-pub(crate) fn native_endpoint_id(store: &Store, address: &str, model: &str) -> Result<Option<String>, String> {
-    let tiers = nola_store::data_tier::connection_tiers(store).map_err(|e| e.to_string())?;
-    let same = |item: &NativeEndpoint| item.address.trim_end_matches('/') == address.trim_end_matches('/') && item.models.iter().any(|m| m == model);
-    Ok(native_endpoints(store).map_err(|(_, detail)| detail)?.into_iter().filter(same).map(|item| item.id)
-        .max_by_key(|id| tiers.get(id).copied().unwrap_or(nola_types::DataTrustTier::ControlledCloud)))
 }
 
 pub(crate) fn list(store: &Store, allow_web: bool) -> Outcome<Value> {

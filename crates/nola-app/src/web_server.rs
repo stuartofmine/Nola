@@ -2754,11 +2754,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let (status, payload) = handle_conversation_plan(&store, &conv_id, &body);
             reply(req, status, &payload);
         }
-        (Method::Post, "/api/auxiliary/prepare") | (Method::Post, "/api/auxiliary/admit") | (Method::Post, "/api/auxiliary/invoke")
-        | (Method::Post, "/api/auxiliary/inspect") | (Method::Post, "/api/auxiliary/cancel") => {
-            let (status, payload) = handle_auxiliary_dispatch(&store, &suite, host_id, path.trim_start_matches("/api/auxiliary/"), &body);
-            reply(req, status, &payload);
-        }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") => {
             let raw_id = conv_path_id(p, "/data-sources");
             let conv_id = crate::runtime_state::resolve_canonical_session_id(&store, &raw_id);

@@ -51,6 +51,28 @@ impl App {
         let rows = listed["profiles"].as_array().or_else(|| listed["items"].as_array()).unwrap_or_else(|| panic!("{listed}"));
         rows.iter().find(|p| p["model_name"] == name).unwrap_or_else(|| panic!("{name} in {listed}")).clone()
     }
+    /// A model that a phone saved itself. Returns what the phone sends to use it.
+    fn pocket(&self, address: &str, parameters: Value) -> Value {
+        let saved = self.native("model", json!({"command": {"type": "list_profiles"}}));
+        let revision = saved["profiles"].as_array().unwrap().iter().find(|row| row["id"] == "pocket").map_or(json!(0), |row| row["revision"].clone());
+        self.native("model", json!({"command": {"type": "upsert_profile", "expected_revision": revision, "input": {
+            "id": "pocket", "provider": "openai-compatible", "runtime": "remote", "display_name": "Pocket", "model_name": "pocket-model",
+            "parameters_json": parameters.to_string(), "selected": true, "enabled": true, "revision": revision,
+            "source_json": json!({"schemaVersion": 2, "endpointID": "pocket-endpoint", "endpointName": "Pocket AI", "baseURL": address,
+                "endpointEnabled": true, "modelEnabled": true, "wireProtocol": "chat_completions", "capabilities": ["chat"],
+                "executionCapabilities": {"toolCalls": true, "samplingParameters": true, "reasoning": true},
+                "reasoning": {"control": "effort", "efforts": ["low", "medium", "high"]}}).to_string(),
+        }}}));
+        json!({"profile_id": "pocket", "profile_revision": self.profile("pocket-model")["revision"], "api_key": "k"})
+    }
+    /// Runs a turn as a phone does, and waits until it is over.
+    fn phone_turn(&self, chat: &str, route: &Value, text: &str, more: Value) -> Result<(), String> {
+        let mut body = json!({"conversation_id": chat, "route": route, "prompt": text, "mobile_safe_builtins": true, "locale": "en"});
+        for (key, value) in more.as_object().into_iter().flatten() { body[key] = value.clone(); }
+        let turn = nola_app::core_agent_turn::CoreAgentTurnPump::start(self.store.clone(), self.suite.clone(), self.suite.workspace_root.clone(), &body)?;
+        while !matches!(turn.poll(5_000)["kind"].as_str(), Some("turn_completed" | "turn_failed" | "error" | "eof")) {}
+        Ok(())
+    }
     fn native_bot(&self, id: &str) -> Value { self.native("bot_get", json!({"id": id}))["bot"].clone() }
     fn web_bot(&self, id: &str) -> Value { self.web(Method::GET, &format!("/api/bots/{id}"), Value::Null)["bot"].clone() }
     fn settings(&self, conversation: &str) -> Value {
@@ -922,8 +944,8 @@ fn real_a_chat_has_one_thinking_level_and_follows_its_model_e2e() {
     assert_eq!((on_web(&chat), &on_native(&chat)["reasoningPreference"]), (json!("low"), &json!("1100")));
     native(&chat, json!({"reasoningPreference": "2200", "reasoningTier": null}));
     assert_eq!((on_web(&chat), &sent(&chat, "by its tokens")["thinking"]["budget_tokens"]), (json!("medium"), &json!(2200)));
-    let resolved = app.native("resolve_remote_model_profile", json!({"profile_id": name().trim_start_matches("configured:"), "request": {"reasoning_tier": "detailed"}}));
-    assert_eq!(resolved["resolved"]["runtime"]["reasoning_selection"]["tokens"], 3300, "{resolved}");
+    native(&chat, json!({"reasoningPreference": null, "reasoningTier": "detailed"}));
+    assert_eq!(sent(&chat, "by its name")["thinking"]["budget_tokens"], 3300);
     // What a phone declares about the model counts everywhere, not only on that phone.
     let mut row = app.profile("model-a");
     let mut source = declared();
@@ -1055,18 +1077,6 @@ fn real_data_tier_decides_what_a_model_receives_e2e() {
     for part in ["plan.txt", "Heron", "rooibos", "working_state_json"] { assert!(!sent.contains(part), "{part} in {sent}"); }
     assert!(sent.contains("summary of earlier work"), "{sent}");
 
-    // Nor does a task run whose text an app put together from other things than the chat.
-    nola_app::config::save_applied_config(&app.store, &{
-        let mut config = nola_app::config::load_active_config(&app.store);
-        config.llm.default_model = Some(nola_app::config::DefaultModelSelection { connection: config.llm.connections[0].id.clone(), model: "model-a".into() });
-        config
-    }).unwrap();
-    seen.lock().unwrap().clear();
-    let task = json!({"operation_id": "summary", "scenario": "event_summary", "prompt": "Dentist at nine"});
-    app.web(Method::POST, "/api/auxiliary/admit", task.clone());
-    let refused = app.http.post(format!("{}/api/auxiliary/invoke", app.base)).header("Origin", &app.base).json(&task).send().unwrap().json::<Value>().unwrap();
-    assert!(refused["ok"] == false && refused["error"].as_str().unwrap().contains("text of a chat"), "{refused}");
-    assert!(seen.lock().unwrap().is_empty());
 }
 
 /// A client names the model and Core says what that model may read, the same for every client. A use is
@@ -1154,46 +1164,166 @@ fn real_core_decides_which_sources_reach_a_model_e2e() {
     assert!(rows.contains(&"Calendar automation true".into()) && rows.contains(&"Calendar chat false".into()), "{rows:?}");
 }
 
-/// A phone sends where to call and not which connection it means. The choice made for that
-/// address on its permissions page counts all the same, for a chat and for a task of the app.
+/// A phone names the model and hands over its key. What the person lets that model receive counts there too.
 #[test]
 fn real_data_tier_counts_for_a_model_saved_on_a_phone_e2e() {
     let app = App::new();
     let (address, seen) = curious_model();
-    app.native("model", json!({"command": {"type": "upsert_profile", "expected_revision": 0, "input": {
-        "id": "pocket", "provider": "openai-compatible", "runtime": "remote", "display_name": "Pocket", "model_name": "pocket-model",
-        "parameters_json": "{}", "selected": true, "enabled": true, "revision": 0,
-        "source_json": json!({"schemaVersion": 2, "endpointID": "pocket-endpoint", "endpointName": "Pocket AI", "baseURL": address,
-            "endpointEnabled": true, "modelEnabled": true, "wireProtocol": "chat_completions", "capabilities": ["chat"]}).to_string(),
-    }}}));
+    let route = app.pocket(&address, json!({}));
     let shown = || app.native("security_policy_get", json!({}))["data_boundary"]["connections"].clone();
     let listed = shown();
     let row = listed.as_array().unwrap().iter().find(|row| row["endpoint"] == address.as_str()).unwrap_or_else(|| panic!("{listed}"));
     assert_eq!((&row["display_name"], &row["trust_tier"]), (&json!("Pocket AI"), &json!("controlled_cloud")));
-    let route = json!({"protocol": "openai_chat", "endpoint": address, "model": "pocket-model", "api_key": "k", "capabilities": {"toolCalls": true}});
     let chat = |text: &str| {
         seen.lock().unwrap().clear();
-        let turn = nola_app::core_agent_turn::CoreAgentTurnPump::start(app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &json!({
-            "conversation_id": "pocket-chat", "route": route, "prompt": text, "system_prompt": "The calendar says: dentist at nine.", "mobile_safe_builtins": true,
-        })).unwrap();
-        while !matches!(turn.poll(5_000)["kind"].as_str(), Some("turn_completed" | "error" | "eof")) {}
+        app.phone_turn("pocket-chat", &route, text, json!({"system_prompt": "The calendar says: dentist at nine."})).unwrap();
         json!(seen.lock().unwrap().iter().filter(|body| body.to_string().contains(text)).collect::<Vec<_>>()).to_string()
     };
-    let task = |body: Value| {
-        let mut request = route.clone();
-        request.as_object_mut().unwrap().extend(body.as_object().cloned().unwrap());
-        nola_app::core_llm_bridge::CoreLlmStream::start(&request, &app.store).map(|_| ())
-    };
-    let summary = json!({"locale": "zh-Hans", "system_prompt": "Summarize the calendar: dentist at nine.", "messages": [{"role": "user", "content": "Go"}]});
     assert!(chat("What is up?").contains("dentist at nine"));
-    assert!(task(summary.clone()).is_ok());
 
     app.native("security_policy_patch", json!({"connection_trust_tiers": {row["id"].as_str().unwrap(): "strict_isolated"}}));
     let sent = chat("What else?");
     assert!(sent.contains("What else?") && sent.contains("What is up?") && !sent.contains("dentist") && !sent.contains("\"tools\""), "{sent}");
-    let refused = task(summary).unwrap_err();
-    assert!(refused.contains("只能接收对话文字"), "{refused}");
-    assert!(task(json!({"messages": [{"role": "user", "content": "Hello"}]})).is_ok());
+}
+
+/// A phone only names the model. Its address, its limits, its sampling and how much it thinks come from Core, as do the
+/// choices of the chat. The level that is set for a model is the same on every page that shows it.
+#[test]
+fn real_a_phone_names_its_model_and_core_knows_the_rest_e2e() {
+    use std::io::Write;
+    let app = App::new();
+    let (address, seen) = curious_model();
+    let values = json!({"temperature": 0.3, "topP": 0.8, "topK": 20, "maxOutputTokens": 900, "maxContextLength": 64_000, "presencePenalty": 0.5,
+        "frequencyPenalty": 0.25, "seed": 7, "stopSequences": "END\nFIN"});
+    let route = app.pocket(&address, values.clone());
+    let sent = |route: &Value, text: &str| {
+        seen.lock().unwrap().clear();
+        app.phone_turn("trip", route, text, Value::Null).unwrap();
+        let bodies = seen.lock().unwrap();
+        bodies.iter().find(|body| body["messages"].to_string().contains(text)).unwrap_or_else(|| panic!("{bodies:?}")).clone()
+    };
+    let body = sent(&route, "as it was saved");
+    assert_eq!((&body["model"], &body["temperature"], &body["top_p"], &body["top_k"], &body["seed"], &body["stop"]),
+        (&json!("pocket-model"), &json!(0.3), &json!(0.8), &json!(20), &json!(7), &json!(["END", "FIN"])), "{body}");
+    assert_eq!((&body["presence_penalty"], &body["frequency_penalty"], body.get("reasoning_effort")), (&json!(0.5), &json!(0.25), None), "{body}");
+    assert!(body["max_tokens"] == 900 || body["max_completion_tokens"] == 900, "{body}");
+
+    // What the person chose for this chat, and only there.
+    app.native("patch_conversation_configuration", json!({"conversation_id": "trip", "patch_json": json!({"modelOverrides": {
+        "configured:pocket": {"temperature": 0.9, "seed": {"kind": "clear"}, "reasoningPreference": "high"}}}).to_string()}));
+    let body = sent(&route, "as this chat wants it");
+    assert_eq!((&body["temperature"], body.get("seed"), &body["top_p"], &body["reasoning_effort"]), (&json!(0.9), None, &json!(0.8), &json!("high")), "{body}");
+    seen.lock().unwrap().clear();
+    app.phone_turn("other", &route, "Another chat", Value::Null).unwrap();
+    let first = || seen.lock().unwrap()[0].clone();
+    assert_eq!((&first()["seed"], first().get("reasoning_effort")), (&json!(7), None));
+
+    // The level of the model itself. A test of the model in its settings uses the same values.
+    let mut thinking = values.clone();
+    thinking["reasoningPreference"] = json!("low");
+    thinking["customSystemPrompt"] = json!("Answer like a sailor.");
+    let newer = app.pocket(&address, thinking);
+    seen.lock().unwrap().clear();
+    app.phone_turn("other", &newer, "Think a little", Value::Null).unwrap();
+    assert_eq!(first()["reasoning_effort"], "low");
+    seen.lock().unwrap().clear();
+    let mut test = newer.clone();
+    test["question"] = json!("Are you there?");
+    let ask = || {
+        seen.lock().unwrap().clear();
+        let stream = nola_app::model_test::ModelTest::start(&test, &app.store).map_err(|e| panic!("{e}")).unwrap();
+        loop {
+            let event = stream.poll(5_000);
+            if matches!(event["kind"].as_str(), Some("completed" | "error" | "eof")) { return (event, first()); }
+        }
+    };
+    let (event, body) = ask();
+    assert!(event["kind"] == "completed" && !event["content"].as_str().unwrap().is_empty(), "{event}");
+    assert_eq!((&body["seed"], &body["reasoning_effort"], &body["tool_choice"]), (&json!(7), &json!("low"), &json!("none")), "{body}");
+    let told = body["messages"].to_string();
+    assert!(told.contains("Are you there?") && told.contains("Answer like a sailor."), "{told}");
+    // A model that may only receive the text of a chat hears nothing else in a test either.
+    let connections = app.native("security_policy_get", json!({}))["data_boundary"]["connections"].clone();
+    let row = connections.as_array().unwrap().iter().find(|row| row["endpoint"] == address.as_str()).unwrap_or_else(|| panic!("{connections}"));
+    let trust = |tier: &str| app.native("security_policy_patch", json!({"connection_trust_tiers": {row["id"].as_str().unwrap(): tier}}));
+    trust("strict_isolated");
+    let (_, body) = ask();
+    assert!(body["messages"].to_string().contains("Are you there?") && !body.to_string().contains("sailor") && body.get("tools").is_none(), "{body}");
+    trust(row["trust_tier"].as_str().unwrap());
+
+    // An app on the computer itself names the model the same way.
+    let hosted = |route: &Value, text: &str| {
+        seen.lock().unwrap().clear();
+        let mut process = std::process::Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args(["run", "--json", "--host-request-stdin", "--session", "trip", "--db"]).arg(app._root.path().canonicalize().unwrap().join("chat.db"))
+            .env("HOME", app._root.path()).current_dir(&app.suite.workspace_root)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        writeln!(process.stdin.take().unwrap(), "{}", json!({"prompt": text, "locale": "en", "submission_id": nola_types::new_id(), "assistant_message_id": nola_types::new_id(),
+            "model_profile_id": route["profile_id"], "model_profile_revision": route["profile_revision"], "api_key": route["api_key"]})).unwrap();
+        let output = String::from_utf8(process.wait_with_output().unwrap().stdout).unwrap();
+        (seen.lock().unwrap().iter().find(|body| body["messages"].to_string().contains(text)).cloned(), output)
+    };
+    let (body, output) = hosted(&newer, "from the app of this computer");
+    let body = body.unwrap_or_else(|| panic!("{output}"));
+    assert_eq!((&body["temperature"], body.get("seed"), &body["top_p"], &body["stop"], &body["reasoning_effort"]),
+        (&json!(0.9), None, &json!(0.8), &json!(["END", "FIN"]), &json!("high")), "{body}");
+    let (body, output) = hosted(&route, "with the old version");
+    assert!(body.is_none() && output.contains("submission_rejected") && output.contains("changed just now"), "{output}");
+
+    // The phone read its key for an earlier version of the model, which may have had another address.
+    let refused = app.phone_turn("trip", &route, "Too late", Value::Null).unwrap_err();
+    assert!(refused.contains("changed just now"), "{refused}");
+    let refused = app.phone_turn("trip", &json!({"profile_id": "gone", "api_key": "k"}), "Nobody", Value::Null).unwrap_err();
+    assert!(!refused.contains("model_not_configured") && !refused.is_empty(), "{refused}");
+
+    // A model with a Core connection: a native page and the Web form show and change one level.
+    app.models_at(&address, [64_000, 64_000]);
+    let shared = || app.profile("model-a");
+    let on_web = || app.web(Method::GET, "/api/model-profiles", Value::Null)["profiles"].as_array().unwrap().iter()
+        .find(|row| row["modelName"] == "model-a").unwrap()["reasoning"].clone();
+    let on_native = || serde_json::from_str::<Value>(shared()["parameters_json"].as_str().unwrap()).unwrap()["reasoningPreference"].clone();
+    let save = |thinking: Value| {
+        let current = app.web(Method::GET, "/api/model-profiles", Value::Null);
+        let revisions: serde_json::Map<String, Value> = current["profiles"].as_array().unwrap().iter()
+            .map(|p| (p["id"].as_str().unwrap().to_owned(), p["revision"].clone())).collect();
+        app.web(Method::POST, "/api/model-profiles/catalog/replace", json!({"expectedRevisions": revisions, "endpoints": [{
+            "id": "shared", "name": "Shared", "baseURL": address, "wireProtocol": "chat_completions",
+            "models": [{"id": "draft-a", "modelName": "model-a", "capabilities": ["chat"], "parameters": {"maxContextLength": 64_000},
+                "executionCapabilities": {"toolCalls": true, "samplingParameters": true, "reasoning": true}, "reasoning": thinking}],
+        }]}));
+    };
+    let levels = json!(["low", "medium", "high"]);
+    save(json!({"control": "effort", "efforts": levels, "defaultPreference": "low"}));
+    assert_eq!((on_native(), &on_web()["defaultPreference"]), (json!("low"), &json!("low")));
+    let edit = |level: Value| {
+        let row = shared();
+        let mut parameters: Value = serde_json::from_str(row["parameters_json"].as_str().unwrap()).unwrap();
+        parameters["reasoningPreference"] = level;
+        let mut input = row.clone();
+        input["parameters_json"] = json!(parameters.to_string());
+        input.as_object_mut().unwrap().remove("parameters");
+        app.native("model", json!({"command": {"type": "upsert_profile", "input": input, "expected_revision": row["revision"]}}));
+    };
+    edit(json!("high"));
+    assert_eq!((on_native(), &on_web()["defaultPreference"]), (json!("high"), &json!("high")));
+    let row = shared();
+    let body = sent(&json!({"profile_id": row["id"], "profile_revision": row["revision"]}), "through its connection");
+    assert_eq!((&body["model"], &body["reasoning_effort"]), (&json!("model-a"), &json!("high")), "{body}");
+    edit(json!("automatic"));
+    assert_eq!((on_native(), &on_web()["defaultPreference"]), (Value::Null, &Value::Null));
+    // A model whose form says "automatic" gets a level from a native page.
+    save(json!({"control": "automatic", "efforts": levels}));
+    edit(json!("medium"));
+    assert_eq!((&on_web()["control"], &on_web()["defaultPreference"]), (&json!("effort"), &json!("medium")));
+    // Earlier versions kept the level of a native page where only that client looked.
+    save(json!({"control": "effort", "efforts": levels}));
+    let id = shared()["id"].as_str().unwrap().to_owned();
+    let mut old: Value = app.store.get_module_record("model", &id).unwrap().unwrap();
+    old["parameters_json"] = json!(json!({"reasoningPreference": "high"}).to_string());
+    app.store.put_module_record("model", &id, &old).unwrap();
+    app.store.set_kv("model_parameters_in_catalog", &json!(2)).unwrap();
+    assert_eq!(on_native(), "high");
+    assert_eq!(on_web()["defaultPreference"], "high");
 }
 
 /// What the permissions page shows for a type of tool is what happens when a model uses one.
@@ -1903,13 +2033,10 @@ fn notes_of_a_chat_are_one_text_everywhere_e2e() {
 
     // The model reads them once, in a run that a phone holds and in a copy of the chat.
     let (address, seen) = curious_model();
+    let route = app.pocket(&address, json!({}));
     let asked = |id: &str| {
         seen.lock().unwrap().clear();
-        let turn = nola_app::core_agent_turn::CoreAgentTurnPump::start(app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &json!({
-            "conversation_id": id, "prompt": "What did we note?", "mobile_safe_builtins": true,
-            "route": {"protocol": "openai_chat", "endpoint": address, "model": "pocket-model", "api_key": "k"},
-        })).unwrap();
-        while !matches!(turn.poll(5_000)["kind"].as_str(), Some("turn_completed" | "error" | "eof")) {}
+        app.phone_turn(id, &route, "What did we note?", Value::Null).unwrap();
         let bodies = seen.lock().unwrap();
         bodies.iter().find(|body| body["messages"].to_string().contains("What did we note?")).unwrap().to_string().matches("harbour").count()
     };
@@ -2073,11 +2200,8 @@ fn real_way_of_answering_is_one_choice_for_every_run_e2e() {
         told(text)
     };
     let phone = |id: &str, text: &str, window: u64| {
-        let turn = nola_app::core_agent_turn::CoreAgentTurnPump::start(app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &json!({
-            "conversation_id": id, "prompt": text, "mobile_safe_builtins": true,
-            "route": {"protocol": "openai_chat", "endpoint": address, "model": "pocket-model", "api_key": "k", "context_window": window},
-        })).unwrap();
-        while !matches!(turn.poll(5_000)["kind"].as_str(), Some("turn_completed" | "turn_failed" | "error" | "eof")) {}
+        let route = app.pocket(&address, json!({"maxContextLength": window}));
+        app.phone_turn(id, &route, text, Value::Null).unwrap();
         told(text)
     };
     let first = chat(json!({"title": "First"}));

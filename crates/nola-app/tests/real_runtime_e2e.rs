@@ -713,27 +713,22 @@ fn real_chatgpt_plan_saved_selection_and_expired_session() {
     let status = nola_app::daemon::dispatch_command(&store, &suite, "chatgpt_plan_status", &json!({})).unwrap();
     assert_no_secret_keys_in_json(&status, "mobile catalog");
     let selection = status["models"][0]["id"].as_str().unwrap();
-    let (source, slug) = selection.split_once('/').unwrap();
+    let (source, _) = selection.split_once('/').unwrap();
     let profile = json!({
         "id": selection, "model_name": selection, "revision": 1, "runtime": "remote",
         "provider": "ChatGPT", "source_json": json!({"baseURL": source, "wireProtocol": "responses"}).to_string()
     });
     suite.upsert_record("model", selection, &profile).unwrap();
-    let resolve = || nola_app::daemon::dispatch_command(&store, &suite, "resolve_remote_model_profile",
-        &json!({"profile_id": selection, "expected_revision": 1}));
-    let result = resolve().unwrap();
-    assert_eq!(result["resolved"]["model"], slug);
-    assert_eq!(result["resolved"]["wire_protocol"], "siwc_responses");
-    assert_eq!(result["resolved"]["runtime"]["model_capabilities"]["toolCalls"], true);
-    assert_no_secret_keys_in_json(&result, "mobile profile");
-    let route = json!({"model": selection, "endpoint": source, "protocol": "openai_responses"});
+    let route = json!({"profile_id": selection, "profile_revision": 1, "locale": "en", "question": "Hello"});
     let turn = nola_app::core_agent_turn::CoreAgentTurnPump::start(
         store.clone(), std::sync::Arc::new(suite.clone()), tmp.path().to_owned(),
-        &json!({"prompt":"E2E", "route": route, "mobile_safe_builtins":true}),
+        &json!({"prompt":"E2E", "route": route, "mobile_safe_builtins":true, "locale": "en"}),
     );
-    assert!(matches!(turn, Err(reason) if reason.contains("chatgpt_plan_reauthorization_required")));
+    let expired_words = "Your ChatGPT session has expired. Sign in again under Connections.";
+    assert!(matches!(turn, Err(reason) if reason == expired_words));
     let bytes = serde_json::to_vec(&route).unwrap();
-    assert!(nola_app::core_llm_bridge::CoreLlmStream::start(&route, &store).is_err());
+    let refused = || nola_app::model_test::ModelTest::start(&route, &store).err().unwrap();
+    assert_eq!(refused(), expired_words);
     unsafe {
         use nola_app::ffi::*;
         let name = db.to_str().unwrap();
@@ -745,7 +740,7 @@ fn real_chatgpt_plan_saved_selection_and_expired_session() {
         let reason = std::ffi::CStr::from_ptr(error).to_string_lossy().into_owned();
         nola_core_free_c_string(error);
         nola_core_application_free(app);
-        assert!(reason.contains("chatgpt_plan_reauthorization_required"));
+        assert_eq!(reason, expired_words);
     }
 
     // Simulator tests open their own copy of this disposable, already expired
@@ -759,8 +754,10 @@ fn real_chatgpt_plan_saved_selection_and_expired_session() {
     }
     let mut different = expired;
     different["subject"] = json!(nola_types::new_id());
+    // This one could be used right away, so only its name can stand in the way.
+    different["expires_at"] = json!(nola_types::now_ms() + 3_600_000);
     vault.set_secret("web:chatgpt-plan:v1", &different.to_string()).unwrap();
-    assert!(resolve().is_err(), "A different account must not inherit the saved model");
+    assert!(!refused().is_empty(), "A different account must not inherit the saved model");
 }
 
 #[test]
@@ -6164,8 +6161,6 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         let bound = command("bind_remote_submission_request", json!({"identity":id,"request":request}));
         let digest = &bound["request_digest"];
         assert_eq!(store.get_kv(&format!("remote_sub_req:{conv}:{run}")).unwrap().as_ref(), Some(&request));
-        let lookup = json!({"conversation_id":conv,"run_id":run,"assistant_message_id":id["assistant_message_id"]});
-        assert!(command("read_admitted_remote_run_identity", lookup.clone()).is_null());
         let path = format!("chat/conversations/{conv}");
         let prepared: Value = post(&path, &json!({"operation":"prepare","identity":id,"request":request})).json().unwrap();
         assert_eq!(prepared["result"]["request_digest"], *digest);
@@ -6197,7 +6192,6 @@ fn real_remote_admission_ownership_and_replay_e2e() {
             assert_eq!((asked(&store, conv), asked(&source, conv)), (vec![run.to_owned()], vec![run.to_owned()]));
         }
         if replaces.is_some() { assert_eq!(command("load_run_identity", json!({"run_id": run}))["conversation_id"], conv); }
-        assert_eq!(command("read_admitted_remote_run_identity", lookup), id);
         assert!(core(&store, "abandon_prepared_remote_submission", json!({"identity":id})).is_err());
         assert!(core(&store, "accept_remote_submission_receipt", json!({"receipt":prepared["result"]})).is_err());
         assert_eq!(owner(&store, conv), remote);
@@ -12998,6 +12992,16 @@ fn real_device_goal_model_and_mac_control_e2e() {
         }).unwrap();
     }
     let command = |name, body:Value| nola_app::daemon::dispatch_command(&store, &suite, name, &body);
+    let device_model = |output:u64| {
+        let id = format!("device-{output}");
+        command("model",json!({"command":{"type":"upsert_profile","expected_revision":0,"input":{
+            "id":id,"provider":"openai-compatible","runtime":"remote","display_name":id,"model_name":"device","enabled":true,"revision":0,
+            "parameters_json":json!({"maxContextLength":16384,"maxOutputTokens":output}).to_string(),
+            "source_json":json!({"endpointID":id,"baseURL":endpoint,"endpointEnabled":true,"modelEnabled":true,
+                "wireProtocol":"chat_completions","capabilities":["chat"]}).to_string()
+        }}})).ok(); // The second turn finds it saved.
+        json!({"profile_id":id,"api_key":key})
+    };
     let progress = |id:&str| command("load_session_projection",
         json!({"view":"progress","conversation_id":id})).unwrap()["goal_projection"].clone();
     let start = |op:&str| json!({
@@ -13014,8 +13018,7 @@ fn real_device_goal_model_and_mac_control_e2e() {
             "conversation_id":owner, "run_id":name, "prompt":instruction["objective"],
             "assistant_message_id":format!("{name}:reply"), "goal_instruction":instruction,
             "mobile_safe_builtins":true, "max_steps":1, "stream":true, "permission_profile":"cautious",
-            "route":{"model":"device","endpoint":endpoint,"protocol":"chat_completions",
-                "api_key":key,"context_window":16384,"max_output_tokens":96}
+            "route":device_model(96)
         })).unwrap();
     let finish = |pump:&CoreAgentTurnPump| {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -13156,8 +13159,7 @@ fn real_device_goal_model_and_mac_control_e2e() {
         "conversation_id":standalone, "run_id":"guided-pump", "prompt":prompt,
         "assistant_message_id":"guided-pump:reply", "mobile_safe_builtins":true, "max_steps":3,
         "stream":true, "permission_profile":"cautious",
-        "route":{"model":"device","endpoint":endpoint,"protocol":"chat_completions",
-            "api_key":key,"context_window":16384,"max_output_tokens":128}
+        "route":device_model(128)
     })).unwrap();
     let deadline = Instant::now()+Duration::from_secs(40);
     loop {

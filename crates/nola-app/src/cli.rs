@@ -32,7 +32,7 @@ use nola_store::{Store, Vault, PROTOCOL_VERSION};
 use nola_tools::{SandboxMode, ToolContext, ToolRegistry};
 use nola_types::{
     new_id, now_ms, sha256_hex, GoalStatus, HostCapabilities, LocalModelRecord,
-    ModelProtocol, ModelRouteConfig, PermissionProfile, PluginRecord,
+    ModelRouteConfig, PermissionProfile, PluginRecord,
 };
 use serde_json::{json, Value};
 

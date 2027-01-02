@@ -79,7 +79,7 @@ Nola 在每次推理前调用 Rust Core 的 `nola_model_privacy::redact_model_re
 上述验证条目是验收要求；是否已经执行、使用的代码版本和证据必须另行记录。性能指标遵循[测量契约](../15-观测与验收/MEASUREMENT.md)，未测量项不得填写推测值。
 
 ## 跨端解析收敛（2026-11-02）
-所选 profile/revision 的端点、能力及 reasoning 由 Application 的 resolve_remote_model_profile 查询同一个 resolver；端侧不按全局首 profile 限制其他连接，也不维护 reasoning 白名单。凭据按已验证 connection/account 引用在本机解析，缺少本机凭据明确不可用，禁止借用另一账户的全局 key。
+客户端只报所选 profile、它的 revision 和本机保管的密钥；端点、协议、能力、参数和 reasoning 都由 Core 的 `conversation_model::client_route` 决定，revision 不一致时拒绝并说明原因。端侧不按全局首 profile 限制其他连接，也不维护 reasoning 白名单。只有 Mac 自己启动的本地模型和手机端侧模型例外：它们由应用运行，应用把地址和参数一起交给 Core。凭据按已验证 connection/account 引用在本机解析，缺少本机凭据明确不可用，禁止借用另一账户的全局 key。
 
 原生能力边界（2026-11-08）：iOS/Android 已投影模型声明的实际 effort，并通过共享 profile resolver 传入调用；不再描述为 iOS 只能执行 automatic。Mac 本机与 Web 同样保留精确 effort，聊天不再并列粗粒度三档。连接 Host 与 budget UI 的差异不能从本机 effort 测试推导，见[跨端配置接线](../13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md)。Android 手动连接的 secret 使用独立 credential reference，不借用另一账户的全局 key；本次不迁移或改写用户配置。
 

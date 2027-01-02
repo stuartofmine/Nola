@@ -3,7 +3,6 @@
 
 mod agent_permissions;
 mod answering;
-mod auxiliary;
 mod bot_conversation;
 pub mod cli;
 pub mod config;
@@ -17,7 +16,6 @@ mod conversation_knowledge;
 mod conversation_model;
 mod conversation_resources;
 pub mod core_agent_turn;
-pub mod core_llm_bridge;
 pub mod daemon;
 mod device_bridge;
 mod device_sources;
@@ -33,6 +31,7 @@ pub mod media_generation;
 pub mod model_catalog;
 pub mod model_control;
 pub(crate) mod model_import;
+pub mod model_test;
 pub mod orchestrator;
 mod approval_words;
 mod automation_definition;

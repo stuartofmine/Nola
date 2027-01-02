@@ -24,7 +24,7 @@ use nola_store::Store;
 use nola_tools::ToolContext;
 use nola_types::{
     new_id, now_ms, tool_presentation_meta, CanonicalError, FrozenSystemBlock,
-    GenerationParams, HistoryMessage, HostCapabilities, MediaAttachment, ModelRouteConfig,
+    HistoryMessage, HostCapabilities, MediaAttachment, ModelRouteConfig,
     ModelStopReason, ModelStreamDelta, ModelToolCall, NormalizedModelResponse, PermissionProfile,
     StructuredModelRequest, TokenUsage,
 };
@@ -57,7 +57,8 @@ impl CoreAgentTurnPump {
     ) -> Result<Self, String> {
         crate::execution_backends::ensure_external_expert_runner_registered();
         crate::execution_backends::hydrate_external_provider_env_policies(&store);
-        let parsed = parse_turn_request(&store, req_json)?;
+        let parsed = parse_turn_request(&store, req_json)
+            .map_err(|reason| crate::reasons::explain(&reason, crate::continuity::locale(req_json.str_any(&["locale"]))))?;
         let cancel = Arc::new(AtomicBool::new(false));
         let pending: Arc<Mutex<BTreeMap<String, mpsc::Sender<Value>>>> = Arc::new(Mutex::new(BTreeMap::new()));
         let next_req = Arc::new(AtomicU64::new(1));
@@ -323,7 +324,6 @@ struct ParsedTurnRequest {
     is_local_host_model: bool,
     has_connection: bool,
     route: ModelRouteConfig,
-    generation: GenerationParams,
     device_tools: Vec<crate::device_bridge::Declaration>,
     disable_builtin_tools: Vec<String>,
     mobile_safe_builtins: bool,
@@ -359,7 +359,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let assistant_message_id = obj.str_non_empty(&["assistant_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:assistant"));
     let plan_mode = obj.bool_any(&["plan_mode", "planMode"]);
 
-    let (is_local_host_model, route) = parse_route_config(store, &conversation_id, obj.get("route"))?;
+    let (is_local_host_model, has_connection, route) = parse_route_config(store, &conversation_id, obj.get("route"))?;
     let mobile_safe_builtins = obj.bool_any(&["mobile_safe_builtins"]).unwrap_or(false);
     let mut frozen_system_blocks = Vec::new();
     if mobile_safe_builtins { frozen_system_blocks.push(crate::config::phone_system_block(route.context_window)); }
@@ -385,11 +385,6 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             text: "You are Nola, a helpful, concise, and accurate AI assistant.".into(),
         });
     }
-    // A bare endpoint and a device callback are execution details, not
-    // persisted connection IDs. Only a named connection can seed a new row.
-    let has_connection = obj.get("route").and_then(Value::as_object)
-        .is_some_and(|route| route.str_non_empty(&["connection_id"]).is_some());
-    let generation = crate::core_llm_bridge::parse_generation(obj)?;
     let offered = obj.arr_any(&["device_capabilities"]).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let device_tools = obj.arr_any(&["device_tools"]).into_iter().flatten()
         .filter_map(|raw| crate::device_bridge::Declaration::local(store, raw))
@@ -418,7 +413,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             .map(|id| id.as_str().unwrap_or_default().to_owned()),
         question: crate::conversation_resources::NativeQuestion::read(req),
         attachments, plan_mode, prompt, media, frozen_system_blocks,
-        is_local_host_model, has_connection, route, generation, device_tools, disable_builtin_tools,
+        is_local_host_model, has_connection, route, device_tools, disable_builtin_tools,
         mobile_safe_builtins,
         permission_profile: turn_policy.effective_permission_profile,
         auto_recall_memory: turn_policy.auto_recall_memory,
@@ -439,40 +434,39 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     })
 }
 
-fn parse_route_config(store: &Store, conversation: &str, raw_route: Option<&Value>) -> Result<(bool, ModelRouteConfig), String> {
-    let Some(obj) = raw_route.and_then(Value::as_object) else {
-        let active_cfg = crate::config::load_active_config(store);
-        let session = store.get_session(conversation).map_err(|e| e.to_string())?;
-        let mut route = crate::conversation_model::stored_route(store, &active_cfg, session.as_ref())?;
+/// The model of a turn: whether the app itself runs it, whether Core has a connection for it, and how to reach it.
+/// Only a connection can be the saved choice of a new chat.
+fn parse_route_config(store: &Store, conversation: &str, raw_route: Option<&Value>) -> Result<(bool, bool, ModelRouteConfig), String> {
+    let asked = raw_route.and_then(Value::as_object);
+    if let Some(asked) = asked.filter(|asked| asked.str_non_empty(&["profile_id"]).is_none()) {
+        return Ok((true, false, device_route(store, asked)?));
+    }
+    let cfg = crate::config::load_active_config(store);
+    let session = store.get_session(conversation).map_err(|e| e.to_string())?;
+    let Some(asked) = asked else {
+        let mut route = crate::conversation_model::stored_route(store, &cfg, session.as_ref())?;
         crate::config::ensure_fresh_route_credentials(store, &mut route);
-        return Ok((false, route));
+        return Ok((false, false, route));
     };
-    let mode = obj.str_any(&["mode"]).map(str::trim).unwrap_or("");
-    let endpoint = obj.str_any(&["endpoint", "base_url"]).map(str::trim).unwrap_or("");
-    let is_local_host = mode.eq_ignore_ascii_case("local_host")
-        || mode.eq_ignore_ascii_case("local")
-        || (mode.is_empty() && endpoint.is_empty());
-    let model = obj.str_non_empty(&["model"]).unwrap_or(if is_local_host { "local-device" } else { "" }).to_string();
-    if model.is_empty() { return Err("missing non-empty 'route.model'".into()); }
-    if crate::model_control::chatgpt_plan::is_plan_reference(endpoint)
-        || crate::model_control::chatgpt_plan::is_plan_reference(&model)
-    {
-        let route = crate::model_control::chatgpt_plan::native_route(store, obj, endpoint, &model)?;
-        return Ok((false, route));
-    }
-    if !is_local_host && endpoint.is_empty() {
-        return Err("missing non-empty 'route.endpoint' for remote route".into());
-    }
-    let mut route = crate::core_llm_bridge::native_route(
-        store, obj, if is_local_host { "" } else { endpoint }, &model,
-        if is_local_host { "local_host" } else { "core_agent_turn" },
-    )?;
-    route.prompt_cache_key.get_or_insert_with(|| {
-        let id = obj.str_non_empty(&["connection_id"]).unwrap_or(if is_local_host { "local_host" } else { "core" });
-        format!("nola-v2-{id}")
-    });
-    if !is_local_host { crate::config::ensure_fresh_route_credentials(store, &mut route); }
-    Ok((is_local_host, route))
+    let route = crate::conversation_model::client_route(store, &cfg, session.as_ref(), asked)?;
+    Ok((false, cfg.connection(&route.connection_id).is_some(), route))
+}
+
+/// A model that the app runs itself. Core only needs to know its limits.
+fn device_route(store: &Store, asked: &serde_json::Map<String, Value>) -> Result<ModelRouteConfig, String> {
+    let model = asked.str_non_empty(&["model"]).unwrap_or("local-device");
+    let limit = |keys: &[&str]| asked.u64_any(keys).filter(|&n| n > 0).map(|n| n as usize);
+    let mut capabilities = crate::model_catalog::infer_model_capabilities(model, None);
+    capabilities.sampling_parameters = false;
+    Ok(ModelRouteConfig {
+        connection_id: "local_host".into(), endpoint: "local://on-device".into(), protocol: nola_types::ModelProtocol::OpenAiChat,
+        model: model.to_owned(), api_key: String::new(),
+        context_window: crate::model_catalog::resolve_model_context_window(limit(&["context_window"]), "", model, false),
+        compact_threshold_tokens: None, max_output_tokens: limit(&["max_output_tokens"]),
+        temperature: None, top_p: None, top_k: None, capabilities, reasoning_effort: None,
+        prompt_cache_key: Some("nola-v2-local_host".into()), headers: Default::default(),
+        data_tier: nola_store::data_tier::connection_tier(store, "local_host").map_err(|e| e.to_string())?, generation: Default::default(),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -494,7 +488,7 @@ fn run_agent_turn_worker(
         match crate::config::http_model_caller(req.timeout_secs) {
             Ok(http_caller) => {
                 let (retries, locale) = (Mutex::new(ev_tx.clone()), req.locale.code());
-                Arc::new(http_caller.with_generation(req.generation.clone()).with_retry_notice(move |notice| {
+                Arc::new(http_caller.with_retry_notice(move |notice| {
                     if let Ok(events) = retries.lock() { let _ = events.send(retry_event(&notice, locale)); }
                 }))
             }

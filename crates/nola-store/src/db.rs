@@ -94,18 +94,6 @@ impl From<StoreError> for nola_types::CanonicalError {
     fn from(err: StoreError) -> Self { Self::from(&err) }
 }
 
-/// Sync outbox/change-log record persisted in `sync_changes`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyncChangeRecord {
-    pub id: String,
-    pub scope: String,
-    pub entity_kind: String,
-    pub entity_id: String,
-    pub payload_json: String,
-    pub created_at_ms: i64,
-    pub resolved: bool,
-}
-
 /// Document chunk input/storage record persisted in `doc_chunks`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocChunkRecord {
@@ -878,13 +866,6 @@ fn row_to_memory_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
     })
 }
 
-fn row_to_sync_change(r: &rusqlite::Row<'_>) -> rusqlite::Result<SyncChangeRecord> {
-    Ok(SyncChangeRecord {
-        id: r.get(0)?, scope: r.get(1)?, entity_kind: r.get(2)?, entity_id: r.get(3)?,
-        payload_json: r.get(4)?, created_at_ms: r.get(5)?, resolved: r.get::<_, i64>(6)? != 0,
-    })
-}
-
 fn row_to_doc_chunk_hit(r: &rusqlite::Row<'_>, with_score: bool) -> rusqlite::Result<DocChunkHit> {
     Ok(DocChunkHit {
         id: r.get(0)?, source_id: r.get(1)?, path: r.get(2)?, chunk_index: r.get(3)?,
@@ -1548,9 +1529,6 @@ impl Store {
                  CREATE INDEX IF NOT EXISTS idx_module_durable_task_parent ON module_records (json_extract(json, '$.parent_session_id')) WHERE kind = 'durable_task' AND json_valid(json);
                  CREATE INDEX IF NOT EXISTS idx_module_orch_run_conv ON module_records (json_extract(json, '$.conversation_id')) WHERE kind = 'orchestration_run' AND json_valid(json);
                  CREATE INDEX IF NOT EXISTS idx_module_orch_item_run ON module_records (json_extract(json, '$.run_id')) WHERE kind = 'orchestration_work_item' AND json_valid(json);
-                 CREATE TABLE IF NOT EXISTS sync_changes (id TEXT PRIMARY KEY, scope TEXT NOT NULL, entity_kind TEXT NOT NULL, entity_id TEXT NOT NULL, payload_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
-                 CREATE INDEX IF NOT EXISTS idx_sync_changes_pending ON sync_changes (resolved, created_at_ms ASC);
-                 CREATE TABLE IF NOT EXISTS sync_cursors (peer_id TEXT PRIMARY KEY, cursor TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS doc_chunks (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, path TEXT NOT NULL, chunk_index INTEGER NOT NULL, content TEXT NOT NULL, sha256 TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
                  CREATE INDEX IF NOT EXISTS idx_doc_chunks_source ON doc_chunks (source_id, path, chunk_index);
                  CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(id UNINDEXED, source_id UNINDEXED, path, content, tokenize='unicode61');
@@ -1670,10 +1648,6 @@ impl Store {
 
     fn write_affected(&self, sql: &str, params: impl rusqlite::Params) -> Result<bool, StoreError> {
         self.with_write_conn(|conn| exec_affected(conn, sql, params))
-    }
-
-    fn write_exec(&self, sql: &str, params: impl rusqlite::Params) -> Result<(), StoreError> {
-        self.with_write_conn(|conn| { conn.prepare_cached(sql)?.execute(params)?; Ok(()) })
     }
 
     fn run_write_tx<T>(&self, f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StoreError>) -> Result<T, StoreError> {
@@ -2609,44 +2583,6 @@ impl Store {
 
     pub fn delete_module_record(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
         self.write_affected("DELETE FROM module_records WHERE kind = ?1 AND id = ?2", params![kind, id])
-    }
-
-    // --- Sync Engine (Changes & Peer Cursors) ---
-
-    pub fn record_sync_change(&self, r: &SyncChangeRecord) -> Result<(), StoreError> {
-        self.write_exec(
-            "INSERT INTO sync_changes (id, scope, entity_kind, entity_id, payload_json, created_at_ms, resolved)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET scope = excluded.scope, entity_kind = excluded.entity_kind,
-               entity_id = excluded.entity_id, payload_json = excluded.payload_json,
-               created_at_ms = excluded.created_at_ms, resolved = excluded.resolved",
-            params![r.id, r.scope, r.entity_kind, r.entity_id, r.payload_json, r.created_at_ms, i64::from(r.resolved)],
-        )
-    }
-
-    pub fn list_pending_sync_changes(&self, scope: Option<&str>, limit: usize) -> Result<Vec<SyncChangeRecord>, StoreError> {
-        self.read_vec(
-            "SELECT id, scope, entity_kind, entity_id, payload_json, created_at_ms, resolved
-             FROM sync_changes WHERE resolved = 0 AND (?1 IS NULL OR scope = ?1)
-             ORDER BY created_at_ms ASC, id ASC LIMIT ?2",
-            params![scope, limit.max(1) as i64], row_to_sync_change,
-        )
-    }
-
-    pub fn resolve_sync_change(&self, id: &str) -> Result<bool, StoreError> {
-        self.write_affected("UPDATE sync_changes SET resolved = 1 WHERE id = ?1", params![id])
-    }
-
-    pub fn get_sync_cursor(&self, peer_id: &str) -> Result<Option<String>, StoreError> {
-        self.read_opt("SELECT cursor FROM sync_cursors WHERE peer_id = ?1", params![peer_id], |r| r.get(0))
-    }
-
-    pub fn save_sync_cursor(&self, peer_id: &str, cursor: &str) -> Result<(), StoreError> {
-        self.write_exec(
-            "INSERT INTO sync_cursors (peer_id, cursor, updated_at_ms) VALUES (?1, ?2, ?3)
-             ON CONFLICT(peer_id) DO UPDATE SET cursor = excluded.cursor, updated_at_ms = excluded.updated_at_ms",
-            params![peer_id, cursor, now_ms()],
-        )
     }
 
     // --- Data Source Document Chunks FTS5 (RAG) ---

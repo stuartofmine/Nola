@@ -53,7 +53,7 @@
 2. 聊天 effort 控件直接投影声明列表，保存精确 `reasoningPreference`。五档保留五档，不映射成三档产品风格。
 3. 模型默认参数与会话覆盖分别保存。未设置表示继承；稀疏 patch 中 `null` 删除覆盖；字符串 `automatic` 表示提供商默认。序列化不得把未设置自动写成 `automatic`。
 4. 新的精确选择操作清除冲突 `reasoningTier`。`session_override_request` 将精确 effort 翻译为一个 `reasoning_selection` 并去掉粗粒度 tier；底层 agent/delegation 的显式 tier 意图仍是现行领域能力，不是另一个聊天菜单。
-5. Application 通过 `resolve_remote_model_profile`/`resolve_model_reasoning` 校验所选 profile/revision、协议、能力、输出限制和精确选择。直接 profile 解析请求同时提供非空 selection 与 tier 时拒绝；不得静默忽略冲突。
+5. 每次运行由 Core 按 profile/revision 与这条会话的设置得出协议、能力、输出限制和精确选择，客户端不再随消息发送。编辑设置时用 `resolve_model_reasoning` 校验；同时提供非空 selection 与 tier 时拒绝，不得静默忽略冲突。
 6. 显式请求优先于模型默认。无请求覆盖时 resolver 可读取 profile 的精确默认偏好。`automatic` 与仍显式携带的 agent tier 的组合按当前 resolver 解析；不能凭 UI 标签推定 tier 已消失，因此新 UI 写入必须实际清除它。
 7. Host/provider adapter 消费冻结 selection，按协议序列化。采样与公开 reasoning summary 是独立能力，不能从 effort 名称推断。修改配置不改写旧 Run；未知/未声明 effort 拒绝，不自动选择“最接近”一档。
 

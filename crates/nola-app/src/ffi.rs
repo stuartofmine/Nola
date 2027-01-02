@@ -735,7 +735,7 @@ pub unsafe extern "C" fn nola_core_software_update_json(input: *const u8, size: 
     })
 }
 
-pub struct NolaCoreLlmStream(crate::core_llm_bridge::CoreLlmStream);
+pub struct NolaCoreLlmStream(crate::model_test::ModelTest);
 
 /// # Safety
 /// The application handle and JSON buffer must remain valid for this call.
@@ -748,7 +748,7 @@ pub unsafe extern "C" fn nola_core_application_llm_stream_start(
         ffi_start_handle(error_out, "panic in nola_core_application_llm_stream_start", || {
             let application = app.as_ref().ok_or("null application handle")?;
             let req = parse_json_slice(json_ptr, json_len).ok_or("invalid UTF-8 or JSON request for Core LLM stream")?;
-            crate::core_llm_bridge::CoreLlmStream::start(&req, &application.inner.store).map(NolaCoreLlmStream)
+            crate::model_test::ModelTest::start(&req, &application.inner.store).map(NolaCoreLlmStream)
         })
     }
 }

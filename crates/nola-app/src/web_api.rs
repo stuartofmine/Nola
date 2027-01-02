@@ -1839,6 +1839,18 @@ fn project_store_mcp_server(store: &Store, row: &nola_store::db::McpRecord) -> V
 
 use crate::model_control::remote::load_enabled_selection_set;
 
+/// How much a model thinks by itself, as the Web form shows it. Its entry in the catalog decides.
+fn show_default_level(reasoning: &mut Value, m: &crate::config::ModelEntry) {
+    use crate::conversation_model::{level_place, BUDGET_NAMES};
+    let Some(fields) = reasoning.as_object_mut().filter(|fields| fields.get("control").is_some_and(|c| c != "unsupported")) else { return };
+    let shown = fields.get("defaultPreference").and_then(Value::as_str);
+    if crate::runtime_state::normalize_reasoning_effort(shown) == m.reasoning_effort { return; }
+    let Some(level) = m.reasoning_effort.as_deref() else { fields.insert("defaultPreference".into(), Value::Null); return };
+    let budgets = fields.get("control").is_some_and(|c| c == "budget");
+    if !budgets { fields.insert("control".into(), json!("effort")); }
+    fields.insert("defaultPreference".into(), json!(if budgets { BUDGET_NAMES[level_place(level)] } else { level }));
+}
+
 /// The model's limits and sampling, named as clients edit them.
 fn entry_parameters(m: &crate::config::ModelEntry) -> serde_json::Map<String, Value> {
     let mut params = serde_json::Map::new();
@@ -1882,10 +1894,16 @@ pub(crate) fn project_connection_model_profile(
     });
     let params = entry_parameters(m);
     let reasoning_obj = if caps.reasoning {
-        json!({
+        let mut reasoning = json!({
             "control": "automatic", "supportedLevels": caps.supported_reasoning_levels, "efforts": caps.supported_reasoning_levels,
             "supportsSummary": caps.supports_reasoning_summary
-        })
+        });
+        if let Some(budgets) = m.thinking_budgets {
+            reasoning["control"] = json!("budget");
+            reasoning["budgets"] = json!(budgets);
+        }
+        show_default_level(&mut reasoning, m);
+        reasoning
     } else { json!({ "control": "unsupported" }) };
     let ep_name = conn_rec.and_then(|r| r.str_non_empty(&["display_name"])).unwrap_or(&conn.id);
     let ep_enabled = conn_rec.and_then(|r| r.bool_any(&["enabled"])).unwrap_or(true);
@@ -2012,6 +2030,7 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
             for (key, ..) in crate::model_control::profiles::OWNED_PARAMETERS { params.remove(key); }
             params.extend(entry_parameters(m));
             p["parameters"] = Value::Object(params);
+            show_default_level(&mut p["reasoning"], m);
         }
         if !ep_id.is_empty() && !model_name.is_empty() { seen_pairs.insert((ep_id, model_name)); }
         out.push(p);

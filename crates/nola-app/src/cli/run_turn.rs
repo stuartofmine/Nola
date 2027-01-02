@@ -18,11 +18,12 @@ pub(super) struct HostRunOverrides {
     pub(super) goal_control: Option<Value>,
     pub(super) goal_wake_id: Option<String>,
     pub(super) resume: Option<bool>,
+    /// A model that the app names, with the key that only the app can read. Core knows everything else about it.
+    pub(super) named_model: Option<serde_json::Map<String, Value>>,
     pub(super) connection_id: Option<String>,
     pub(super) model_id: Option<String>,
     pub(super) endpoint: Option<String>,
     pub(super) api_key: Option<String>,
-    pub(super) protocol: Option<String>,
     pub(super) execution_backend: Option<String>,
     pub(super) execution_model: Option<String>,
     pub(super) permission_profile: Option<PermissionProfile>,
@@ -37,12 +38,6 @@ pub(super) struct HostRunOverrides {
     pub(super) max_iterations: Option<usize>,
     pub(super) context_window_tokens: Option<usize>,
     pub(super) image_input: Option<bool>,
-    pub(super) native_pdf_input: Option<bool>,
-    pub(super) reasoning_supported: Option<bool>,
-    pub(super) tool_calls_supported: Option<bool>,
-    pub(super) sampling_parameters: Option<bool>,
-    pub(super) sampling_requires_no_reasoning: Option<bool>,
-    pub(super) stream_reasoning: Option<bool>,
     pub(super) selected_experts: Vec<Value>,
     pub(super) expert_mentions: Vec<Value>,
     pub(super) context_components: Vec<Value>,
@@ -65,6 +60,16 @@ pub(super) struct HostPermissionDecision {
     pub(super) allow: bool,
     pub(super) allow_in_session: bool,
     pub(super) allow_always: bool,
+}
+
+fn generation_params(raw: &Value) -> Result<nola_types::GenerationParams, String> {
+    let generation: nola_types::GenerationParams = serde_json::from_value(raw.clone())
+        .map_err(|e| format!("invalid generation parameters: {e}"))?;
+    if [generation.presence_penalty, generation.frequency_penalty].into_iter()
+        .flatten().any(|v| !(-2.0..=2.0).contains(&v)) {
+        return Err("sampling penalty outside -2..2".into());
+    }
+    Ok(generation)
 }
 
 fn is_allow_decision_str(d: &str) -> bool {
@@ -156,19 +161,17 @@ pub(super) fn handle_run_subcommand(
             .ok_or("host request missing 'prompt' or 'message'")?;
         let session_id = req.str_non_empty(&["conversation_id", "session_id", "conversationId"]).map(str::to_owned).or_else(|| opts.session_id.clone());
         let resume = req.bool_any(&["resume"]).or_else(|| session_id.as_deref().and_then(|id| store.get_session(id).ok().flatten()).map(|_| true));
-        let mut connection_id = req.str_non_empty(&["connection_id", "connectionId"]).map(str::to_owned);
-        let mut model_id = req.str_non_empty(&["model_id", "model", "modelId"]).map(str::to_owned);
-        if let Some(pid) = req.str_non_empty(&["model_profile_id"]).filter(|p| p.starts_with("conn:") || p.starts_with("configured:conn:")) {
-            let (id, name) = crate::conversation_model::profile_route(store, pid).ok_or("model_not_configured")?;
-            if connection_id.as_ref().is_some_and(|c| c != &id) || model_id.as_ref().is_some_and(|m| m != &name) {
-                return Err("model_not_configured".into());
+        let connection_id = req.str_non_empty(&["connection_id", "connectionId"]).map(str::to_owned);
+        let model_id = req.str_non_empty(&["model_id", "model", "modelId"]).map(str::to_owned);
+        let named_model = req.str_non_empty(&["model_profile_id"]).map(|id| {
+            let mut named = serde_json::Map::from_iter([("profile_id".to_owned(), json!(id))]);
+            for (key, sent) in [("profile_revision", "model_profile_revision"), ("api_key", "api_key")] {
+                if let Some(value) = req.get(sent).filter(|value| !value.is_null()) { named.insert(key.into(), value.clone()); }
             }
-            connection_id = Some(id);
-            model_id = Some(name);
-        }
-        let mc = req.val_any(&["model_capabilities", "modelCapabilities"]);
+            named
+        });
         let overrides = HostRunOverrides {
-            session_id, resume, connection_id,
+            session_id, resume, named_model, connection_id,
             goal_control: goal_control.cloned(),
             goal_wake_id: goal_wake_id.map(str::to_owned),
             submission_id: req.str_non_empty(&["submission_id", "run_id"]).map(str::to_owned),
@@ -178,7 +181,6 @@ pub(super) fn handle_run_subcommand(
             model_id,
             endpoint: req.str_non_empty(&["endpoint", "base_url", "baseURL"]).map(str::to_owned),
             api_key: req.str_any(&["api_key", "apiKey", "credential"]).map(str::to_owned),
-            protocol: req.str_any(&["model_protocol", "modelProtocol", "protocol", "wire_protocol", "wireProtocol"]).map(str::to_owned),
             execution_backend: req.str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"]).map(str::to_owned),
             execution_model: req.str_non_empty(&["execution_model", "executionModel"]).map(str::to_owned),
             permission_profile: crate::runtime_state::request_permission_profile(&req)?,
@@ -195,19 +197,13 @@ pub(super) fn handle_run_subcommand(
             top_p: req.f64_any(&["top_p", "topP"]),
             top_k: req.u64_any(&["top_k", "topK"]).filter(|&n| n >= 1).and_then(|n| u32::try_from(n).ok()),
             generation: match req.get("generation_options").filter(|v| v.is_object()) {
-                Some(options) => Some(crate::core_llm_bridge::generation_params(options)?),
+                Some(options) => Some(generation_params(options)?),
                 None => None,
             },
             max_output_tokens: req.u64_any(&["max_output_tokens", "maxOutputTokens"]).map(|n| n as usize),
             max_iterations: req.u64_any(&["max_iterations", "maxIterations"]).map(|n| n as usize),
             context_window_tokens: req.u64_any(&["context_window_tokens", "contextWindowTokens", "context_window"]).map(|n| n as usize),
-            image_input: mc.and_then(|c| c.bool_any(&["vision_input", "image_input", "imageInput"])).or_else(|| req.bool_any(&["vision_input"])),
-            native_pdf_input: mc.and_then(|c| c.bool_any(&["native_pdf_input", "nativePdfInput"])),
-            reasoning_supported: mc.and_then(|c| c.bool_any(&["reasoning"])),
-            tool_calls_supported: mc.and_then(|c| c.bool_any(&["native_tool_calls", "tool_calls", "toolCalls"])),
-            sampling_parameters: mc.and_then(|c| c.bool_any(&["sampling_parameters", "samplingParameters"])),
-            sampling_requires_no_reasoning: mc.and_then(|c| c.bool_any(&["sampling_requires_no_reasoning", "samplingRequiresNoReasoning"])),
-            stream_reasoning: mc.and_then(|c| c.bool_any(&["stream_reasoning", "streamReasoning"])),
+            image_input: req.bool_any(&["vision_input", "image_input", "imageInput"]),
             selected_experts: req.arr_any(&["selected_experts", "selectedExperts"]).cloned().unwrap_or_default(),
             expert_mentions: req.arr_any(&["expert_mentions", "expertMentions"]).cloned().unwrap_or_default(),
             device_tools: req.arr_any(&["device_tools"]).cloned().unwrap_or_default(),
@@ -287,6 +283,10 @@ fn enrich_route_from_overrides_and_catalog(
     store: &Store, cfg: &AppliedConfig, opts: &CliOptions,
     overrides: Option<&HostRunOverrides>, route: &mut ModelRouteConfig,
 ) {
+    if overrides.is_some_and(|o| o.named_model.is_some()) {
+        if opts.no_tools { route.capabilities.tool_calls = false; }
+        return;
+    }
     if let Some(ov) = overrides {
         if let Some(v) = ov.temperature { route.temperature = Some(v); }
         if let Some(v) = ov.top_p { route.top_p = Some(v); }
@@ -296,17 +296,6 @@ fn enrich_route_from_overrides_and_catalog(
         if let Some(v) = ov.max_output_tokens { route.max_output_tokens = Some(v); }
         if let Some(v) = ov.context_window_tokens { route.context_window = v; }
         if let Some(v) = ov.image_input { route.capabilities.image_input = v; }
-        if let Some(v) = ov.native_pdf_input { route.capabilities.native_pdf_input = v; }
-        if let Some(v) = ov.reasoning_supported { route.capabilities.reasoning = v; }
-        if let Some(v) = ov.tool_calls_supported { route.capabilities.tool_calls = v; }
-        if let Some(sp) = ov.sampling_parameters {
-            route.capabilities.sampling_parameters = sp;
-            if !sp { route.temperature = None; route.top_p = None; route.top_k = None; }
-        }
-        if let Some(conditional) = ov.sampling_requires_no_reasoning {
-            route.capabilities.sampling_requires_no_reasoning = conditional;
-        }
-        if let Some(v) = ov.stream_reasoning { route.capabilities.stream_reasoning = v; }
     }
     if !route.capabilities.image_input && overrides.and_then(|o| o.image_input).is_none() {
         let ep_norm = route.endpoint.trim_end_matches('/');
@@ -1281,6 +1270,10 @@ pub(super) fn resolve_route_with_overrides(
     cfg: &AppliedConfig, opts: &CliOptions, overrides: Option<&HostRunOverrides>,
     conversation: Option<(&Store, &str)>,
 ) -> Result<ModelRouteConfig, String> {
+    if let (Some(named), Some((store, id))) = (overrides.and_then(|o| o.named_model.as_ref()), conversation) {
+        let session = store.get_session(id).map_err(|e| e.to_string())?;
+        return crate::conversation_model::client_route(store, cfg, session.as_ref(), named);
+    }
     let mut connection = overrides.and_then(|o| o.connection_id.as_deref()).filter(|v| !v.trim().is_empty());
     if let Some(name) = opts.profile.as_deref().filter(|n| PermissionProfile::parse(n).is_none()) {
         let profile = if let Some(c) = cfg.connection(name) { c } else {
@@ -1336,7 +1329,6 @@ pub(super) fn resolve_route_with_overrides(
         crate::config::check_model_binding(store, &route.connection_id, &route.endpoint, &route.model)?;
     }
     if let Some(key) = overrides.and_then(|o| o.api_key.as_ref()) { route.api_key.clone_from(key); }
-    if let Some(protocol) = overrides.and_then(|o| o.protocol.as_deref()).and_then(ModelProtocol::parse) { route.protocol = protocol; }
     if let Some(effort) = overrides.and_then(|o| o.reasoning_effort.as_deref()).or(opts.reasoning_effort.as_deref()).filter(|v| !v.trim().is_empty()) {
         route.reasoning_effort = Some(effort.to_owned());
     }

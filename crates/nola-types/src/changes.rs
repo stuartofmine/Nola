@@ -85,7 +85,7 @@ impl ChangeTopic {
             "conv_meta" | "conv_settings" | "remote_context_usage" => &[Conversations, ConversationState],
             "conv_perm" | "active_perm_policy" | "conv_grants" => &[ConversationState, Permissions],
             "conv_goal" | "goal_for_conv" => &[ConversationState, Goals],
-            "conv_knowledge" | "conv_data_sources" | "ds_override" | "aux_conv_sources" | "conversation_access"
+            "conv_knowledge" | "conv_data_sources" | "ds_override" | "conversation_access"
             | "conv_resources" | "conv_room" | "plan" | "plan_mode" | "todos" | "tool_sources"
             | "session_queue" | "ui_queue" => &[ConversationState],
             "model_conn_selections" => &[Models, ConversationState],
