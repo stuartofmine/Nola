@@ -340,6 +340,47 @@ nonisolated struct MacManagedMCPServerDraft: Equatable, Sendable {
         set { if transport == .stdio { stdioCommand = newValue } else { httpEndpointURL = newValue } }
     }
 
+    func validatedConfigurationJSON() throws -> (displayName: String, json: String) {
+        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { throw MacExtensionsServiceError.invalidDraftConfiguration(String(localized: "MCP server name cannot be empty.")) }
+        var payload: [String: Any] = [:]
+        if let preservedExtraJSON, let extraData = preservedExtraJSON.data(using: .utf8),
+           let extraObject = (try? JSONSerialization.jsonObject(with: extraData)) as? [String: Any] {
+            for (key, value) in extraObject where !Self.managedKeys.contains(key) { payload[key] = value }
+        }
+        payload["name"] = trimmedName
+        let trimmedTimeout = timeoutMilliseconds.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTimeout.isEmpty {
+            guard let timeout = Int(trimmedTimeout), (1_000...21_600_000).contains(timeout) else {
+                throw MacExtensionsServiceError.invalidDraftConfiguration(String(localized: "Timeout must be an integer between 1000 and 21600000 ms."))
+            }
+            payload["timeout_ms"] = timeout
+        }
+        switch transport {
+        case .stdio:
+            let trimmedCommand = stdioCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedCommand.isEmpty else { throw MacExtensionsServiceError.invalidDraftConfiguration(String(localized: "Stdio command cannot be empty.")) }
+            payload["transport"] = "stdio"; payload["command"] = trimmedCommand
+            let args = argumentsText.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if !args.isEmpty { payload["args"] = args }
+            let trimmedCwd = workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedCwd.isEmpty { payload["cwd"] = trimmedCwd }
+            let env = try Self.parseKeyValueLines(environmentText, separator: "=", label: "Environment")
+            if !env.isEmpty { payload["env"] = env }
+        case .http:
+            let trimmedEndpoint = httpEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard macExtensionIsValidHTTPURL(trimmedEndpoint) else {
+                throw MacExtensionsServiceError.invalidDraftConfiguration(String(localized: "Endpoint URL must be a valid HTTP or HTTPS URL."))
+            }
+            if payload["transport"] as? String != "server_sent_events" { payload["transport"] = "streamable_http" }
+            payload["url"] = trimmedEndpoint; payload["endpoint"] = trimmedEndpoint
+            let headers = try Self.parseKeyValueLines(headersText, separator: ":", label: "Headers")
+            if !headers.isEmpty { payload["headers"] = headers }
+        }
+        let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        return (trimmedName, String(decoding: data, as: UTF8.self))
+    }
+
     static func from(server: MacCanonicalMCPServer) -> MacManagedMCPServerDraft? {
         guard let data = server.configurationJSON.data(using: .utf8),
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
@@ -365,6 +406,27 @@ nonisolated struct MacManagedMCPServerDraft: Equatable, Sendable {
         return nil
     }
 
+    private static func parseKeyValueLines(_ text: String, separator: Character, label: String) throws -> [String: String] {
+        var result: [String: String] = [:]
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            guard let idx = trimmed.firstIndex(of: separator) else {
+                throw MacExtensionsServiceError.invalidDraftConfiguration(
+                    String(format: String(localized: "%1$@ line (%2$@) must use KEY%3$@VALUE format."), label, trimmed, String(separator))
+                )
+            }
+            let key = String(trimmed[..<idx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = String(trimmed[trimmed.index(after: idx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else {
+                throw MacExtensionsServiceError.invalidDraftConfiguration(
+                    String(format: String(localized: "%1$@ key cannot be empty in line (%2$@)."), label, trimmed)
+                )
+            }
+            result[key] = value
+        }
+        return result
+    }
 }
 
 /// What this Mac offers, without a connected host.
@@ -417,6 +479,30 @@ actor MacExtensionsService {
                 title: skill.title, detail: skill.summary, path: file, isEnabled: skill.enabled,
                 skill: .init(id: skill.id, recordID: skill.recordID, pluginID: skill.pluginID, categoryID: skill.category, categories: library.categories))
         }
+    }
+
+    func managedMCPDraft(forItemID itemID: String, store: MacApplicationPort = .shared) throws -> MacManagedMCPServerDraft? {
+        guard let server = try managedMCPServer(forItemID: itemID, store: store) else { return nil }
+        return MacManagedMCPServerDraft.from(server: server)
+    }
+
+    @discardableResult
+    func createManagedMCPServer(_ draft: MacManagedMCPServerDraft, store: MacApplicationPort = .shared) throws -> MacCanonicalMCPServer {
+        let validated = try draft.validatedConfigurationJSON()
+        let now = Int64(Date().timeIntervalSince1970 * 1_000)
+        return try store.createMCPServer(MacCanonicalMCPServerInput(
+            id: UUID().uuidString.lowercased(), displayName: validated.displayName, enabled: draft.enabled,
+            configurationJSON: validated.json, revision: 0, createdAtMs: now, updatedAtMs: now, deletedAtMs: nil
+        ))
+    }
+
+    @discardableResult
+    func updateManagedMCPServer(itemID: String, draft: MacManagedMCPServerDraft, store: MacApplicationPort = .shared) throws -> MacCanonicalMCPServer {
+        guard let source = draft.source, itemID == "managed-mcp:\(source.id)" else {
+            throw MacExtensionsServiceError.contentUnavailable
+        }
+        let validated = try draft.validatedConfigurationJSON()
+        return try configure(source, name: validated.displayName, enabled: draft.enabled, json: validated.json, store: store)
     }
 
     private func configure(_ source: MacCanonicalMCPServer, name: String, enabled: Bool, json: String,

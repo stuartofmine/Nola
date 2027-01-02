@@ -41,8 +41,8 @@ nonisolated enum MacToolPresentationPolicy {
         if let mcpTitle = mcpDescriptorTitle(from: mcpDescriptorData) {
             return mcpTitle
         }
-        let normalized = rawTitle
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let canonicalTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = canonicalTitle
             .replacingOccurrences(of: "-", with: "_")
             .replacingOccurrences(of: " ", with: "_")
             .lowercased()
