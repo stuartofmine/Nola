@@ -41,6 +41,7 @@ apps/android/.gradle/
 apps/android/.kotlin/
 apps/android/.idea/
 apps/android/app/.cxx/
+apps/android/app/build/
 **/local.properties
 
 # Python
