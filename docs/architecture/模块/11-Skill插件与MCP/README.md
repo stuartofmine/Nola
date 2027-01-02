@@ -18,12 +18,13 @@ Nola 2.0.0 是当前兼容基线，SQLite 格式为 `user_version = 2`。旧版�
 
 | 使用方式 | 包与启用状态归属 |
 | --- | --- |
-| iOS、Android 本机对话 | 手机应用私有目录与本机 Skill 设置。新对话按本机启用状态加载。 |
-| 手机连接 Host 的对话 | 安装到所选 Host 后，包与开关保存在该 Host。设备工具与 Host 工具使用不同的标识和权限。 |
-| macOS 原生对话 | Mac 应用的数据库保存 Skill 记录，内置 Agent Host 在新会话启动时加载已启用的包。 |
-| Web、CLI、Windows Tauri | 运行该会话的 Rust Host 负责下载、登记和启用。Windows 的桌面壳启动打包的本地 Web Host。 |
+| iOS、Android 本机对话 | 手机内的 Core 下载、登记和启用，记录在本机数据库，所有本机会话可用。 |
+| 手机连接 Host 的对话 | 安装到所选 Host 后，包与开关保存在该 Host。 |
+| macOS、Windows、Web、CLI | 运行该会话的 Rust Host 下载、登记和启用，记录在它的数据库，所有会话可用。 |
 
-Rust 通过 GitHub 搜索 API 查询仓库，通过 raw 文件地址下载安装内容。每个文件最多 256 KiB，每份清单最多声明 16 个支持文件。安装位置为执行工具的工作区下的 `.nola/skills/`。项目预置的 Nature Skill 可以随应用携带 YAML 清单和配套文件；GitHub 安装器识别的依赖清单是 `NOLA_MANIFEST.json`。[安装实现](../../../../crates/nola-modules/src/skills.rs) · [CLI 操作](../../../platforms/cli/README.md)
+各端的安装都经过同一个 Core 函数 `install_github_skill`：应用页面与终端的 `/skills install` 使用 `skill.github_install` 命令，对话使用 `github_skill` 工具。模型先看到 Skill 的名称和说明，用 `skill_load` 取得指令，再用 `read_file` 读取 `base_directory` 中的附带文件。
+
+Rust 通过 GitHub 搜索 API 查询仓库，通过 raw 文件地址下载安装内容。每个文件最多 256 KiB，每份清单最多声明 16 个支持文件。安装位置为数据库旁的 Skill 目录（`<数据库>.skill-packages/`），模型只能读取它，不能修改。工作区的 `.nola/skills/` 留给随项目保存的 Skill。项目预置的 Nature Skill 可以随应用携带 YAML 清单和配套文件；GitHub 安装器识别的依赖清单是 `NOLA_MANIFEST.json`。[安装实现](../../../../crates/nola-modules/src/skills.rs) · [CLI 操作](../../../platforms/cli/README.md)
 
 ## 设计、输入输出与生命周期
 
@@ -74,4 +75,4 @@ Skill 目录、正文、启用状态和 revision 由 Application 的 Skill 用�
 - 共享目录投影保留原始会话 allow/deny、风险和生命周期事实；不从“当前启用工具集合”反推权限。Android 的托管 MCP 配置先经过现有资源读取权限检查；不可读记录不安装到本机 Host。
 - 禁用、删除或修改配置后，旧连接不能被用于新的调用；未知执行结果不会自动重发。取消发送 MCP cancellation 通知，但发送通知本身不证明远端副作用已停止。
 - iOS 不启动 MCP 子进程。本轮 Android 本机同样只开放 HTTP，不开放任意程序启动。stdio 配置须在具备相应能力的已连接 Host 上运行；移动端不会将本机配置或授权静默复制到远程 Host。
-- 原生 Skill 保持独立的 `skill_invoke` 与上下文快照语义；Skill 成功不证明 MCP 调用。跨 child session 不能复用父会话连接引用；当前原生子任务的固定处理器交集尚未接入 MCP，本轮不声明子任务 MCP 可用；后续须按 child 自身冻结目录与 owner 独立准入，不能借用父连接。
+- Skill 与 MCP 互不依赖；Skill 加载成功不证明 MCP 可用。跨 child session 不能复用父会话连接引用；当前原生子任务的固定处理器交集尚未接入 MCP，本轮不声明子任务 MCP 可用；后续须按 child 自身冻结目录与 owner 独立准入，不能借用父连接。

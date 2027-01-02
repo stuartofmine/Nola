@@ -8,7 +8,7 @@ Application stores versioned extension declarations. The Skill Host resolves and
 
 Choose the resource and the installation Host first. A GitHub Skill URL can specify a commit SHA for reproducible installs. A branch or the default `HEAD` can change between downloads. MCP connections use a transport supported by their Host. Desktop plugin page entries come from the installed package declaration. Pi and DSH render runtime-specific interfaces. A phone and a paired Host maintain separate capabilities.
 
-The Rust installer fetches `SKILL.md` and the optional sibling `NOLA_MANIFEST.json`. Its `files` array can declare up to 16 supporting files using relative paths. Each file is limited to 256 KiB. The installer fetches every declared file before writing to the workspace’s `.nola/skills/` directory. The CLI’s `skills find` searches the local catalog. The model’s `github_skill` tool can search public repositories.
+The Rust installer fetches `SKILL.md` and the optional sibling `NOLA_MANIFEST.json`. Its `files` array can declare up to 16 supporting files using relative paths. Each file is limited to 256 KiB. The installer fetches every declared file before it writes to the Skill directory beside the database, and every chat on that device can then use the Skill. The workspace’s `.nola/skills/` holds Skills that belong to a project. The apps, `/skills install` in the terminal and the model’s `github_skill` tool share this installer.
 
 ## Failure and verification
 
