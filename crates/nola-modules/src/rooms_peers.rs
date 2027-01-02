@@ -465,14 +465,7 @@ struct ExpertTurnContext<'a> {
 }
 
 /// Normalize legacy tool aliases so saved expert configs keep working against v2 `ToolRegistry`.
-pub fn normalize_expert_tool_alias(name: &str) -> &str {
-    match name.trim() {
-        "run_shell" => "bash",
-        "git_diff" => "git",
-        "skill_invoke" => "skill_load",
-        other => other,
-    }
-}
+pub use nola_engine::subagents::normalize_expert_tool_alias;
 
 fn execute_single_expert_turn(
     turn_ctx: &ExpertTurnContext<'_>,
@@ -481,18 +474,17 @@ fn execute_single_expert_turn(
     user_message: &str,
 ) -> Value {
     let mut route = turn_ctx.base_route.clone();
+    let expert_model = nola_engine::subagents::expert_model_override(settings)
+        .or_else(|| expert.model_override.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+    let expert_effort = nola_engine::subagents::expert_reasoning_effort(settings);
     let caller = match nola_engine::expert_executor::resolve_execution_target_for_owner(
         Some(&turn_ctx.room.session_id), turn_ctx.caller, &turn_ctx.suite.store, &mut route, None, Some(settings),
-        expert.model_override.as_deref(), None, turn_ctx.room_ws, turn_ctx.policy.network_allowed, false,
+        expert_model, expert_effort, turn_ctx.room_ws, turn_ctx.policy.network_allowed, false,
     ) {
         Ok(target) => target.caller,
         Err(error) => return json!({"room_id":turn_ctx.room.id, "expert_id":expert.id,
             "expert_name":expert.name, "role":expert.role, "status":"failed", "error":error, "content":""}),
     };
-    if let Some(effort) = nola_engine::subagents::expert_reasoning_effort(settings) {
-        route.reasoning_effort = Some(effort.to_owned());
-        route.capabilities.reasoning = true;
-    }
     let mut registry = turn_ctx.suite.tool_registry();
     // A room expert may inherit readers, not source management.
     registry.delegation().install(&mut registry);
@@ -521,21 +513,58 @@ fn execute_single_expert_turn(
     }
     let defaults = nola_engine::toolsets::expert_toolset_ids(settings);
     crate::custom_tools::apply_active_toolsets(store, &mut registry, &defaults);
-    if let Some(allow) = nola_engine::subagents::resolve_effective_expert_tools(expert, settings) {
+    let effective_tools = nola_engine::subagents::resolve_effective_expert_tools(expert, settings);
+    let force_tool_set = match &effective_tools {
+        Some(names) if !names.iter().any(|n| n == "*") => ForceToolSet::All,
+        _ => ForceToolSet::Auto,
+    };
+    if let Some(allow) = effective_tools {
         registry.narrow_to(|name| allow.iter().any(|a| a == "*" || normalize_expert_tool_alias(a) == name));
     }
     let engine = AgentEngine::new(
         turn_ctx.suite.store.clone(),
         Arc::new(registry),
-        caller,
+        Arc::clone(&caller),
     );
-    let mut ctx = nola_engine::loop_runner::with_model_disclosure(
+    let parent_disclosure = nola_engine::loop_runner::with_model_disclosure(
         ToolContext::new(turn_ctx.room_ws), store, turn_ctx.caller, turn_ctx.base_route,
-    );
+    ).disclosure_check();
+    let expert_disclosure = nola_engine::loop_runner::with_model_disclosure(
+        ToolContext::new(turn_ctx.room_ws), store, &caller, &route,
+    ).disclosure_check();
+    let mut ctx = ToolContext::new(turn_ctx.room_ws)
+        .with_session_id(session.clone())
+        .with_route_disclosure(move || {
+            parent_disclosure.as_ref().is_some_and(|check| check())
+                || expert_disclosure.as_ref().is_none_or(|check| check())
+        });
     ctx.permission_profile = turn_ctx.policy.profile;
     ctx.network_allowed = turn_ctx.policy.network_allowed;
     ctx.sandbox_mode = SandboxMode::from_env();
     ctx.cancel = Some(Arc::clone(turn_ctx.cancel));
+
+    struct RoomExpertResourceGuard {
+        session_id: String,
+        shell: Arc<nola_tools::ShellExecutionPipeline>,
+        pty: Arc<nola_tools::PtyManager>,
+        browser: Arc<nola_tools::BrowserManager>,
+        lsp: Arc<nola_tools::LspPool>,
+    }
+    impl Drop for RoomExpertResourceGuard {
+        fn drop(&mut self) {
+            self.shell.close_for_conversation(&self.session_id);
+            self.pty.close_for_conversation(&self.session_id);
+            self.browser.close_for_conversation(&self.session_id);
+            self.lsp.close_for_conversation(&self.session_id);
+        }
+    }
+    let _room_expert_resource_guard = RoomExpertResourceGuard {
+        session_id: session.clone(),
+        shell: Arc::clone(&ctx.shell),
+        pty: Arc::clone(&ctx.pty),
+        browser: Arc::clone(&ctx.browser),
+        lsp: Arc::clone(&ctx.lsp),
+    };
 
     let cfg = AgentRunConfig {
         session_id: Some(session),
@@ -556,7 +585,7 @@ fn execute_single_expert_turn(
         hooks: turn_ctx.hooks.clone(),
         approval: None,
         max_steps: 16,
-        force_tool_set: if expert.allowed_tools.is_empty() { ForceToolSet::Auto } else { ForceToolSet::All },
+        force_tool_set,
         stream: false,
         json_schema: None,
         cancel: Arc::clone(turn_ctx.cancel),

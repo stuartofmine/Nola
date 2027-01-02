@@ -444,7 +444,7 @@ fn run_nola_agent(
     if let Some((peer, raw)) = &expert {
         nola_engine::toolsets::apply_active_toolsets(store, &mut reg, &nola_engine::toolsets::expert_toolset_ids(raw));
         if let Some(allow) = nola_engine::subagents::resolve_effective_expert_tools(peer, raw) {
-            reg.narrow_to(|name| allow.iter().any(|a| a == "*" || a == name));
+            reg.narrow_to(|name| allow.iter().any(|a| a == "*" || nola_engine::subagents::normalize_expert_tool_alias(a) == name));
         }
     }
     let resume = store.get_session(&session_id).ok().flatten().is_some();

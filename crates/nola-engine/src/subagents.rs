@@ -133,6 +133,7 @@ pub struct ParentSessionConfig {
     pub parent_cancel: Option<Arc<AtomicBool>>,
     pub approval_callback: Option<ApprovalCallback>,
     pub tool_factory: Option<SubagentToolFactory>,
+    pub caller: Option<Arc<dyn ModelCaller>>,
 }
 
 struct SubagentEntry {
@@ -233,9 +234,10 @@ impl SubagentManager {
         reasoning_effort: Option<&str>, expert_settings: Option<&Value>,
     ) -> Result<SubagentTaskSnapshot, String> {
         let per_parent_cfg = (!ctx.session_id.trim().is_empty()).then(|| self.parent_configs.lock().unwrap().get(&ctx.session_id).cloned()).flatten();
-        let (mut route, mut policy, hooks, parent_cancel, approval_callback, tool_factory) = if let Some(cfg) = per_parent_cfg {
+        let (mut route, mut policy, hooks, parent_cancel, approval_callback, tool_factory, parent_caller) = if let Some(cfg) = per_parent_cfg {
             (cfg.route, cfg.policy, cfg.hooks, (!background).then_some(cfg.parent_cancel).flatten(),
-                cfg.approval_callback, cfg.tool_factory.or_else(|| self.tool_factory.lock().unwrap().clone()))
+                cfg.approval_callback, cfg.tool_factory.or_else(|| self.tool_factory.lock().unwrap().clone()),
+                cfg.caller.unwrap_or_else(|| Arc::clone(&self.caller)))
         } else {
             let route = self.base_route.lock().unwrap().clone()
                 .ok_or_else(|| "parent model route is not configured for subagent spawning".to_string())?;
@@ -245,7 +247,8 @@ impl SubagentManager {
             });
             (route, policy, self.base_hooks.lock().unwrap().clone(),
                 (!background).then(|| self.parent_cancel.lock().unwrap().clone()).flatten(),
-                self.approval_callback.lock().unwrap().clone(), self.tool_factory.lock().unwrap().clone())
+                self.approval_callback.lock().unwrap().clone(), self.tool_factory.lock().unwrap().clone(),
+                Arc::clone(&self.caller))
         };
         let call_spec = ExecutionTargetSpec {
             execution_backend: options.execution_backend.clone(), model_tier: options.model_tier,
@@ -307,16 +310,34 @@ impl SubagentManager {
                 .map_err(|e| format!("Could not bind expert conversation: {e}"))?;
         }
 
+        let sanitized_cluster_suffix = options
+            .cluster_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            });
         let resolved_cluster_id = if let Some(ref ps) = parent_snap {
             ps.cluster_id.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("cluster_{}", ps.task_id))
-        } else if let Some(sid) = parent_session_id.as_deref() { format!("cluster_{sid}") }
-        else { format!("cluster_{task_id}") };
+        } else if let Some(sid) = parent_session_id.as_deref() {
+            match sanitized_cluster_suffix {
+                Some(suffix) => format!("cluster_{sid}:{suffix}"),
+                None => format!("cluster_{sid}"),
+            }
+        } else {
+            match sanitized_cluster_suffix {
+                Some(suffix) => format!("cluster_{task_id}:{suffix}"),
+                None => format!("cluster_{task_id}"),
+            }
+        };
 
         let task_copy = acquire_task_copy(&ctx.workspace_root, &task_id, options.worktree, options.isolation.as_deref())?;
         let worktree_path = task_copy.as_ref().map(|copy| copy.work_dir().to_path_buf());
         let effective_workspace = worktree_path.as_deref().unwrap_or(&ctx.workspace_root);
         let resolved_target = match crate::expert_executor::resolve_execution_target_for_owner(
-            Some(&ctx.session_id), &self.caller, &self.store, &mut route, has_call_spec.then_some(&call_spec), expert_settings,
+            Some(&ctx.session_id), &parent_caller, &self.store, &mut route, has_call_spec.then_some(&call_spec), expert_settings,
             expert_settings.and_then(expert_model_override),
             reasoning_effort.or_else(|| expert_settings.and_then(expert_reasoning_effort)),
             effective_workspace, ctx.network_allowed && policy.network_allowed, expert_settings.is_none(),
@@ -434,9 +455,12 @@ impl SubagentManager {
                 }
             }
         }
-        let child_ctx = if let Some(ref wt_path) = worktree_path {
+        let parent_disclosure = ctx.disclosure_check();
+        let child_disclosure = crate::loop_runner::with_model_disclosure(
+            ToolContext::new(effective_workspace), &self.store, &caller, &route,
+        ).disclosure_check();
+        let mut child_ctx = if let Some(ref wt_path) = worktree_path {
             let mut iso = ToolContext::new(wt_path).with_session_id(session_id.clone());
-            iso.inherit_route_disclosure(ctx);
             iso.network_allowed = ctx.network_allowed; iso.interactive_user_input = false;
             iso.permission_profile = policy.profile; iso.sandbox_mode = ctx.sandbox_mode;
             iso
@@ -445,6 +469,12 @@ impl SubagentManager {
             inh.clear_documents(); inh.interactive_user_input = false; inh.permission_profile = policy.profile;
             inh
         };
+        // A child subagent/expert discloses externally if EITHER its own resolved model/backend
+        // OR its parent session discloses externally (since child output returns to the parent).
+        child_ctx = child_ctx.with_route_disclosure(move || {
+            parent_disclosure.as_ref().is_some_and(|check| check())
+                || child_disclosure.as_ref().is_none_or(|check| check())
+        });
         if !parent_sid_trimmed.is_empty() {
             policy.apply_durable_grants(&self.store, parent_sid_trimmed, &child_ctx.workspace_root);
         }
@@ -465,7 +495,8 @@ impl SubagentManager {
             };
             self.configure_parent_for(&session_id, ParentSessionConfig {
                 route: route.clone(), policy: policy.clone(), hooks: hooks.clone(),
-                parent_cancel: Some(Arc::clone(&cancel)), approval_callback: approval_callback.clone(), tool_factory: nested_tool_factory,
+                parent_cancel: Some(Arc::clone(&cancel)), approval_callback: approval_callback.clone(),
+                tool_factory: nested_tool_factory, caller: Some(Arc::clone(&caller)),
             });
             self.set_parent_inbox_for(&session_id, Arc::clone(&inbox));
         }
@@ -503,7 +534,7 @@ impl SubagentManager {
                 }
                 crate::toolsets::apply_active_toolsets(&store, &mut reg, &expert_sets);
                 if let Some(allow) = allowed_tools {
-                    reg.narrow_to(|name| allow.iter().any(|a| a == "*" || a == name));
+                    reg.narrow_to(|name| allow.iter().any(|a| a == "*" || normalize_expert_tool_alias(a) == name));
                 }
                 let mut engine = AgentEngine::new(store, Arc::new(reg), caller);
                 if let Some(check) = source_delivery_check { engine = engine.with_source_delivery_check(check); }
@@ -742,7 +773,10 @@ impl SubagentManager {
                 cursor_parent = psnap.parent_session_id;
             }
         }
-        !caller_session.starts_with("sub_") && target.cluster_id.as_deref() == Some(format!("cluster_{caller_session}").as_str())
+        let root_cluster = format!("cluster_{caller_session}");
+        let sub_cluster_prefix = format!("{root_cluster}:");
+        !caller_session.starts_with("sub_")
+            && target.cluster_id.as_deref().is_some_and(|cid| cid == root_cluster || cid.starts_with(&sub_cluster_prefix))
     }
 
     pub fn read(&self, task_id: &str) -> Result<SubagentTaskSnapshot, String> {
@@ -1031,6 +1065,17 @@ fn resolve_effective_expert_prompt(expert: &ExpertPeer, raw: &Value) -> String {
     }
 }
 
+/// Normalize legacy tool aliases so saved expert configs work uniformly across
+/// `spawn_agent`, `delegate_expert`, Agent Rooms, and the orchestrator.
+pub fn normalize_expert_tool_alias(name: &str) -> &str {
+    match name.trim() {
+        "run_shell" => "bash",
+        "git_diff" => "git",
+        "skill_invoke" => "skill_load",
+        other => other,
+    }
+}
+
 pub fn resolve_effective_expert_tools(expert: &ExpertPeer, raw: &Value) -> Option<Vec<String>> {
     if !expert.allowed_tools.is_empty() { return Some(expert.allowed_tools.clone()); }
     let list: Vec<String> = raw.pointer("/defaults/allowedTools").and_then(Value::as_array)
@@ -1193,7 +1238,15 @@ impl ToolHandler for SpawnAgentTool {
         let (role, sys, allowed_tools) = if let Some((expert, raw)) = resolved_expert.as_ref() {
             let eff_sys = explicit_sys.unwrap_or_else(|| resolve_effective_expert_prompt(expert, raw));
             let eff_tools = match (resolve_effective_expert_tools(expert, raw), explicit_tools) {
-                (Some(saved), Some(req)) if !saved.iter().any(|n| n == "*") => Some(saved.into_iter().filter(|n| req.iter().any(|r| r == "*" || r == n)).collect()),
+                (Some(saved), Some(req)) if !saved.iter().any(|n| n == "*") => Some(
+                    saved
+                        .into_iter()
+                        .filter(|n| {
+                            let norm_n = normalize_expert_tool_alias(n);
+                            req.iter().any(|r| r == "*" || normalize_expert_tool_alias(r) == norm_n)
+                        })
+                        .collect(),
+                ),
                 (saved, req) => req.or(saved),
             };
             (expert.name.clone(), eff_sys, eff_tools)

@@ -825,6 +825,7 @@ fn prepare_chat_turn(
             route: route.clone(), policy: policy.clone(), hooks: hooks.clone(),
             parent_cancel: Some(Arc::clone(&cancel)), approval_callback: Some(Arc::clone(&approval_cb)),
             tool_factory: Some(crate::build_subagent_tool_factory(&suite, &registry, discovered_mcp_tools, active_toolsets.clone())),
+            caller: Some(Arc::clone(&caller)),
         });
         register_subagent_tools(&subagents, &mut registry);
         let (cluster_bus, cluster_blackboard) = (subagents.cluster_bus(), subagents.cluster_blackboard());

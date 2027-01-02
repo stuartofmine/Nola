@@ -59,6 +59,8 @@ mod media_and_messaging_e2e;
 mod sandbox_rules;
 #[path = "real_runtime_e2e/edits.rs"]
 mod edits;
+#[path = "real_runtime_e2e/subagents_and_experts.rs"]
+mod subagents_and_experts;
 
 /// Billable live-model scenarios are ignored unless launched explicitly. Only
 /// the variable name may appear in the database or the worker configuration.

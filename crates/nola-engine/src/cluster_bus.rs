@@ -128,11 +128,13 @@ impl ClusterBus {
 
     pub fn cleanup_cluster(&self, cluster_id: &str) -> usize {
         let mut removed = 0usize;
+        let sub_prefix = format!("{cluster_id}:");
+        let matches_cluster = |cid: &str| cid == cluster_id || cid.starts_with(&sub_prefix);
         {
             let lock = self.cluster_lock(cluster_id);
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(records) = self.store.list_module_records_with_prefix::<AgentMessage>(KIND_CLUSTER_MESSAGE, &format!("{cluster_id}:")) {
-                for msg in records.into_iter().filter(|m| m.cluster_id == cluster_id) {
+            if let Ok(records) = self.store.list_module_records_with_prefix::<AgentMessage>(KIND_CLUSTER_MESSAGE, &sub_prefix) {
+                for msg in records.into_iter().filter(|m| matches_cluster(&m.cluster_id)) {
                     if self.store.delete_module_record(KIND_CLUSTER_MESSAGE, &Self::message_record_id(&msg)).unwrap_or(false) {
                         removed += 1;
                     }
@@ -141,11 +143,11 @@ impl ClusterBus {
         }
         let woken: Vec<AgentSignal> = {
             let mut map = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
-            let keys: Vec<_> = map.keys().filter(|(cid, _)| cid == cluster_id).cloned().collect();
+            let keys: Vec<_> = map.keys().filter(|(cid, _)| matches_cluster(cid)).cloned().collect();
             keys.into_iter().filter_map(|k| map.remove(&k)).collect()
         };
         for sig in woken { Self::wake_signal(&sig); }
-        self.cluster_locks.lock().unwrap_or_else(|e| e.into_inner()).remove(cluster_id);
+        self.cluster_locks.lock().unwrap_or_else(|e| e.into_inner()).retain(|cid, _| !matches_cluster(cid));
         removed
     }
 
@@ -290,18 +292,20 @@ impl ClusterBlackboard {
 
     pub fn cleanup_cluster(&self, cluster_id: &str) -> usize {
         let mut removed = 0usize;
+        let sub_prefix = format!("{cluster_id}:");
+        let matches_cluster = |cid: &str| cid == cluster_id || cid.starts_with(&sub_prefix);
         {
             let lock = self.cluster_lock(cluster_id);
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(records) = self.store.list_module_records_with_prefix::<BlackboardEntry>(KIND_CLUSTER_BLACKBOARD, &format!("{cluster_id}:")) {
-                for entry in records.into_iter().filter(|e| e.cluster_id == cluster_id) {
-                    if self.store.delete_module_record(KIND_CLUSTER_BLACKBOARD, &Self::record_id(cluster_id, &entry.key)).unwrap_or(false) {
+            if let Ok(records) = self.store.list_module_records_with_prefix::<BlackboardEntry>(KIND_CLUSTER_BLACKBOARD, &sub_prefix) {
+                for entry in records.into_iter().filter(|e| matches_cluster(&e.cluster_id)) {
+                    if self.store.delete_module_record(KIND_CLUSTER_BLACKBOARD, &Self::record_id(&entry.cluster_id, &entry.key)).unwrap_or(false) {
                         removed += 1;
                     }
                 }
             }
         }
-        self.cluster_locks.lock().unwrap_or_else(|e| e.into_inner()).remove(cluster_id);
+        self.cluster_locks.lock().unwrap_or_else(|e| e.into_inner()).retain(|cid, _| !matches_cluster(cid));
         removed
     }
 
