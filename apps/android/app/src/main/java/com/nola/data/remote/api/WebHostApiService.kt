@@ -95,8 +95,6 @@ private val GENERATIVE_UI_PATHS: Map<String, String> = mapOf(
     "queued-input/cancel" to "cancel",
 )
 
-internal val GENERATIVE_UI_OPERATIONS: Set<String> = GENERATIVE_UI_PATHS.keys
-
 @Singleton
 class WebHostApiService @Inject constructor(
     private val httpClient: HttpClient,
@@ -805,11 +803,6 @@ class WebHostApiService @Inject constructor(
 
     suspend fun permissionConfiguration(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
         postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(extractConversationId(request))}/configuration", request, pinnedCertificateSha256)
-
-    suspend fun auxiliaryCommand(hostBaseUrl: String, token: String, action: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject {
-        require(action in setOf("prepare", "admit", "invoke", "inspect", "cancel"))
-        return postV2Json(hostBaseUrl, token, "auxiliary/$action", request, pinnedCertificateSha256)
-    }
 
     suspend fun agentRoomCommand(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
         postV2Json(hostBaseUrl, token, "agent-rooms", request, pinnedCertificateSha256)

@@ -95,8 +95,6 @@
     <string name="chat_empty_mode_cloud">Usando o modelo em nuvem selecionado para conversa e análise.</string>
     <string name="chat_attachment_partial_failure">Não foi possível importar %1$d arquivos selecionados. Os outros arquivos estão prontos.</string>
     <string name="chat_add_model_cta">Adicionar um modelo</string>
-    <string name="chat_placeholder_ready">A Nola está pronta. Configure um endpoint de LLM em Modelos para começar a conversar.</string>
-    <string name="chat_placeholder_configure_model">Configure um endpoint de LLM em Modelos para ativar o chat.</string>
     <string name="chat_thinking">Raciocínio</string>
     <string name="chat_attachment_default_name">Anexo</string>
     <string name="chat_attachment_importing">Importando anexos…</string>
@@ -119,7 +117,6 @@
     <string name="chat_conversation_limits_hint">Deixe um campo vazio para herdar o padrão deste modelo. As alterações se aplicam apenas a esta conversa.</string>
     <string name="chat_model_output">Modelo e saída</string>
     <string name="chat_tokens_format">%1$d tokens</string>
-    <string name="chat_stream_output">Transmitir saída</string>
     <string name="chat_execution_host_footer">Quando conectado a um Web Host, o Android é a superfície de entrada e confirmação. O Agente pode usar arquivos no host, grep, bash, Chrome real e ferramentas de uso do computador na área de trabalho; capturas de tela, mouse, teclado, área de transferência, login, OAuth, alterações de credenciais, alterações de autorização ou exclusões exigem confirmação.</string>
     <string name="chat_steps_count">%1$d etapas</string>
     <string name="chat_auto_compact_trigger">Gatilho de compactação automática</string>
@@ -265,11 +262,8 @@
     <string name="models_compact_threshold">Limite de compactação</string>
     <string name="models_compact_threshold_hint">Opcional (1.024–4.000.000 tokens; em branco = Automático 85%)</string>
     <string name="models_compact_threshold_placeholder">Auto (85%)</string>
-    <string name="models_show_thinking">Mostrar pensamento</string>
-    <string name="models_show_thinking_desc">Mostrar resumos de raciocínio disponíveis. Isso não altera o esforço de raciocínio.</string>
     <string name="models_custom_system_prompt">Prompt de sistema personalizado</string>
     <string name="models_save_parameters">Salvar parâmetros</string>
-    <string name="models_error_configure_endpoint_before_cloud">Configure um endpoint compatível com OpenAI antes de selecionar um modelo na nuvem</string>
     <string name="models_error_web_host_config_required">Insira o URL do Host e o Token de Acesso antes de conectar o Host Web</string>
     <string name="models_test_failed_format">Falhou: %1$s</string>
     <string name="models_local_unsupported_device">Este dispositivo não consegue executar modelos por conta própria. Escolha outro modelo.</string>
@@ -1222,7 +1216,6 @@
     <string name="chat_artifact_text_truncated">\\n\\n… [truncado em 128 KB]</string>
     <string name="custom_tools_invalid_json_schema">Esquema JSON inválido</string>
     <string name="chat_draft_missing_attachments">Alguns anexos não puderam ser restaurados. Anexe-os novamente.</string>
-    <string name="models_saved_not_published">O modelo salvo não foi publicado</string>
     <string name="chat_attachment_image_decode_failed">O anexo está declarado ou nomeado como imagem, mas seu conteúdo não pode ser decodificado</string>
     <string name="chat_attachment_image_invalid_media_type">A normalização da imagem retornou um tipo de mídia que não é imagem</string>
     <string name="chat_attachment_image_empty_data">A normalização da imagem não retornou dados</string>
@@ -1373,6 +1366,7 @@
     <string name="models_web_host_clear_link">Limpar link</string>
     <string name="models_presets_unavailable">A lista de provedores está indisponível. Você pode inserir o endereço manualmente.</string>
     <string name="models_key_needed">Insira a chave de API do seu provedor para ver os modelos disponíveis.</string>
+    <string name="models_key_missing">A chave deste modelo não está mais neste telefone. Edite o modelo e insira a chave novamente.</string>
     <string name="models_suggested_choices">Modelos sugeridos</string>
     <string name="activity_view_automations">Ver automações</string>
     <string name="activity_guide_detail">Quando uma tarefa começar, você poderá acompanhar o progresso, responder a solicitações e ver os resultados aqui.</string>

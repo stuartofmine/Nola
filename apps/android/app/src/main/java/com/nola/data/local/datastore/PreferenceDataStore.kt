@@ -46,7 +46,6 @@ class PreferenceDataStore @Inject constructor(
         private val KEY_HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
         private val KEY_ONBOARDING_RUNTIME_CHOICE = stringPreferencesKey("onboarding_runtime_choice")
         private val KEY_ONBOARDING_PLANNED_SOURCES = stringPreferencesKey("onboarding_planned_sources")
-        private val KEY_BACKEND_BASE_URL = stringPreferencesKey("backend_base_url")
         private val KEY_WEB_HOST_BASE_URL = stringPreferencesKey("web_host_base_url")
         private val KEY_WEB_HOST_ID = stringPreferencesKey("web_host_id")
         private val KEY_WEB_HOST_CERTIFICATE_SHA256 = stringPreferencesKey("web_host_certificate_sha256")
@@ -118,8 +117,6 @@ class PreferenceDataStore @Inject constructor(
     }
 
     val hasCompletedOnboarding: Flow<Boolean> = prefFlow(KEY_HAS_COMPLETED_ONBOARDING, false)
-    val backendBaseUrl: Flow<String> = prefFlow(KEY_BACKEND_BASE_URL, "")
-    val backendAccessToken: Flow<String> = store.data.map { secureTokenStore.readBackendAccessToken() ?: "" }
     val webHostBaseUrl: Flow<String> = prefFlow(KEY_WEB_HOST_BASE_URL, "")
     val webHostToken: Flow<String> = store.data.map { secureTokenStore.readWebHostToken() ?: "" }
     val webHostIdentity: Flow<String> = prefFlow(KEY_WEB_HOST_ID, "")

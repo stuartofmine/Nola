@@ -7,10 +7,9 @@ import com.nola.data.repository.ModelRepository
 import com.nola.data.repository.ScheduledActionRepository
 import com.nola.util.DiagnosticLog
 import com.nola.domain.model.*
-import com.nola.llm.ModelService
+import com.nola.llm.ActiveModel
 import com.nola.llm.local.DeviceModelStore
 import com.nola.llm.provider.LocalLlamaProvider
-import com.nola.llm.provider.OpenAiProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -21,12 +20,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 
+/**
+ * The model of one turn. For a model that runs on this phone also how to ask exactly this one,
+ * whatever is loaded meanwhile.
+ */
+class AndroidTurnModel internal constructor(
+    val model: ModelInfo, internal val route: JsonObject, internal val answer: (suspend (ModelInput) -> String)? = null,
+)
+
 data class AndroidAgentTurnRequest(
-    val model: AndroidTurnModelSnapshot, val sessionId: String, val input: String,
+    val model: AndroidTurnModel, val sessionId: String, val input: String,
     val inputOrigin: DeviceAgentInputOrigin = DeviceAgentInputOrigin.INTERACTIVE_USER,
     /** Text that only this run gets, for example a page that its schedule reads. */
     val reference: String? = null,
-    val enableThinking: Boolean? = null,
     val attachments: List<ModelAttachment> = emptyList(), val canonicalTurn: AndroidCanonicalTurnDescriptor,
     val planMode: Boolean? = null,
     val goalInstruction: JsonObject? = null,
@@ -51,9 +57,9 @@ private const val FOLLOW_INTERVAL_MS = 120L
 
 @Singleton
 class AndroidAgentTurnService @Inject constructor(
-    private val modelService: ModelService, private val modelRepository: ModelRepository,
+    private val activeModel: ActiveModel, private val modelRepository: ModelRepository,
     private val modelParametersStore: ModelParametersStore, private val preferences: PreferenceDataStore,
-    private val openAiProvider: OpenAiProvider, private val localLlamaProvider: LocalLlamaProvider,
+    private val localLlamaProvider: LocalLlamaProvider,
     private val deviceModelStore: DeviceModelStore,
     internal val dataTools: AndroidConversationDataTools,
     private val applicationRuntime: AndroidApplicationRuntime, private val automations: ScheduledActionRepository,
@@ -73,12 +79,10 @@ class AndroidAgentTurnService @Inject constructor(
 
     suspend fun start(request: AndroidAgentTurnRequest): AndroidAgentTurnHandle {
         check(CoreAgentTurnClient.isAvailable) { "Rust Core agent turn runtime is unavailable" }
-        val model = request.model
         if (request.canonicalTurn.mainExpertSelection != null) require(localMainContext(request.canonicalTurn.conversationId))
         val planMode = request.planMode ?: runCatching { applicationRuntime.conversationRuntimeSnapshot(request.canonicalTurn.conversationId).control.planMode }.getOrDefault(false)
         val started = AndroidCoreAgentTurnRunner.startTurn(
-            permissionBroker, dataTools, applicationRuntime, hostExecutor, request, model,
-            request.enableThinking ?: model.parameters.enableThinking, planMode,
+            permissionBroker, dataTools, applicationRuntime, hostExecutor, request, planMode,
         )
         return AndroidAgentTurnHandle(
             request.canonicalTurn.conversationId,
@@ -131,38 +135,27 @@ class AndroidAgentTurnService @Inject constructor(
         return AndroidAgentTurnHandle(turn.conversationId, events, stopped)
     }
 
-    suspend fun captureModel(model: ModelInfo, parameters: ModelParameters): AndroidTurnModelSnapshot = when (model.source) {
-        ModelInfo.ModelSource.Cloud -> {
-            val current = model.profileId?.let { pid ->
-                modelRepository.listConfiguredModels().firstOrNull { it.profileId == pid && it.id == model.id }
-                    ?: error("The selected cloud model profile is no longer available")
-            } ?: model
-            cloudTurnModelSnapshot(current, parameters, checkNotNull(modelRepository.getApiModelConfigFor(current, parameters)) {
-                "The selected cloud model is not available on the configured endpoint"
-            }, openAiProvider)
-        }
+    suspend fun captureModel(model: ModelInfo, parameters: ModelParameters): AndroidTurnModel = when (model.source) {
+        ModelInfo.ModelSource.Cloud -> AndroidTurnModel(model, modelRepository.modelRoute(model))
         ModelInfo.ModelSource.Local -> {
             val l = localLlamaProvider.parameters
             check(localLlamaProvider.activeModel?.id == model.id && l.temperature == parameters.temperature && l.topP == parameters.topP &&
                 l.topK == parameters.topK && l.maxContextTokens == parameters.maxContextTokens && l.maxCompletionTokens == parameters.maxCompletionTokens) {
                 "The selected on-device model or parameters are no longer loaded. Load this model before sending."
             }
-            AndroidTurnModelSnapshot(model, parameters, localLlamaProvider.clientForTurn(model.id, l), androidNativeModelRoute(model.id))
+            AndroidTurnModel(model, buildJsonObject {
+                put("mode", "local_host"); put("model", model.id.ifBlank { "local-device" })
+                put("context_window", l.maxContextTokens); put("max_output_tokens", l.maxCompletionTokens)
+            }) { input -> localLlamaProvider.answer(input, model.id, l) }
         }
         ModelInfo.ModelSource.WebHost -> error("Web-host execution requires its own host turn route")
     }
 
-    suspend fun captureActiveModel(): AndroidTurnModelSnapshot {
-        if (modelService.isPlaceholder) {
-            val model = defaultModel.current(modelRepository.listConfiguredModels())
-                ?: error(applicationContext.getString(com.nola.R.string.automation_error_no_default_model))
-            return captureModel(model, modelParametersStore.loadParameters(checkNotNull(model.profileId)))
-        }
-        val source = when (modelService.currentModelSource) {
-            "local" -> ModelInfo.ModelSource.Local; "cloud" -> ModelInfo.ModelSource.Cloud
-            else -> error(applicationContext.getString(com.nola.R.string.automation_error_no_default_model))
-        }
-        val id = modelService.currentModelId; val pid = modelService.currentProfileId
-        return captureModel(ModelInfo(id, id, source, profileId = pid), modelParametersStore.loadParameters(pid ?: id))
+    suspend fun captureActiveModel(): AndroidTurnModel {
+        val choice = activeModel.choice
+        val model = if (choice == null) defaultModel.current(modelRepository.listConfiguredModels())
+            else modelRepository.listDirectModels().firstOrNull(choice::names)
+        checkNotNull(model) { applicationContext.getString(com.nola.R.string.automation_error_no_default_model) }
+        return captureModel(model, modelParametersStore.loadParameters(model.profileId ?: model.id))
     }
 }

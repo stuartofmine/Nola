@@ -69,8 +69,6 @@
     <string name="models_direct_verify_failed_without_tailcat">直接接続で HTTP %1$d が返されました。ホストのアドレスとアクセストークンを確認してください。ホストが Tailcat を必要とする場合は、Tailcat 対応版の Nola をインストールしてください。</string>
     <string name="chat_empty_no_models">オンラインサービスを使うか、このデバイスでモデルを実行します</string>
     <string name="chat_add_model_cta">モデルを追加</string>
-    <string name="chat_placeholder_ready">Nola の準備ができています。チャットを開始するには「モデル」で LLM エンドポイントを設定してください。</string>
-    <string name="chat_placeholder_configure_model">チャットを有効にするには「モデル」で LLM エンドポイントを設定してください。</string>
     <string name="chat_thinking">考え中</string>
     <string name="chat_attachment_default_name">添付ファイル</string>
     <string name="chat_attachment_importing">添付ファイルを読み込み中…</string>
@@ -91,7 +89,6 @@
     <string name="chat_save_failed">保存に失敗しました</string>
     <string name="chat_model_output">モデルと出力</string>
     <string name="chat_tokens_format">%1$d トークン</string>
-    <string name="chat_stream_output">ストリーム出力</string>
     <string name="chat_execution_host_footer">Web Host に接続している場合、Android は入力と確認の画面です。Agent はホスト上でファイル、grep、bash、実際の Chrome、デスクトップ computer-use ツールを使用できます。スクリーンショット、マウス、キーボード、クリップボード、ログイン、OAuth、認証情報変更、権限変更、削除には確認が必要です。</string>
     <string name="chat_steps_count">%1$d ステップ</string>
     <string name="chat_auto_compact_trigger">自動圧縮しきい値</string>
@@ -214,11 +211,8 @@
     <string name="models_compact_threshold">圧縮コンテキストしきい値</string>
     <string name="models_compact_threshold_hint">任意（1,024〜4,000,000 トークン、空欄 = 自動 85%）</string>
     <string name="models_compact_threshold_placeholder">自動 (85%)</string>
-    <string name="models_show_thinking">思考を表示</string>
-    <string name="models_show_thinking_desc">利用可能な推論の要約を表示します。推論の強度は変わりません。</string>
     <string name="models_custom_system_prompt">カスタムシステムプロンプト</string>
     <string name="models_save_parameters">パラメータを保存</string>
-    <string name="models_error_configure_endpoint_before_cloud">クラウドモデルを選択する前に OpenAI 互換エンドポイントを設定してください</string>
     <string name="models_error_web_host_config_required">Web Host に接続する前にホスト URL とアクセストークンを入力してください</string>
     <string name="models_test_failed_format">失敗：%1$s</string>
     <string name="models_local_unsupported_device">このデバイスではモデルを実行できません。別のモデルを選んでください。</string>
@@ -1236,7 +1230,6 @@
     <string name="chat_artifact_text_truncated">\n\n… [128 KB で省略]</string>
     <string name="custom_tools_invalid_json_schema">無効な JSON スキーマです</string>
     <string name="chat_draft_missing_attachments">一部の添付ファイルを復元できませんでした。もう一度添付してください。</string>
-    <string name="models_saved_not_published">保存されたモデルが反映されませんでした</string>
     <string name="chat_attachment_image_decode_failed">添付ファイルは画像として指定されていますが、内容をデコードできません</string>
     <string name="chat_attachment_image_invalid_media_type">画像の正規化で画像以外のメディアタイプが返されました</string>
     <string name="chat_attachment_image_empty_data">画像の正規化でデータが返されませんでした</string>
@@ -1388,6 +1381,7 @@
     <string name="models_web_host_clear_link">リンクを消去</string>
     <string name="models_presets_unavailable">プロバイダ一覧を取得できません。アドレスを直接入力できます。</string>
     <string name="models_key_needed">プロバイダの API キーを入力すると、利用できるモデルを確認できます。</string>
+    <string name="models_key_missing">このモデルのキーはこのスマートフォンにありません。モデルを編集して、キーをもう一度入力してください。</string>
     <string name="models_suggested_choices">おすすめのモデル</string>
     <string name="activity_view_automations">自動化を見る</string>
     <string name="activity_guide_detail">タスクが始まると、ここで進捗や結果を確認し、リクエストに対応できます。</string>

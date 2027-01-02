@@ -95,8 +95,6 @@
     <string name="chat_empty_mode_cloud">استخدام النموذج السحابي المحدد للمحادثة والتحليل.</string>
     <string name="chat_attachment_partial_failure">تعذر استيراد %1$d من الملفات المحددة. الملفات الأخرى جاهزة.</string>
     <string name="chat_add_model_cta">إضافة نموذج</string>
-    <string name="chat_placeholder_ready">Nola جاهزة. قم بتهيئة نقطة نهاية LLM في النماذج لبدء الدردشة.</string>
-    <string name="chat_placeholder_configure_model">قم بإعداد نقطة نهاية LLM في «النماذج» لتفعيل المحادثة.</string>
     <string name="chat_thinking">التفكير</string>
     <string name="chat_attachment_default_name">مرفق</string>
     <string name="chat_attachment_importing">جارٍ استيراد المرفقات…</string>
@@ -119,7 +117,6 @@
     <string name="chat_conversation_limits_hint">اترك أي حقل فارغاً لوراثة القيمة الافتراضية لهذا النموذج. تسري التغييرات على هذه المحادثة فقط.</string>
     <string name="chat_model_output">النموذج والمخرجات</string>
     <string name="chat_tokens_format">%1$d رمزًا</string>
-    <string name="chat_stream_output">بث المخرجات</string>
     <string name="chat_execution_host_footer">عند الاتصال بمضيف الويب، يصبح Android واجهة الإدخال والتأكيد. يمكن للوكيل استخدام أدوات الملفات وgrep وbash وChrome الفعلي وأدوات التحكم بسطح المكتب على المضيف؛ وتتطلب لقطات الشاشة والماوس ولوحة المفاتيح والحافظة وتسجيل الدخول وOAuth وتغييرات بيانات الاعتماد وتغييرات التفويض أو الحذف تأكيدًا.</string>
     <string name="chat_steps_count">%1$d خطوات</string>
     <string name="chat_auto_compact_trigger">مشغّل الضغط التلقائي</string>
@@ -265,11 +262,8 @@
     <string name="models_compact_threshold">عتبة الضغط</string>
     <string name="models_compact_threshold_hint">اختياري (1,024–4,000,000 رمز؛ فارغ = تلقائي 85%)</string>
     <string name="models_compact_threshold_placeholder">تلقائي (85%)</string>
-    <string name="models_show_thinking">إظهار التفكير</string>
-    <string name="models_show_thinking_desc">إظهار ملخصات التفكير المتاحة. لا يغيّر هذا من مستوى جهد التفكير.</string>
     <string name="models_custom_system_prompt">موجه نظام مخصص</string>
     <string name="models_save_parameters">حفظ المعاملات</string>
-    <string name="models_error_configure_endpoint_before_cloud">قم بإعداد نقطة نهاية متوافقة مع OpenAI قبل اختيار نموذج سحابي</string>
     <string name="models_error_web_host_config_required">أدخل عنوان URL للمضيف ورمز الوصول قبل توصيل Web Host</string>
     <string name="models_test_failed_format">فشل: %1$s</string>
     <string name="models_local_unsupported_device">لا يمكن لهذا الجهاز تشغيل النماذج بنفسه. اختر نموذجًا آخر.</string>
@@ -1222,7 +1216,6 @@
     <string name="chat_artifact_text_truncated">\\n\\n… [تم الاقتطاع عند 128 KB]</string>
     <string name="custom_tools_invalid_json_schema">مخطط JSON غير صالح</string>
     <string name="chat_draft_missing_attachments">تعذّرت استعادة بعض المرفقات. يُرجى إرفاقها مجدداً.</string>
-    <string name="models_saved_not_published">لم يُنشر النموذج المحفوظ</string>
     <string name="chat_attachment_image_decode_failed">تم التصريح عن المرفق أو تسميته كصورة، لكن تعذّر فك ترميز محتواه</string>
     <string name="chat_attachment_image_invalid_media_type">أرجعت عملية تسوية الصورة نوع وسائط غير صورة</string>
     <string name="chat_attachment_image_empty_data">لم تُرجع عملية تسوية الصورة أي بيانات</string>
@@ -1373,6 +1366,7 @@
     <string name="models_web_host_clear_link">مسح الرابط</string>
     <string name="models_presets_unavailable">قائمة المزوّدين غير متاحة. يمكنك إدخال العنوان يدويًا.</string>
     <string name="models_key_needed">أدخل مفتاح API الخاص بمزوّد الخدمة لعرض النماذج المتاحة.</string>
+    <string name="models_key_missing">لم يعد مفتاح هذا النموذج موجودًا على هذا الهاتف. عدّل النموذج وأدخل المفتاح مرة أخرى.</string>
     <string name="models_suggested_choices">النماذج المقترحة</string>
     <string name="activity_view_automations">عرض الأتمتة</string>
     <string name="activity_guide_detail">بمجرد بدء المهمة، يمكنك متابعة التقدّم والرد على الطلبات ورؤية النتائج هنا.</string>

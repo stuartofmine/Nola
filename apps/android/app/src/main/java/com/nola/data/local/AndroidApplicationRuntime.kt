@@ -1,7 +1,6 @@
 package com.nola.data.local
 
 import android.content.Context
-import com.nola.R
 import com.nola.core.AgentCoreNative
 import com.nola.core.CoreAgentTurnClient
 import com.nola.core.CoreAgentTurnSession
@@ -102,12 +101,6 @@ class AndroidApplicationRuntime(
         type: String, requestId: String? = null, expectedRevision: Long? = null, block: JsonObjectBuilder.() -> Unit = {},
     ): JsonElement = submitMutation(cmd(type, block), requestId, expectedRevision)
 
-    inline fun <reified T> executeQueryDecoded(type: String, block: JsonObjectBuilder.() -> Unit = {}): T =
-        json.decodeFromJsonElement(query(type, block))
-    inline fun <reified T> executeMutationDecoded(
-        type: String, requestId: String? = null, expectedRevision: Long? = null, block: JsonObjectBuilder.() -> Unit = {},
-    ): T = json.decodeFromJsonElement(mutate(type, requestId, expectedRevision, block))
-
     private inline fun execDomain(domain: String, action: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
         exec(domain) { put("command", cmd(action, block)) }
     private inline fun mutateDomain(domain: String, action: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
@@ -159,25 +152,12 @@ class AndroidApplicationRuntime(
 
     fun startAgentTurn(input: JsonObject): CoreAgentTurnSession = rwLock.read {
         check(handle != 0L) { "Application is closed" }
-        withPlanErrors { CoreAgentTurnClient.start(handle, input) }
+        CoreAgentTurnClient.start(handle, input)
     }
 
     internal fun startModelStream(input: ByteArray): Long = rwLock.read {
         check(handle != 0L) { "Application is closed" }
-        withPlanErrors { AgentCoreNative.nativeApplicationLlmStreamStart(handle, input) }
-    }
-
-    private inline fun <T> withPlanErrors(start: () -> T): T = try {
-        start()
-    } catch (error: IllegalStateException) {
-        val message = error.message ?: throw error
-        if (!message.startsWith("chatgpt_plan route unavailable: ")) throw error
-        val resource = when (message.substringAfterLast(": ")) {
-            "chatgpt_plan_reauthorization_required", "invalid_token_response" -> R.string.models_chatgpt_expired
-            "chatgpt_model_unavailable" -> R.string.models_chatgpt_unavailable
-            else -> R.string.models_chatgpt_failed
-        }
-        throw IllegalStateException(applicationContext.getString(resource), error)
+        AgentCoreNative.nativeApplicationLlmStreamStart(handle, input)
     }
 
     private val submissionJournal = ApplicationSubmissionJournal(File(databaseFile.path + ".pending-commands.json"))
@@ -332,7 +312,6 @@ class AndroidApplicationRuntime(
     }
     fun removeQueuedMessage(conversationId: String, itemId: String): ConversationQueueResponse =
         queueAction("remove", conversationId) { put("item_id", itemId) }
-    fun popNextQueuedMessage(conversationId: String): ConversationQueueResponse = queueAction("pop", conversationId)
 
     @Serializable
     data class CoreSlashCommandResult(
@@ -1122,6 +1101,7 @@ sealed interface ConfigurationCommitResult {
 data class CanonicalConversationSummary(val id: String, val title: String, val createdAtMs: Long, val updatedAtMs: Long)
 data class CanonicalProductSetting(val key: String, val valueJson: String, val revision: Long, val updatedAtMs: Long)
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class CanonicalModelProfile(
     val id: String, @SerialName("display_name") val displayName: String, val provider: String,

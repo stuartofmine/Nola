@@ -95,8 +95,6 @@
     <string name="chat_empty_mode_cloud">बातचीत और विश्लेषण के लिए चयनित क्लाउड मॉडल का उपयोग हो रहा है।</string>
     <string name="chat_attachment_partial_failure">चयनित %1$d फ़ाइलें आयात नहीं की जा सकीं। अन्य फ़ाइलें तैयार हैं।</string>
     <string name="chat_add_model_cta">मॉडल जोड़ें</string>
-    <string name="chat_placeholder_ready">Nola तैयार है। चैटिंग शुरू करने के लिए मॉडल में एक LLM एंडपॉइंट कॉन्फ़िगर करें।</string>
-    <string name="chat_placeholder_configure_model">चैट सक्षम करने के लिए मॉडल में एक LLM एंडपॉइंट कॉन्फ़िगर करें।</string>
     <string name="chat_thinking">सोच रहा है</string>
     <string name="chat_attachment_default_name">अनुलग्नक</string>
     <string name="chat_attachment_importing">अटैचमेंट इंपोर्ट किए जा रहे हैं…</string>
@@ -119,7 +117,6 @@
     <string name="chat_conversation_limits_hint">इस मॉडल के डिफ़ॉल्ट को इनहेरिट करने के लिए फ़ील्ड खाली छोड़ दें। बदलाव केवल इस बातचीत पर लागू होंगे।</string>
     <string name="chat_model_output">मॉडल और आउटपुट</string>
     <string name="chat_tokens_format">%1$d टोकन</string>
-    <string name="chat_stream_output">आउटपुट स्ट्रीम करें</string>
     <string name="chat_execution_host_footer">Web Host से कनेक्ट होने पर, Android इनपुट और पुष्टि सतह होता है। Agent होस्ट-साइड फ़ाइल, grep, bash, वास्तविक Chrome और डेस्कटॉप कंप्यूटर-उपयोग टूल का उपयोग कर सकता है; स्क्रीनशॉट, माउस, कीबोर्ड, क्लिपबोर्ड, लॉगिन, OAuth, क्रेडेंशियल बदलाव, प्राधिकरण बदलाव या हटाने के लिए पुष्टि आवश्यक है।</string>
     <string name="chat_steps_count">%1$d चरण</string>
     <string name="chat_auto_compact_trigger">ऑटो-कॉम्पैक्ट ट्रिगर</string>
@@ -265,11 +262,8 @@
     <string name="models_compact_threshold">कॉम्पैक्शन सीमा</string>
     <string name="models_compact_threshold_hint">वैकल्पिक (1,024–4,000,000 टोकन; रिक्त = स्वतः 85%)</string>
     <string name="models_compact_threshold_placeholder">ऑटो (85%)</string>
-    <string name="models_show_thinking">विचार प्रक्रिया दिखाएं</string>
-    <string name="models_show_thinking_desc">उपलब्ध रीज़निंग सारांश दिखाएं। इससे रीज़निंग प्रयास में कोई बदलाव नहीं होता।</string>
     <string name="models_custom_system_prompt">कस्टम सिस्टम प्रॉम्प्ट</string>
     <string name="models_save_parameters">पैरामीटर सहेजें</string>
-    <string name="models_error_configure_endpoint_before_cloud">क्लाउड मॉडल चुनने से पहले OpenAI-संगत एंडपॉइंट कॉन्फ़िगर करें</string>
     <string name="models_error_web_host_config_required">Web Host कनेक्ट करने से पहले Host URL और Access Token दोनों दर्ज करें</string>
     <string name="models_test_failed_format">विफल: %1$s</string>
     <string name="models_local_unsupported_device">यह डिवाइस अपने आप मॉडल नहीं चला सकता। कोई दूसरा मॉडल चुनें।</string>
@@ -1222,7 +1216,6 @@
     <string name="chat_artifact_text_truncated">\\n\\n… [128 KB पर छोटा किया गया]</string>
     <string name="custom_tools_invalid_json_schema">अमान्य JSON स्कीमा</string>
     <string name="chat_draft_missing_attachments">कुछ अटैचमेंट पुनर्स्थापित नहीं हो सके। कृपया उन्हें फिर से संलग्न करें।</string>
-    <string name="models_saved_not_published">सहेजा गया मॉडल प्रकाशित नहीं हुआ था</string>
     <string name="chat_attachment_image_decode_failed">अनुलग्नक को छवि के रूप में घोषित या नामित किया गया है, लेकिन इसकी सामग्री डिकोड नहीं की जा सकती</string>
     <string name="chat_attachment_image_invalid_media_type">इमेज नॉर्मलाइज़ेशन ने नॉन-इमेज मीडिया प्रकार लौटाया</string>
     <string name="chat_attachment_image_empty_data">इमेज नॉर्मलाइज़ेशन ने कोई डेटा नहीं लौटाया</string>
@@ -1373,6 +1366,7 @@
     <string name="models_web_host_clear_link">लिंक साफ़ करें</string>
     <string name="models_presets_unavailable">प्रदाता सूची उपलब्ध नहीं है। आप पता मैन्युअल रूप से दर्ज कर सकते हैं।</string>
     <string name="models_key_needed">उपलब्ध मॉडल देखने के लिए अपने प्रदाता की API कुंजी दर्ज करें।</string>
+    <string name="models_key_missing">इस मॉडल की कुंजी अब इस फ़ोन पर नहीं है। मॉडल संपादित करें और कुंजी फिर से दर्ज करें।</string>
     <string name="models_suggested_choices">सुझाए गए मॉडल</string>
     <string name="activity_view_automations">ऑटोमेशन देखें</string>
     <string name="activity_guide_detail">कार्य शुरू होने के बाद, आप यहां प्रगति ट्रैक कर सकते हैं, अनुरोधों का जवाब दे सकते हैं और परिणाम देख सकते हैं।</string>

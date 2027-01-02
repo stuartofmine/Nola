@@ -110,7 +110,6 @@ object NolaColors {
     val isDark: Boolean @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val chatBackground: Color @Composable get() = MaterialTheme.colorScheme.background
     val primary: Color @Composable get() = MaterialTheme.colorScheme.primary
-    val primaryLight: Color @Composable get() = MaterialTheme.colorScheme.primaryContainer
     val accent: Color @Composable get() = MaterialTheme.colorScheme.primary
     val success: Color @Composable get() = if (isDark) Color(0xFF58C98A) else Color(0xFF166E43)
     val warning: Color @Composable get() = MaterialTheme.colorScheme.tertiary
@@ -120,18 +119,12 @@ object NolaColors {
     val inkMutedLight = Color(0xFF565660)
     val inkMutedDark = Color(0xFFA8A8B4)
     val inkMuted: Color @Composable get() = if (isDark) inkMutedDark else inkMutedLight
-    val bgLight = Color(0xFFF6F6F8)
-    val bgDark = Color(0xFF000000)
     val chrome: Color @Composable get() = if (isDark) Color(0xFF1A1A1E) else Color(0xFFEFEFF2)
     val userBubble: Color @Composable get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFFE8E8ED)
     val userBubbleBorder: Color @Composable get() = if (isDark) Color(0xFF3E3E44) else Color(0xFFE5E5EA)
     val userBubbleText: Color @Composable get() = if (isDark) Color(0xFFF5F5F7) else Color(0xFF18181B)
     val userBubbleMention: Color @Composable get() = if (isDark) Color(0xFF94C4FF) else Color(0xFF1D4ED8)
-    val surfaceElevated: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
     val rowFill: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
-    val mutedFill: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainer
-    val borderLight: Color @Composable get() = MaterialTheme.colorScheme.outlineVariant
-    val borderStrong: Color @Composable get() = MaterialTheme.colorScheme.outline
 
     val glassBrush: Brush @Composable get() = Brush.verticalGradient(listOf(glassStrongFill, glassFill))
     val glassFill: Color @Composable get() = if (isDark) Color(0xA81C1C20) else Color(0xB8FFFFFF)
@@ -143,7 +136,6 @@ object NolaColors {
     val composerDisabledFill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val segmentTrack: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.055f) else MaterialTheme.colorScheme.surfaceContainer
     val segmentSelected: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surface
-    val navSelectionPill: Color @Composable get() = if (isDark) Color(0xFF2A2A2D) else Color(0xFFE8E8ED)
     val sideNavSelectionPill: Color @Composable get() = if (isDark) Color(0xFF2A2A2D) else Color(0xFFE8E8ED)
 }
 
@@ -364,11 +356,6 @@ fun NolaCardCompact(modifier: Modifier = Modifier, content: @Composable ColumnSc
 }
 
 @Composable
-fun NolaDivider(modifier: Modifier = Modifier) {
-    HorizontalDivider(modifier.padding(vertical = NolaSpacing.md), thickness = 0.5.dp, color = NolaColors.hairlineBorder)
-}
-
-@Composable
 fun NolaBadge(text: String, icon: ImageVector? = null, tint: Color = MaterialTheme.colorScheme.primary, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
@@ -476,48 +463,6 @@ fun NolaEmptyState(icon: ImageVector, title: String, message: String? = null, mo
 }
 
 @Composable
-fun NolaStatCard(title: String, value: String, icon: ImageVector? = null, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.primary) {
-    NolaCardCompact(modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (icon != null) { NolaIconBadge(icon, tint = tint, backgroundTint = tint.copy(alpha = 0.12f)); Spacer(Modifier.width(NolaSpacing.sm)) }
-            Column {
-                Text(value, style = MaterialTheme.typography.titleLarge.tabular, fontWeight = FontWeight.Bold, color = tint)
-                Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
-fun NolaHeroCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String? = null,
-    modifier: Modifier = Modifier,
-    tint: Color = MaterialTheme.colorScheme.primary,
-    metrics: List<Pair<String, String>> = emptyList(),
-    content: @Composable (() -> Unit)? = null,
-) {
-    NolaCard(modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            NolaIconBadge(icon, size = NolaSize.iconMedium, tint = tint)
-            Spacer(Modifier.width(NolaSpacing.sm))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        if (metrics.isNotEmpty()) {
-            Spacer(Modifier.height(NolaSpacing.md))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm)) {
-                metrics.forEach { (label, value) -> NolaStatCard(label, value, modifier = Modifier.weight(1f), tint = tint) }
-            }
-        }
-        content?.invoke()
-    }
-}
-
-@Composable
 fun NolaPrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val interactionSource = remember { MutableInteractionSource() }
     Button(
@@ -555,9 +500,7 @@ object NolaDialogTokens {
     val primaryCtaContainerColor: Color @Composable get() = if (NolaColors.isDark) Color(0xFF2E2E32) else Color(0xFF18181B)
     val primaryCtaContentColor: Color @Composable get() = if (NolaColors.isDark) Color(0xFFF5F5F7) else Color(0xFFFFFFFF)
     val primaryCtaBorderColor: Color @Composable get() = if (NolaColors.isDark) Color.White.copy(alpha = 0.20f) else Color.Transparent
-    val destructiveContainerColor: Color @Composable get() = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
     val destructiveContentColor: Color @Composable get() = MaterialTheme.colorScheme.error
-    val destructiveBorderColor: Color @Composable get() = MaterialTheme.colorScheme.error.copy(alpha = 0.28f)
 }
 
 @Composable

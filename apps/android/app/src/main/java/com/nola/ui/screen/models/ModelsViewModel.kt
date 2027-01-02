@@ -34,7 +34,6 @@ import com.nola.data.remote.api.normalizeCertificateSha256
 import com.nola.data.remote.api.normalizeWebHostBaseUrl
 import com.nola.data.remote.dto.AgentSettingsResponse
 import com.nola.data.remote.dto.HostModelProfileDto
-import com.nola.data.remote.dto.MessagingStatusDto
 import com.nola.data.remote.dto.VerifiedHostTransport
 import com.nola.data.repository.ApiModelConfig
 import com.nola.data.repository.ModelConnectionInventory
@@ -46,7 +45,8 @@ import com.nola.domain.model.ModelInfo
 import com.nola.domain.model.ModelInput
 import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.ModelWireProtocol
-import com.nola.llm.ModelService
+import com.nola.llm.ActiveModel
+import com.nola.llm.askModel
 import com.nola.llm.local.DeviceModelCatalog
 import com.nola.llm.local.DeviceModelCatalogEntry
 import com.nola.llm.local.DeviceModelRecord
@@ -54,7 +54,6 @@ import com.nola.llm.local.DeviceModelStore
 import com.nola.llm.local.LocalModelDownloadSource
 import com.nola.llm.provider.LocalLlamaProvider
 import com.nola.llm.provider.LocalModelRuntimeState
-import com.nola.llm.provider.OpenAiProvider
 import com.nola.llm.provider.WebAgentProvider
 import com.nola.ui.screen.failureMessageWithDetail
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -66,6 +65,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.runningReduce
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -180,24 +181,6 @@ internal fun ModelsUiState.acceptParameterReload(
     savingParameters = false,
 )
 
-internal fun modelTestCloudConfiguration(
-    endpoint: ApiModelConfig,
-    model: ModelInfo,
-    parameters: ModelParameters,
-): OpenAiProvider.Config = OpenAiProvider.Config(
-    baseUrl = endpoint.endpoint,
-    apiKey = endpoint.apiKey,
-    model = model.id,
-    wireProtocol = endpoint.wireProtocol,
-    chatGptPlan = endpoint.chatGptPlan,
-    executionCapabilities = endpoint.chatGptPlan?.capabilities ?: model.executionCapabilities,
-    temperature = parameters.temperature,
-    topP = parameters.topP,
-    topK = parameters.topK,
-    sendTopK = false,
-    maxCompletionTokens = parameters.maxCompletionTokens,
-).withParameters(parameters).withResolvedRuntime(endpoint.resolvedRuntime)
-
 internal object ModelsSwrCache {
     @Volatile
     var snapshot: ModelsUiState? = null
@@ -221,10 +204,9 @@ internal object ModelsSwrCache {
 @HiltViewModel
 class ModelsViewModel @Inject constructor(
     private val modelRepo: ModelRepository,
-    private val modelService: ModelService,
+    private val activeModel: ActiveModel,
     private val modelParametersStore: ModelParametersStore,
     private val prefs: PreferenceDataStore,
-    private val openAiProvider: OpenAiProvider,
     private val localLlamaProvider: LocalLlamaProvider,
     private val deviceModelStore: DeviceModelStore,
     private val webAgentProvider: WebAgentProvider,
@@ -655,8 +637,8 @@ class ModelsViewModel @Inject constructor(
                     webHostModel = hostModel, webHostUrl = webHostUrl, webHostToken = webHostToken,
                     webHostCertificateSha256 = webHostCertificateSha256, savedWebHosts = roster.hosts,
                     activeWebHostId = activeHostId,
-                    selectedModelId = if (modelService.isPlaceholder) savedDefault?.selectionId else modelService.currentProfileId ?: modelService.currentModelId,
-                    selectedModelSource = if (modelService.isPlaceholder) savedDefault?.source else modelService.currentModelSource.toModelSource(),
+                    selectedModelId = activeModel.choice.let { if (it == null) savedDefault?.selectionId else it.profileId ?: it.id },
+                    selectedModelSource = activeModel.choice.let { if (it == null) savedDefault?.source else it.source },
                     hasLoaded = true,
                 )
             }
@@ -738,7 +720,7 @@ class ModelsViewModel @Inject constructor(
         ) {
             val answer = switchMutex.withLock { withContext(Dispatchers.IO) { connections.switch(command) } }
             // The model in use is the one that went off. What Core chose instead follows with the list.
-            if (!on && modelService.currentProfileId == id) { openAiProvider.config = null; modelService.usePlaceholder() }
+            if (!on && activeModel.choice?.profileId == id) activeModel.choice = null
             val words = ModelChoiceStrings(context)
             _uiState.update { state ->
                 if (state.switching[id] != on) return@update state
@@ -775,10 +757,9 @@ class ModelsViewModel @Inject constructor(
             } else requested
             when (model.source) {
                 ModelInfo.ModelSource.Cloud -> {
-                    val config = modelRepo.getApiModelConfigFor(model) ?: run {
-                        publishStatus(context.getString(R.string.models_error_configure_endpoint_before_cloud), false); return@launchCancellable
-                    }
-                    configureOpenAiProvider(config, model, "cloud")
+                    // Fails here, while the person still chooses, if its key is gone.
+                    modelRepo.modelRoute(model)
+                    activeModel.use(model)
                 }
                 ModelInfo.ModelSource.Local -> {
                     if ((localLlamaProvider.state.value as? LocalModelRuntimeState.Ready)?.modelId != model.id) {
@@ -787,7 +768,7 @@ class ModelsViewModel @Inject constructor(
                             ?: run { publishStatus(context.getString(R.string.models_error_model_unavailable), false); return@launchCancellable }
                         localLlamaProvider.start(record, modelParametersStore.loadLocalParameters(model.id, record.contextWindow))
                     }
-                    modelService.reconfigure(localLlamaProvider, model.id, "local")
+                    activeModel.use(model)
                 }
                 ModelInfo.ModelSource.WebHost -> if (!configureWebHostProvider()) {
                     publishStatus(context.getString(R.string.models_error_web_host_config_required), false); return@launchCancellable
@@ -845,26 +826,23 @@ class ModelsViewModel @Inject constructor(
             },
             onFinally = { updateIfCurrent { it.copy(modelTestRunning = false) } },
         ) {
-            val parameters = modelParametersStore.loadParameters(model.parameterProfileId)
-            val client = when (model.source) {
-                ModelInfo.ModelSource.Cloud -> {
-                    val config = modelRepo.getApiModelConfigFor(model, parameters) ?: error(context.getString(R.string.models_error_configure_endpoint_before_cloud))
-                    openAiProvider.clientForTurn(modelTestCloudConfiguration(config, model, parameters))
-                }
+            val answers = when (model.source) {
+                ModelInfo.ModelSource.Cloud -> applicationRuntime.askModel(modelRepo.modelRoute(model), prompt)
                 ModelInfo.ModelSource.Local -> {
                     if ((localLlamaProvider.state.value as? LocalModelRuntimeState.Ready)?.modelId != model.id) {
                         error(context.getString(R.string.models_inference_test_start_local))
                     }
-                    localLlamaProvider
+                    val words = modelParametersStore.loadParameters(model.parameterProfileId).customSystemPrompt
+                    localLlamaProvider.stream(ModelInput(listOf(mapOf("role" to "user", "content" to prompt)), systemPrompt = words.takeIf(String::isNotBlank)))
+                        .runningReduce(String::plus)
                 }
                 ModelInfo.ModelSource.WebHost -> return@launchCancellable
             }
-            client.generateSummaryStream(ModelInput(listOf(mapOf("role" to "user", "content" to prompt)), systemPrompt = parameters.customSystemPrompt.takeIf(String::isNotBlank)))
-                .collect { chunk ->
-                    if (chunk.isNotEmpty()) updateIfCurrent {
-                        it.copy(modelTestOutput = it.modelTestOutput + chunk, modelTestFirstTokenMs = it.modelTestFirstTokenMs ?: (SystemClock.elapsedRealtime() - startedAt))
-                    }
+            answers.filter(String::isNotEmpty).collect { answer ->
+                updateIfCurrent {
+                    it.copy(modelTestOutput = answer, modelTestFirstTokenMs = it.modelTestFirstTokenMs ?: (SystemClock.elapsedRealtime() - startedAt))
                 }
+            }
             updateIfCurrent { it.copy(modelTestTotalMs = SystemClock.elapsedRealtime() - startedAt) }
         }
     }
@@ -922,8 +900,7 @@ class ModelsViewModel @Inject constructor(
             modelInventoryJob?.cancel()
             val configuredModels = modelRepo.listSavedModels()
             _uiState.update { it.copy(configuredApiModels = configuredModels) }
-            val resolved = requireNotNull(modelRepo.getApiModelConfigFor(configured)) { context.getString(R.string.models_saved_not_published) }
-            configureOpenAiProvider(resolved, configured, "cloud")
+            activeModel.use(configured)
             defaultModel.choose(configured)
             _uiState.update {
                 it.copy(
@@ -944,9 +921,6 @@ class ModelsViewModel @Inject constructor(
             modelRepo.updateModelExecutionCapabilities(model, capabilities)
             val refreshed = modelRepo.listSavedModels()
             _uiState.update { it.copy(configuredApiModels = refreshed) }
-            if (model.selectionId == modelService.currentProfileId) {
-                openAiProvider.config = openAiProvider.config?.copy(executionCapabilities = capabilities)
-            }
             onResult(null)
         }
     }
@@ -961,7 +935,7 @@ class ModelsViewModel @Inject constructor(
             onFinally = { if (activationGeneration == generation) _uiState.update { it.copy(activatingModelId = null, activatingModelSource = null) } },
         ) {
             localLlamaProvider.start(record, modelParametersStore.loadLocalParameters(model.id, record.contextWindow))
-            modelService.reconfigure(localLlamaProvider, model.id, "local")
+            activeModel.use(model)
             defaultModel.choose(model)
             _uiState.update {
                 it.copy(
@@ -995,7 +969,7 @@ class ModelsViewModel @Inject constructor(
         viewModelScope.launch {
             localLlamaProvider.stopAsync()
             if (_uiState.value.selectedModelSource == ModelInfo.ModelSource.Local) {
-                modelService.usePlaceholder()
+                activeModel.choice = null
                 defaultModel.forget(ModelInfo.ModelSource.Local)
                 _uiState.update { it.copy(selectedModelId = null, selectedModelSource = null) }
                 loadModels(silent = true)
@@ -1015,7 +989,7 @@ class ModelsViewModel @Inject constructor(
             modelInventoryJob?.cancel()
             val configuredModels = modelRepo.listSavedModels()
             val wasSelected = _uiState.value.selectedModelId == model.selectionId && _uiState.value.selectedModelSource == ModelInfo.ModelSource.Cloud
-            if (wasSelected) { openAiProvider.config = null; modelService.usePlaceholder(); defaultModel.forget(ModelInfo.ModelSource.Cloud) }
+            if (wasSelected) { activeModel.choice = null; defaultModel.forget(ModelInfo.ModelSource.Cloud) }
             _uiState.update {
                 it.copy(
                     configuredApiModels = configuredModels,
@@ -1039,7 +1013,7 @@ class ModelsViewModel @Inject constructor(
             deviceModelStore.delete(model.id, _uiState.value.runningLocalModelId)
             val matchesDefault = defaultModel.current(listOf(model)) != null
             val wasSelected = _uiState.value.selectedModelId == model.selectionId && _uiState.value.selectedModelSource == ModelInfo.ModelSource.Local
-            if (wasSelected) modelService.usePlaceholder()
+            if (wasSelected) activeModel.choice = null
             if (wasSelected || matchesDefault) defaultModel.forget(ModelInfo.ModelSource.Local)
             withContext(Dispatchers.IO) { applicationRuntime.deleteModelProfile(model.profileId ?: model.id, System.currentTimeMillis()) }
             loadModels()
@@ -1072,7 +1046,7 @@ class ModelsViewModel @Inject constructor(
         modelInventoryJob?.cancel()
         subagentRoutingGeneration++
         val wasSelected = _uiState.value.selectedModelSource == ModelInfo.ModelSource.WebHost
-        if (modelService.currentModelSource == "web-host") modelService.usePlaceholder()
+        activeModel.forgetHost()
         webAgentProvider.config = null
         invalidateWorkspace()
         _uiState.update {
@@ -1109,7 +1083,7 @@ class ModelsViewModel @Inject constructor(
                 publishStatus(context.getString(R.string.host_roster_switch_failed), false); return@launchCancellable
             }
             webAgentProvider.config = null
-            if (modelService.currentModelSource == "web-host") configureWebHostProvider()
+            if (activeModel.choice?.source == ModelInfo.ModelSource.WebHost) configureWebHostProvider()
             val saved = prefs.listSavedWebHosts()
             val targetName = saved.firstOrNull { it.id == hostId && it.identity == switched.identity }?.computerName
                 ?: context.getString(R.string.models_web_host)
@@ -1347,7 +1321,7 @@ class ModelsViewModel @Inject constructor(
                 webAgentProvider.config = previous.copy(token = saved.token)
             } else {
                 webAgentProvider.config = null
-                if (modelService.currentModelSource == "web-host") modelService.usePlaceholder()
+                activeModel.forgetHost()
             }
             val profiles = roster.hosts
             val hostDisplay = profiles.firstOrNull { it.id == savedId && it.identity == identity }?.computerName
@@ -1462,11 +1436,7 @@ class ModelsViewModel @Inject constructor(
             _uiState.update { it.copy(parameters = params) }
             closeParameters()
             when (target.source) {
-                ModelInfo.ModelSource.Cloud -> {
-                    if (target.id == modelService.currentModelId && target.profileId == modelService.currentProfileId) {
-                        openAiProvider.config = openAiProvider.config?.withParameters(params)
-                    }
-                }
+                ModelInfo.ModelSource.Cloud -> Unit
                 ModelInfo.ModelSource.Local -> {
                     if (_uiState.value.runningLocalModelId == target.id) {
                         val record = installedLocalRecords.firstOrNull { it.id == target.id } ?: return@launch
@@ -1481,30 +1451,17 @@ class ModelsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun configureOpenAiProvider(config: ApiModelConfig, model: ModelInfo, source: String) {
-        val params = modelParametersStore.loadParameters(model.parameterProfileId)
-        openAiProvider.config = modelTestCloudConfiguration(config, model, params)
-        modelService.reconfigure(openAiProvider, model.id, source, model.profileId)
-    }
-
     private suspend fun configureWebHostProvider(): Boolean {
         val host = prefs.pairedWebHost() ?: return false
         webAgentProvider.config = WebAgentProvider.Config(
             hostBaseUrl = host.address, token = host.token, maxIterations = 0,
             expectedHostId = host.identity, clientId = prefs.getOrCreateClientUuid(), pinnedCertificateSha256 = host.pin,
         )
-        modelService.reconfigure(webAgentProvider, "web-host", "web-host")
+        activeModel.choice = ActiveModel.Choice(ModelInfo.ModelSource.WebHost, "web-host")
         return true
     }
 
     private fun publishStatus(message: String, succeeded: Boolean) {
         _uiState.update { it.copy(connectionTestResult = message, connectionTestSucceeded = succeeded) }
-    }
-
-    private fun String.toModelSource(): ModelInfo.ModelSource? = when (this) {
-        "local" -> ModelInfo.ModelSource.Local
-        "cloud" -> ModelInfo.ModelSource.Cloud
-        "web-host" -> ModelInfo.ModelSource.WebHost
-        else -> null
     }
 }

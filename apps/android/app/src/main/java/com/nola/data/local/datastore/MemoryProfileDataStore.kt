@@ -38,7 +38,6 @@ class MemoryProfileDataStore @Inject constructor(
         combine(revision, coreChanges) { own, core -> own to core }.map { block() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     companion object {
-        private const val MEMORY_ENABLED_SETTING_KEY = "assistant.memory.enabled"
         private const val UPLOADED_DOCUMENTS_SETTING_KEY = "assistant.uploaded_documents"
         private const val RESOURCE_PRINCIPAL_SETTING_KEY = "assistant.resource_principal_id"
         private const val CHAT_PREFERENCES_SETTING_KEY = "chat.preferences"
@@ -62,56 +61,24 @@ class MemoryProfileDataStore @Inject constructor(
         )
     }
 
-    val agentLlmEndpoint: Flow<String> = revisionFlow { modelConfiguration.load()?.endpoint.orEmpty() }
-    val agentLlmApiKey: Flow<String> = revisionFlow {
-        runCatching { configuredApiModelProfiles().let { all -> all.firstOrNull { it.selected } ?: all.firstOrNull() }?.let(::readConfiguredProfileApiKey).orEmpty() }.getOrDefault("")
-    }
-    val agentLlmModel: Flow<String> = revisionFlow { modelConfiguration.load()?.model.orEmpty() }
-    fun agentLlmConfiguration(): AndroidModelConfiguration.Snapshot? = modelConfiguration.load()
     fun configuredApiModelProfiles(): List<CanonicalModelProfile> = modelConfiguration.configuredProfiles()
     fun savedApiModelProfiles(): List<CanonicalModelProfile> = modelConfiguration.savedProfiles()
-
-    internal fun chatGptRoute(profile: CanonicalModelProfile, resolved: JsonObject) =
-        modelConfiguration.planRoute(profile, resolved)
 
     suspend fun updateModelExecutionCapabilities(profileId: String, expectedRevision: Long, capabilities: ModelExecutionCapabilities) = withContext(Dispatchers.IO) {
         modelConfiguration.updateExecutionCapabilities(profileId, expectedRevision, capabilities); bumpRevision()
     }
 
-    fun resolveApiProfile(profile: CanonicalModelProfile, parameters: ModelParameters? = null): Pair<JsonObject, String> {
-        val command = buildJsonObject {
-            put("type", "resolve_remote_model_profile"); put("profile_id", profile.id); put("expected_revision", profile.revision)
-            putJsonObject("request") {
-                val pref = parameters?.reasoningPreference
-                if (pref != null) when (pref) {
-                    "automatic" -> put("reasoning_selection", JsonNull)
-                    "concise", "balanced", "detailed" -> put("reasoning_tier", pref)
-                    else -> putJsonObject("reasoning_selection") { put("kind", "effort"); put("value", pref) }
-                } else parameters?.reasoningTier?.let { put("reasoning_tier", it) }
-            }
-        }
-        val response = try {
-            applicationRuntime.execute(command).jsonObject
-        } catch (error: AndroidApplicationRuntime.RejectedMutation) {
-            if (profile.isChatGptPlan && error.code == "model_unavailable") {
-                throw IllegalStateException(context.getString(com.nola.R.string.models_chatgpt_unavailable), error)
-            }
-            throw error
-        }
-        val ref = response.str("credential_ref")
-        val secret = if (ref != null) secureTokenStore.readModelAccountSecret(ref) ?: error("Model account credential is unavailable; reconnect this account")
-        else { check(response.bool("credential_required") == false) { "Model account needs reconnection" }; "" }
-        return response.getValue("resolved").jsonObject to secret
+    /** The key lies in this phone's own storage. No key means that Core has it, or that the model needs none. */
+    fun modelKey(profile: CanonicalModelProfile): String? {
+        val reference = json.parseToJsonElement(profile.sourceJson).jsonObject.str("credentialRef")?.takeIf(String::isNotBlank) ?: return null
+        return checkNotNull(secureTokenStore.readModelAccountSecret(reference)) { context.getString(com.nola.R.string.models_key_missing) }
     }
 
-    private fun readConfiguredProfileApiKey(profile: CanonicalModelProfile): String {
-        runCatching { return resolveApiProfile(profile).second }
-        val source = json.parseToJsonElement(profile.sourceJson).jsonObject
-        if (source.str("connectionID") != null) return ""
-        return source.str("credentialRef")?.let(secureTokenStore::readModelAccountSecret).orEmpty()
+    fun modelRoute(profile: CanonicalModelProfile): JsonObject = buildJsonObject {
+        put("profile_id", profile.id); put("profile_revision", profile.revision)
+        modelKey(profile)?.let { put("api_key", it) }
     }
 
-    val memoryEnabled: Flow<Boolean> = revisionFlow { productSetting(MEMORY_ENABLED_SETTING_KEY, true) }
     val autoCompactTriggerPercent: Flow<Int> = revisionFlow {
         val setting = applicationRuntime.productSetting(CHAT_PREFERENCES_SETTING_KEY) ?: return@revisionFlow CorePresentationPolicy.autoCompactDefault
         val prefs = json.decodeFromString<ChatPreferences>(setting.valueJson)
@@ -265,7 +232,6 @@ class MemoryProfileDataStore @Inject constructor(
         }
     }
 
-    suspend fun saveMemoryEnabled(enabled: Boolean) = withContext(Dispatchers.IO) { putProductSetting(MEMORY_ENABLED_SETTING_KEY, enabled); bumpRevision() }
     suspend fun saveAutoCompactTriggerPercent(percent: Int) = withContext(Dispatchers.IO) {
         require(percent in CorePresentationPolicy.autoCompactRange) { "Invalid auto-compact trigger percentage: $percent" }
         applicationRuntime.putProductSetting(CHAT_PREFERENCES_SETTING_KEY, json.encodeToString(ChatPreferences(autoCompactTriggerPercent = percent)), System.currentTimeMillis())

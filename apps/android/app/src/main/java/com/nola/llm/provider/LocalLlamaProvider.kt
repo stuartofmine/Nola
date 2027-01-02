@@ -8,17 +8,14 @@ import com.arm.aichat.UnsupportedArchitectureException
 import com.arm.aichat.UnsupportedDeviceException
 import com.nola.R
 import com.nola.domain.model.ModelInput
-import com.nola.domain.model.ModelOutput
 import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.providerMessages
-import com.nola.llm.LlmClient
 import com.nola.llm.local.DeviceModelRecord
 import com.nola.llm.local.DeviceModelStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +30,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -50,7 +46,7 @@ sealed interface LocalModelRuntimeState {
 class LocalLlamaProvider @Inject constructor(
     @ApplicationContext private val context: Context,
     private val modelStore: DeviceModelStore,
-) : LlmClient {
+) {
     private val engine: InferenceEngine = AiChat.getInferenceEngine(context)
     private val json = NolaJson.Strict
     private val engineOperation = Mutex()
@@ -143,9 +139,8 @@ class LocalLlamaProvider @Inject constructor(
         _state.value = LocalModelRuntimeState.Stopped
     }
 
-    override fun generateSummaryStream(input: ModelInput): Flow<String> = generateBoundStream(input, null, null)
-
-    private fun generateBoundStream(input: ModelInput, expectedModel: String?, expectedParameters: ModelParameters?): Flow<String> = flow {
+    /** Each piece of the answer. Fails if another model or other parameters than the expected ones are loaded now. */
+    fun stream(input: ModelInput, expectedModel: String? = null, expectedParameters: ModelParameters? = null): Flow<String> = flow {
         check(engineOperation.tryLock()) { "The local model is executing another operation" }
         try {
             if (expectedModel != null) check(activeModel?.id == expectedModel && parameters == expectedParameters) {
@@ -169,33 +164,8 @@ class LocalLlamaProvider @Inject constructor(
     }
 
     /** Identity is rechecked while holding the same lock as reload and generation. */
-    internal fun clientForTurn(modelId: String, parameters: ModelParameters): LlmClient = object : LlmClient {
-        override fun generateSummaryStream(input: ModelInput) = generateBoundStream(input, modelId, parameters)
-        override suspend fun generateSummary(input: ModelInput, timeout: Duration?): ModelOutput {
-            val generate: suspend () -> String = { buildString { generateSummaryStream(input).collect(::append) } }
-            return ModelOutput(text = if (timeout == null) generate() else withTimeout(timeout.inWholeMilliseconds) { generate() })
-        }
-        override suspend fun chat(message: String, systemPrompt: String?, enableThinking: Boolean, timeout: Duration?): String =
-            generateSummary(ModelInput(messages = listOf(mapOf("role" to "user", "content" to message)), systemPrompt = systemPrompt), timeout).text
-    }
-
-    override suspend fun generateSummary(input: ModelInput, timeout: Duration?): ModelOutput {
-        val generate: suspend () -> String = {
-            buildString { generateSummaryStream(input).collect(::append) }
-        }
-        val text = if (timeout != null) withTimeout(timeout.inWholeMilliseconds) { generate() } else generate()
-        return ModelOutput(text = text)
-    }
-
-    override suspend fun chat(
-        message: String,
-        systemPrompt: String?,
-        enableThinking: Boolean,
-        timeout: Duration?,
-    ): String = generateSummary(
-        ModelInput(messages = listOf(mapOf("role" to "user", "content" to message)), systemPrompt = systemPrompt),
-        timeout,
-    ).text
+    suspend fun answer(input: ModelInput, modelId: String, parameters: ModelParameters): String =
+        buildString { stream(input, modelId, parameters).collect(::append) }
 
     internal fun buildPrompt(input: ModelInput): String = buildString {
         val wire = ModelRequestPrivacy.redact(JsonObject(mapOf(

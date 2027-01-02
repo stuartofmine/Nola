@@ -63,7 +63,6 @@ import com.nola.data.health.AndroidHealthDataSource
 import com.nola.data.local.datastore.ModelParametersStore
 import com.nola.data.local.datastore.PreferenceDataStore
 import com.nola.data.local.datastore.reportedNameFor
-import com.nola.data.repository.ChatRepository
 import com.nola.data.repository.AgentTraceRepository
 import com.nola.data.repository.ConversationNotes
 import com.nola.data.repository.ConversationRepository
@@ -104,7 +103,7 @@ import com.nola.domain.model.UploadedContent
 import com.nola.domain.model.UnifiedDataSource
 import com.nola.domain.model.ANDROID_HEALTH_DATA_SOURCE_ID
 import com.nola.domain.model.UnifiedDataSourceConnectionState
-import com.nola.llm.ModelService
+import com.nola.llm.ActiveModel
 import com.nola.llm.provider.WebAgentProvider
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -162,10 +161,9 @@ internal fun conversationPermissionMode(
 @HiltViewModel
 class ChatViewModel @Inject constructor(
     private val conversationRepo: ConversationRepository,
-    private val chatRepo: ChatRepository,
     private val memoryProfileDataStore: com.nola.data.local.datastore.MemoryProfileDataStore,
     private val modelRepo: ModelRepository,
-    private val modelService: ModelService,
+    private val chosenModel: ActiveModel,
     private val deviceModelStore: com.nola.llm.local.DeviceModelStore,
     private val localLlamaProvider: LocalLlamaProvider,
     private val webAgentProvider: WebAgentProvider,
@@ -1597,7 +1595,7 @@ class ChatViewModel @Inject constructor(
         }
         launchCancellable(onError = { Log.w("ChatViewModel", "loadPreferences failed", it) }) {
             val documents = memoryProfileDataStore.documentEditor()
-            val profile = chatRepo.getMemoryProfile().copy(uploadedDocuments = documents.documents)
+            val profile = memoryProfileDataStore.getSnapshot().copy(uploadedDocuments = documents.documents)
             documentEditorSnapshot = documents; memoryEditorSnapshot = profile
             healthConnectionState = readHealthConnectionState()
             val dataSources = buildDataSources(profile.uploadedDocuments, mcpServers = profile.mcpServers, customDataSources = profile.customDataSources)
@@ -1649,8 +1647,7 @@ class ChatViewModel @Inject constructor(
                 ?: context.getString(R.string.models_web_host)
             models.add(ModelInfo("web-host", hostLabel, ModelInfo.ModelSource.WebHost))
         }
-        val activeModel = models.firstOrNull { it.id == modelService.currentModelId && it.profileId == modelService.currentProfileId && it.source == modelService.currentModelSource.toModelSource() }
-            ?: models.firstOrNull { it.source == ModelInfo.ModelSource.Local && modelService.currentProfileId == null && it.profileId == null && it.id == modelService.currentModelId }
+        val activeModel = chosenModel.choice?.let { choice -> models.firstOrNull(choice::names) }
             ?: defaultModel.current(models)
         val activeParameters = activeModel?.let { modelParamsStore.loadParameters(it.parameterProfileId) }
         val defaultHostBinding = if (activeModel?.source == ModelInfo.ModelSource.WebHost && host != null) com.nola.domain.model.ExecutionHostBinding(host.address, host.pin.takeIf(String::isNotBlank)) else null
@@ -3216,7 +3213,7 @@ class ChatViewModel @Inject constructor(
             val config = webAgentProvider.config
             if (config == null || config.expectedHostId == confirmedId && config.hostBaseUrl == host.address) {
                 webAgentProvider.config = null
-                if (modelService.currentModelSource == "web-host") modelService.usePlaceholder()
+                chosenModel.forgetHost()
             }
             if (displayedState.value.executionHostBinding == target.binding) modelSelectionGeneration++
             clearRetiredHost(host.address, host.pin, confirmedId)
@@ -3314,11 +3311,8 @@ class ChatViewModel @Inject constructor(
                     localLlamaProvider.start(record, localParams)
                     if (!current()) return@launchCancellable
                 }
-                ModelInfo.ModelSource.Cloud -> {
-                    val config = modelRepo.getApiModelConfigFor(model)
-                    if (!current()) return@launchCancellable
-                    if (config == null) { updateChat { it.copy(error = context.getString(R.string.models_error_configure_endpoint_before_cloud)) }; return@launchCancellable }
-                }
+                // Fails here, while the person still chooses, if its key is gone.
+                ModelInfo.ModelSource.Cloud -> modelRepo.modelRoute(model)
                 ModelInfo.ModelSource.WebHost -> hostConfiguration = buildHostConfig(requireNotNull(prefs.webHostConfiguration()) {
                     context.getString(R.string.chat_error_web_host_not_configured)
                 })
@@ -3683,7 +3677,7 @@ class ChatViewModel @Inject constructor(
         val owner = composerDrafts.ownerKey(displayedState.value.conversationId)
         viewModelScope.launch {
             healthConnectionState = readHealthConnectionState()
-            val profile = chatRepo.getMemoryProfile()
+            val profile = memoryProfileDataStore.getSnapshot()
             val state = displayedState.value
             if (state.pairedSourcesEnabled || (state.executionHostBinding == null && state.currentModel?.source != ModelInfo.ModelSource.WebHost)) {
                 runCancellable { conversationAccessSources(owner) }.onFailure { f ->
@@ -4636,15 +4630,7 @@ class ChatViewModel @Inject constructor(
                     check(state.conversationId == null || state.configurationRevision == conv.configurationRevision) { context.getString(R.string.chat_error_config_changed) }
                     val model = checkNotNull(conv.selectedModelInfo) { context.getString(R.string.chat_error_select_model_before_starting) }
                     check(model.source != ModelInfo.ModelSource.Local || runRegistry.acquireLocal(session)) { context.getString(R.string.chat_error_waiting_execution_resource_draft_retained) }
-                    val baseParameters = conversationRepo.modelParameters(convId, model, modelSettings(model))
-                    val liveBotEffort = if (conv.botId != null && baseParameters.reasoningPreference.isNullOrBlank()) {
-                        withContext(Dispatchers.IO) {
-                            runCatching { applicationRuntime.conversationRuntimeSnapshot(convId).control.reasoningEffort }.getOrNull()
-                        }
-                    } else null
-                    val savedParameters = if (!liveBotEffort.isNullOrBlank()) {
-                        applyRuntimeReasoningEffort(baseParameters, liveBotEffort, reasoningEfforts(model))
-                    } else baseParameters
+                    val savedParameters = conversationRepo.modelParameters(convId, model, modelSettings(model))
                     val frozenHost = if (model.source == ModelInfo.ModelSource.WebHost) resolveBoundHost(checkNotNull(conv.executionHostBinding)) else null
                     if (replacement != null) {
                         check(replacement.owner == convId && (replacement as? Replacement.Host)?.config == frozenHost) {
@@ -4820,14 +4806,14 @@ class ChatViewModel @Inject constructor(
     private suspend fun runDeviceAgentResponse(
         input: String, convId: String, state: ChatUiState,
         attachments: List<com.nola.domain.model.ModelAttachment>, canonicalTurn: AndroidCanonicalTurnDescriptor,
-        modelSnapshot: com.nola.core.AndroidTurnModelSnapshot? = null, goalInstruction: JsonObject? = null,
+        modelSnapshot: com.nola.core.AndroidTurnModel? = null, goalInstruction: JsonObject? = null,
     ) {
         executionSession.hasCommittedTerminalSeal = false
         showDeviceTurn(agentTurnService.start(AndroidAgentTurnRequest(
             model = modelSnapshot ?: agentTurnService.captureModel(
                 checkNotNull(state.currentModel) { context.getString(R.string.chat_error_select_model_before_starting) }, state.effectiveGenerationParameters),
             sessionId = convId, input = input,
-            enableThinking = state.currentParameters.enableThinking, attachments = attachments,
+            attachments = attachments,
             canonicalTurn = canonicalTurn, goalInstruction = goalInstruction,
             planMode = state.planMode,
         )), convId, canonicalTurn)
@@ -6726,10 +6712,6 @@ class ChatViewModel @Inject constructor(
         if (!current()) return
         val usage = conversationRepo.getContextUsage(convId)
         if (current()) _uiState.update { it.applyCanonicalContextUsage(usage) }
-    }
-
-    private fun String.toModelSource(): ModelInfo.ModelSource? = when (this) {
-        "local" -> ModelInfo.ModelSource.Local; "cloud" -> ModelInfo.ModelSource.Cloud; "web-host" -> ModelInfo.ModelSource.WebHost; else -> null
     }
 
     override fun onCleared() { continuity.leave(); continuity.clearQuestion(); composerDrafts.close(); runRegistry.clear(); super.onCleared() }

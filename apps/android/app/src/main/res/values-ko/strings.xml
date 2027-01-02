@@ -95,8 +95,6 @@
     <string name="chat_empty_mode_cloud">선택한 클라우드 모델을 사용하여 대화와 분석을 진행합니다.</string>
     <string name="chat_attachment_partial_failure">선택한 파일 %1$d개를 가져오지 못했습니다. 다른 파일은 준비되었습니다.</string>
     <string name="chat_add_model_cta">모델 추가</string>
-    <string name="chat_placeholder_ready">Nola가 준비되었습니다. 대화를 시작하려면 모델에서 LLM 엔드포인트를 설정하세요.</string>
-    <string name="chat_placeholder_configure_model">대화를 사용하려면 모델에서 LLM 엔드포인트를 설정하세요.</string>
     <string name="chat_thinking">사고 중</string>
     <string name="chat_attachment_default_name">첨부 파일</string>
     <string name="chat_attachment_importing">첨부 파일 가져오는 중…</string>
@@ -119,7 +117,6 @@
     <string name="chat_conversation_limits_hint">비워 두면 이 모델의 기본값을 상속합니다. 변경 사항은 현재 대화에만 적용됩니다.</string>
     <string name="chat_model_output">모델 및 출력</string>
     <string name="chat_tokens_format">%1$d 토큰</string>
-    <string name="chat_stream_output">스트리밍 출력</string>
     <string name="chat_execution_host_footer">웹 호스트에 연결하면 Android는 입력 및 확인 화면 역할을 합니다. 에이전트는 호스트의 파일, grep, bash, 실제 Chrome 및 데스크톱 computer-use 도구를 사용할 수 있으며, 스크린샷, 마우스, 키보드, 클립보드, 로그인, OAuth, 자격 증명 변경, 승인 변경 또는 삭제 작업에는 확인이 필요합니다.</string>
     <string name="chat_steps_count">%1$d단계</string>
     <string name="chat_auto_compact_trigger">자동 압축 기준</string>
@@ -265,11 +262,8 @@
     <string name="models_compact_threshold">컨텍스트 압축 임계값</string>
     <string name="models_compact_threshold_hint">선택 사항 (1,024–4,000,000 토큰, 비워두면 자동 85%)</string>
     <string name="models_compact_threshold_placeholder">자동 (85%)</string>
-    <string name="models_show_thinking">사고 과정 표시</string>
-    <string name="models_show_thinking_desc">사용 가능한 추론 요약을 표시합니다. 추론 강도는 변경되지 않습니다.</string>
     <string name="models_custom_system_prompt">사용자 지정 시스템 프롬프트</string>
     <string name="models_save_parameters">파라미터 저장</string>
-    <string name="models_error_configure_endpoint_before_cloud">클라우드 모델을 선택하기 전에 OpenAI 호환 엔드포인트를 구성하세요</string>
     <string name="models_error_web_host_config_required">웹 호스트에 연결하기 전에 호스트 URL과 액세스 토큰을 모두 입력하세요</string>
     <string name="models_test_failed_format">실패: %1$s</string>
     <string name="models_local_unsupported_device">이 기기에서는 모델을 직접 실행할 수 없습니다. 다른 모델을 선택하세요.</string>
@@ -1225,7 +1219,6 @@
     <string name="chat_artifact_text_truncated">\n\n… [128 KB에서 잘림]</string>
     <string name="custom_tools_invalid_json_schema">잘못된 JSON 스키마입니다</string>
     <string name="chat_draft_missing_attachments">일부 첨부파일을 복원할 수 없습니다. 다시 첨부해 주세요.</string>
-    <string name="models_saved_not_published">저장된 모델이 반영되지 않았습니다</string>
     <string name="chat_attachment_image_decode_failed">첨부파일이 이미지로 지정되었지만 내용을 디코딩할 수 없습니다</string>
     <string name="chat_attachment_image_invalid_media_type">이미지 정규화가 이미지가 아닌 미디어 유형을 반환했습니다</string>
     <string name="chat_attachment_image_empty_data">이미지 정규화가 데이터를 반환하지 않았습니다</string>
@@ -1377,6 +1370,7 @@
     <string name="models_web_host_clear_link">링크 지우기</string>
     <string name="models_presets_unavailable">제공업체 목록을 불러올 수 없습니다. 주소를 직접 입력할 수 있습니다.</string>
     <string name="models_key_needed">사용 가능한 모델을 보려면 제공업체의 API 키를 입력하세요.</string>
+    <string name="models_key_missing">이 모델의 키가 이 휴대전화에 없습니다. 모델을 편집하여 키를 다시 입력하세요.</string>
     <string name="models_suggested_choices">추천 모델</string>
     <string name="activity_view_automations">자동화 보기</string>
     <string name="activity_guide_detail">작업이 시작되면 여기서 진행 상황과 결과를 확인하고 요청에 응답할 수 있어요.</string>

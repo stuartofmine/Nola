@@ -1,18 +1,15 @@
 package com.nola.ui.screen.chat
 
 import androidx.activity.compose.BackHandler
-import com.nola.data.local.CorePresentationPolicy
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -26,8 +23,6 @@ import com.nola.domain.model.*
 import com.nola.domain.model.contextSize
 import com.nola.domain.model.tokenCount
 import com.nola.ui.components.*
-import com.nola.ui.theme.NolaConcepts
-import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.*
 
 
@@ -184,7 +179,6 @@ fun ChatMoreSettingsScreen(
                 ModelParametersContent(
                     modelName = selectedModel.name,
                     supportsTopK = selectedModel.source == ModelInfo.ModelSource.Local,
-                    supportsStreamOutput = selectedModel.source != ModelInfo.ModelSource.WebHost,
                     parameters = draftParameters, reasoningEfforts = reasoningEfforts,
                     saving = parameterSaving, error = parameterError, draftVersion = parameterDraftVersion,
                     dismissOnSubmit = false, showBackTopBar = true, onDirtyChange = { parameterDirty = it },

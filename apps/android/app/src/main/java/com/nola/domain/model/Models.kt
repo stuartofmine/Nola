@@ -79,14 +79,7 @@ enum class ModelWireProtocol(val wireValue: String) {
 
 @Serializable
 enum class ChatOutputTokenField {
-    @SerialName("auto") Auto, @SerialName("max_tokens") MaxTokens, @SerialName("max_completion_tokens") MaxCompletionTokens;
-
-    // Only Rust knows which limit a gateway has accepted in automatic mode.
-    val explicitKey: String? get() = when (this) {
-        Auto -> null
-        MaxTokens -> "max_tokens"
-        MaxCompletionTokens -> "max_completion_tokens"
-    }
+    @SerialName("auto") Auto, @SerialName("max_tokens") MaxTokens, @SerialName("max_completion_tokens") MaxCompletionTokens
 }
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -129,8 +122,6 @@ data class ModelParameters(
     @SerialName("compactThresholdTokens") val compactThresholdTokens: Int? = null,
     val presencePenalty: Double = 0.0, val frequencyPenalty: Double = 0.0, val repetitionPenalty: Double? = null,
     val seed: Long? = null, val stopSequences: String = "",
-    @SerialName("showThinking") val enableThinking: Boolean = true,
-    val enableRetrieval: Boolean = false, val streamOutput: Boolean = true,
     val customSystemPrompt: String = "", val reasoningTier: String? = null, val reasoningPreference: String? = null,
 )
 

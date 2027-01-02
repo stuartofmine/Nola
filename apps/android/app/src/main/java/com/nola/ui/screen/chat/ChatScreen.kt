@@ -628,7 +628,6 @@ internal fun ChatScreen(
     var v2EditTargetId by rememberSaveable(state.conversationId) { mutableStateOf<String?>(null) }
     var v2EditDraft by rememberSaveable(state.conversationId) { mutableStateOf("") }
     val v2EditTarget = v2EditTargetId?.let { id -> state.messages.firstOrNull { it.id == id } }
-    var showExecutionBackendMenu by remember { mutableStateOf(false) }
     var pairingHost by rememberSaveable(accessOwner) { mutableStateOf(false) }
     var showHostWorkspaceSheet by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     var hostSheetInitialTab by rememberSaveable(state.conversationId) { mutableIntStateOf(0) }
@@ -3344,7 +3343,6 @@ internal fun ChatTranscript(
                         isCompactingContext = isActiveResponse && state.traceProjection.phase == "compacting",
                         thinking = if (isActiveResponse) live?.thinking ?: state.thinking else historicalThinking,
                         thinkingFinished = live?.thinkingFinished ?: state.thinkingFinished,
-                        thinkingEnabled = state.currentParameters.enableThinking,
                         liveToolEvents = if (isActiveResponse) live?.activeToolEvents ?: state.toolEvents else emptyList(),
                         toolInteraction = if (isActiveResponse) state.toolInteraction else null,
                         liveAnswerSources = if (isActiveResponse) state.answerSources else emptyList(),
@@ -4510,7 +4508,6 @@ fun MessageBubble(
     modelRetry: String? = null,
     isCompactingContext: Boolean = false,
     thinking: String = "",
-    thinkingEnabled: Boolean = true,
     liveToolEvents: List<HostAgentToolEvent> = emptyList(),
     liveAnswerSources: List<AnswerSource> = emptyList(),
     taskHandles: List<AgentCoreTaskHandle> = emptyList(),
@@ -4725,7 +4722,7 @@ fun MessageBubble(
                     CanonicalActivityCards(
                         parts = activity?.parts.orEmpty(), isLive = isStreaming,
                         choices = activityChoices, onChoicesChanged = { activityChoices = it }, onReadText = onReadText,
-                        thinkingEnabled = thinkingEnabled, hasStreamingText = activity?.hasAnswer ?: (started && progress?.betweenSteps(message.text) != true),
+                        hasStreamingText = activity?.hasAnswer ?: (started && progress?.betweenSteps(message.text) != true),
                         answered = started, interaction = toolInteraction,
                         hostEvents = visibleHostToolEvents, fallbackThinking = thinking, thinkingFinished = thinkingFinished,
                         replyProgress = progress, hostPreamble = presentation.preamble,
@@ -4767,7 +4764,7 @@ fun MessageBubble(
                                     if (part is ConversationProjectionV1.Part.Historical) {
                                         HistoricalPartActions(listOf(part))
                                         if (part.projection.canonicalKind == "reasoning" && part.projection.decodedText != null) {
-                                            if (thinkingEnabled) ThinkingBlock(part.projection.decodedText.orEmpty(), finished = true)
+                                            ThinkingBlock(part.projection.decodedText.orEmpty(), finished = true)
                                         } else part.projection.timelineText?.takeIf { it.isNotBlank() }?.let { text -> StreamingText(text,
                                             isStreaming = false, modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)) }
                                     }

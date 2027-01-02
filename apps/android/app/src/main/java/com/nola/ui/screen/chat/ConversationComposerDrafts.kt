@@ -3,7 +3,6 @@ package com.nola.ui.screen.chat
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.saveable.mapSaver
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -435,26 +434,5 @@ internal class ConversationComposerDrafts(
         val owner = pickerOwner ?: return null
         pickerOwner = null
         return if (owner in retired) null else drafts[owner]
-    }
-
-    companion object {
-        // Production uses the ViewModel-owned repository. Nonpersistent/test
-        // hosts may still preserve picker ownership across recreation.
-        val Saver = mapSaver(
-            save = { store: ConversationComposerDrafts ->
-                store.drafts.mapValues { (_, draft) -> draft.previewText }
-                    .toMutableMap().also { saved ->
-                        saved["pendingOwner"] = store.pending.value
-                        store.pickerOwner?.let { saved["pickerOwner"] = it }
-                    }
-            },
-            restore = { saved -> ConversationComposerDrafts().also { store ->
-                store.pending.value = saved["pendingOwner"] as? String ?: UUID.randomUUID().toString()
-                store.pickerOwner = saved["pickerOwner"] as? String
-                saved.forEach { (key, value) ->
-                    if (key != "pickerOwner" && key != "pendingOwner") store.drafts[key] = ConversationComposerDraft().also { it.text.value = value as String }
-                }
-            } },
-        )
     }
 }

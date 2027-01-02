@@ -72,7 +72,6 @@ internal fun CanonicalActivityCards(
     choices: CanonicalActivityDisclosureChoices,
     onChoicesChanged: (CanonicalActivityDisclosureChoices) -> Unit,
     onReadText: (CanonicalPartTextSnapshot) -> Unit,
-    thinkingEnabled: Boolean = true,
     hasStreamingText: Boolean = false,
     answered: Boolean = hasStreamingText,
     interaction: ConversationProjectionV1.ActivityState? = null,
@@ -86,8 +85,8 @@ internal fun CanonicalActivityCards(
     allowWaiting: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val visible = remember(parts, thinkingEnabled) {
-        parts.filter { it !is ConversationProjectionV1.Part.Reasoning || thinkingEnabled && !it.summary.isNullOrBlank() }
+    val visible = remember(parts) {
+        parts.filter { it !is ConversationProjectionV1.Part.Reasoning || !it.summary.isNullOrBlank() }
     }
     val tools = remember(visible) {
         visible.filterIsInstance<ConversationProjectionV1.Part.Tool>().filterNot { it.isCompactionStatus() }
@@ -96,12 +95,10 @@ internal fun CanonicalActivityCards(
     val compactingNow = isLive && (compacting || visible.any {
         it is ConversationProjectionV1.Part.Tool && it.state == ConversationProjectionV1.ActivityState.Running && it.isCompactionStatus()
     } || hostEvents.any { it.hasUnfinishedStatus() && it.isCompactionStatus() })
-    val reasoning = if (thinkingEnabled) {
-        parts.lastOrNull { it is ConversationProjectionV1.Part.Reasoning } as? ConversationProjectionV1.Part.Reasoning
-    } else null
+    val reasoning = parts.lastOrNull { it is ConversationProjectionV1.Part.Reasoning } as? ConversationProjectionV1.Part.Reasoning
     // Only Core's public summary is displayable. A previous step or a
     // synthetic title must never be opened in place of a fresh summary.
-    val fallback = fallbackThinking.takeIf { thinkingEnabled && reasoning == null && it.isNotBlank() }
+    val fallback = fallbackThinking.takeIf { reasoning == null && it.isNotBlank() }
     val latestSummary = remember(reasoning, replyProgress, fallback) {
         when {
             reasoning != null -> reasoning.summary?.takeIf { it.isNotBlank() }
@@ -110,7 +107,7 @@ internal fun CanonicalActivityCards(
         }
     }
     val hasReasoning = fallback != null || visible.any { it is ConversationProjectionV1.Part.Reasoning }
-    val thinking = thinkingEnabled && when {
+    val thinking = when {
         reasoning != null -> parts.lastOrNull() === reasoning && !reasoningIsFinished(reasoning.state, isLive)
         replyProgress != null -> replyProgress.activeReasoningStartUtf16 != null
         else -> !thinkingFinished && fallback != null

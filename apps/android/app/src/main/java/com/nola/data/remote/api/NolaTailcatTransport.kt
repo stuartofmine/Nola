@@ -19,7 +19,6 @@ import io.ktor.client.plugins.plugin
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import java.io.IOException
-import java.net.ConnectException
 import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -252,8 +251,6 @@ class NolaTailcatTransport internal constructor(
         }
         pending.forEach { it.ready.cancel(); scope.launch { close(it) } }
     }
-
-    internal fun resumeForTest() { synchronized(guard) { foreground = true } }
 
     fun route(client: HttpClient): HttpClient {
         client.plugin(HttpSend).intercept { request ->

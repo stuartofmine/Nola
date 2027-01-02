@@ -72,9 +72,6 @@ private fun readParameterFields(fields: JsonObject, options: JsonObject?): Model
 
 /** Presentation is native Host guidance; numeric generation inheritance remains Core-owned. */
 internal fun applyModelPresentation(base: ModelParameters, options: JsonObject?): ModelParameters = base.copy(
-    enableThinking = options?.get("showThinking")?.jsonPrimitive?.booleanOrNull ?: base.enableThinking,
-    enableRetrieval = options?.get("enableRetrieval")?.jsonPrimitive?.booleanOrNull ?: base.enableRetrieval,
-    streamOutput = options?.get("streamOutput")?.jsonPrimitive?.booleanOrNull ?: base.streamOutput,
     customSystemPrompt = options?.get("customSystemPrompt")?.jsonPrimitive?.contentOrNull ?: base.customSystemPrompt,
 )
 
@@ -110,8 +107,6 @@ internal fun changedConversationParameters(model: ModelInfo, value: ModelParamet
 }
 
 private fun parameterPresentation(value: ModelParameters): JsonObject = buildJsonObject {
-    put("showThinking", value.enableThinking)
-    put("enableRetrieval", value.enableRetrieval); put("streamOutput", value.streamOutput)
     put("customSystemPrompt", value.customSystemPrompt)
 }
 

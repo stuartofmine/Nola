@@ -5,7 +5,6 @@ import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.journalNumber
 import com.nola.data.repository.coreModelName
 import com.nola.domain.model.*
-import com.nola.llm.LlmClient
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
@@ -68,43 +67,13 @@ internal object AndroidCoreAgentTurnRunner {
             after["identity"] == before.getValue("identity") && after.journalNumber("sequence") > before.journalNumber("sequence")
     }
 
-    fun buildRouteJson(model: AndroidTurnModelSnapshot, enableThinking: Boolean): JsonObject {
-        val cfg = model.openAiConfig ?: return buildJsonObject {
-            put("mode", "local_host"); put("model", model.model.id.ifBlank { "local-device" })
-            put("context_window", model.parameters.maxContextTokens); put("max_output_tokens", model.parameters.maxCompletionTokens)
-        }
-        val protocol = when (cfg.wireProtocol) {
-            ModelWireProtocol.Responses -> "openai_responses"; ModelWireProtocol.ChatCompletions -> "openai_chat"
-            ModelWireProtocol.Anthropic -> "anthropic"; ModelWireProtocol.Gemini -> "gemini"
-        }
-        val effort = if (enableThinking && cfg.executionCapabilities.reasoning) cfg.reasoningSelection?.str("value") ?: "medium" else null
-        return buildJsonObject {
-            put("protocol", protocol); put("endpoint", cfg.chatGptPlan?.account ?: cfg.baseUrl); put("model", cfg.model)
-            if (cfg.chatGptPlan == null) put("api_key", cfg.apiKey)
-            put("max_output_tokens", cfg.maxCompletionTokens); put("context_window", model.parameters.maxContextTokens)
-            if (cfg.executionCapabilities.samplingParameters) {
-                put("temperature", cfg.temperature.toDouble()); put("top_p", cfg.topP.toDouble()); cfg.topK?.let { put("top_k", it) }
-            }
-            effort?.takeIf(String::isNotBlank)?.let { put("reasoning_effort", it) }
-            putJsonObject("capabilities") {
-                put("toolCalls", cfg.executionCapabilities.toolCalls); put("imageInput", cfg.executionCapabilities.imageInput)
-                cfg.executionCapabilities.nativePdfInput?.let { put("nativePdfInput", it) }
-                put("imageGeneration", cfg.executionCapabilities.imageGeneration); put("videoGeneration", cfg.executionCapabilities.videoGeneration)
-                put("reasoning", cfg.executionCapabilities.reasoning)
-                put("samplingParameters", cfg.executionCapabilities.samplingParameters)
-                put("samplingRequiresNoReasoning", cfg.executionCapabilities.samplingRequiresNoReasoning)
-                cfg.executionCapabilities.chatOutputTokenField.explicitKey?.let { put("chatOutputTokenField", it) }
-                put("streamReasoning", true)
-            }
-        }
-    }
-
     fun startTurn(
         permissionBroker: AndroidAgentPermissionBroker, dataTools: AndroidConversationDataTools,
         applicationRuntime: AndroidApplicationRuntime, hostExecutor: AndroidAgentHostExecutor,
-        request: AndroidAgentTurnRequest, model: AndroidTurnModelSnapshot, enableThinking: Boolean, planMode: Boolean = false,
+        request: AndroidAgentTurnRequest, planMode: Boolean = false,
     ): CoreTurnStartResult {
         val d = request.canonicalTurn
+        val model = request.model
         val modelName = model.model.coreModelName()
         val reqJson = buildJsonObject {
             put("conversation_id", d.conversationId); put("run_id", d.submissionId)
@@ -129,12 +98,11 @@ internal object AndroidCoreAgentTurnRunner {
             if (request.inputOrigin == DeviceAgentInputOrigin.INTERACTIVE_USER) {
                 put("device_capabilities", JsonArray(AndroidAgentHostExecutor.capabilities.map(::JsonPrimitive)))
             }
-            put("stream", true); put("route", buildRouteJson(model, enableThinking))
+            put("stream", true); put("route", model.route)
         }
         val sessionRef = AtomicReference<CoreAgentTurnSession?>(null)
         val cancelledFlag = AtomicBoolean(false)
         val bridge = CoreTurnInteractionBridge()
-        val localClient: LlmClient? = if (model.openAiConfig == null) model.client else null
 
         val events = flow {
             if (cancelledFlag.get()) throw CancellationException("Turn cancelled before start")
@@ -193,7 +161,7 @@ internal object AndroidCoreAgentTurnRunner {
                                 session.respondDeviceTool(ev.requestId, result.output, result.isError)
                             } else session.respondDeviceTool(ev.requestId, buildJsonObject { put("error", "The person did not allow this") }, true, "permission_denied")
                         }
-                        is CoreAgentTurnEvent.LocalModelRequest -> if (!cancelledFlag.get()) handleLocalModelRequest(session, ev, localClient)
+                        is CoreAgentTurnEvent.LocalModelRequest -> if (!cancelledFlag.get()) handleLocalModelRequest(session, ev, model.answer)
                         is CoreAgentTurnEvent.ApprovalRequest -> {
                             check((ev.conversationId == null || ev.conversationId == d.conversationId) && (ev.runId == null || ev.runId == d.submissionId)) { permissionBroker.inactiveApprovalMessage }
                             val decision = ask(AndroidAgentPermissionRequest(
@@ -255,23 +223,21 @@ internal object AndroidCoreAgentTurnRunner {
         put("request_id", requestId); put("kind", "error"); cancelled?.let { put("cancelled", it) }; put("error", error)
     }
 
-    private suspend fun handleLocalModelRequest(session: CoreAgentTurnSession, ev: CoreAgentTurnEvent.LocalModelRequest, localClient: LlmClient?) {
-        if (localClient == null) { session.respond(localModelError(ev.requestId, "On-device local model client is unavailable")); return }
+    private suspend fun handleLocalModelRequest(session: CoreAgentTurnSession, ev: CoreAgentTurnEvent.LocalModelRequest, answer: (suspend (ModelInput) -> String)?) {
+        if (answer == null) { session.respond(localModelError(ev.requestId, "On-device local model client is unavailable")); return }
         val sysPrompt = ev.payload.str("system_prompt").orEmpty()
         val rawMsgs = ev.payload.arr("messages").orEmpty().mapNotNull { it as? JsonObject }
         val simpleMsgs = rawMsgs.mapNotNull { m ->
             val role = m.str("role") ?: return@mapNotNull null
             mapOf("role" to role, "content" to (m["content"]?.let { (it as? JsonPrimitive)?.contentOrNull ?: it.toString() }.orEmpty()))
         }
-        val lastUser = simpleMsgs.lastOrNull { it["role"] == "user" }?.get("content").orEmpty()
         try {
-            val out = localClient.generateSummary(ModelInput(
+            val text = answer(ModelInput(
                 messages = simpleMsgs, systemPrompt = sysPrompt.takeIf { it.isNotBlank() },
-                userPrefs = buildMap { if (lastUser.isNotBlank()) put("message", lastUser); if (sysPrompt.isNotBlank()) put("custom_system_prompt", sysPrompt) },
                 canonicalMessages = rawMsgs, tools = ev.payload.arr("tools")?.toList().orEmpty(),
-            ), timeout = null)
+            ))
             session.respond(buildJsonObject {
-                put("request_id", ev.requestId); put("kind", "completed"); put("content", out.text); put("reasoning", out.reasoning); put("stop_reason", out.finishReason)
+                put("request_id", ev.requestId); put("kind", "completed"); put("content", text); put("reasoning", ""); put("stop_reason", "stop")
             })
         } catch (err: CancellationException) {
             session.respond(localModelError(ev.requestId, err.message ?: "Local model cancelled", true)); throw err

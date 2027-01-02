@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performScrollToIndex
+import com.nola.llm.askModel
 import com.nola.ui.screen.chat.ChatTranscriptMessageIds
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -216,9 +217,6 @@ class RealModelE2EAndroidTest {
                 } finally { client.close() }
             }
             preferences.setOnboardingCompleted()
-            if (InstrumentationRegistry.getArguments().getString("realLlmToolCalls") == "true") {
-                preferences.setAgentModeEnabled(InstrumentationRegistry.getArguments().getString("realLlmWebAccess") != "true")
-            }
             configureRealLanModel(runtime, secureTokens, memoryProfile, preferences, activeFixture)
         }
         waitForWorkspaceReady()
@@ -760,7 +758,6 @@ class RealModelE2EAndroidTest {
         val store = MemoryProfileDataStore(app, secure, runtime)
         runBlocking {
             preferences.setOnboardingCompleted()
-            preferences.setAgentModeEnabled(true)
             configureRealLanModel(runtime, secure, store, preferences,
                 RealModelFixture("http://127.0.0.1:$port/v1", "e2e-vision-pro", "isolated", "chat_completions"))
         }
@@ -1049,7 +1046,6 @@ class RealModelE2EAndroidTest {
         val id = "81a97a1d-5267-4b34-914a-9815df9e0262"
         runBlocking {
             preferences.setOnboardingCompleted()
-            preferences.setAgentModeEnabled(true)
             configureRealLanModel(runtime, secure, store, preferences,
                 RealModelFixture("http://127.0.0.1:$port/v1", "e2e-vision-pro", "isolated", "chat_completions"))
             if (runtime.listDataSources(emptySet()).none { it.id == id }) runtime.saveDataSource(com.nola.domain.model.CustomDataSourceConfig(
@@ -1209,32 +1205,25 @@ class RealModelE2EAndroidTest {
         captureScreenshot("android-chatgpt-selected.png")
 
         val store = MemoryProfileDataStore(app, SecureTokenStore(app), runtime)
-        val repository = com.nola.data.repository.ModelRepositoryImpl(store, com.nola.llm.local.DeviceModelStore(app))
+        val repository = com.nola.data.repository.ModelRepositoryImpl(store, com.nola.llm.local.DeviceModelStore(app), app)
         val model = checkNotNull(runBlocking { com.nola.data.local.AppDefaultModel(prefs, runtime).current(repository.listConfiguredModels()) })
-        val config = checkNotNull(runBlocking { repository.getApiModelConfigFor(model) })
-        assertTrue(config.apiKey.isEmpty())
-        assertEquals(item.id, config.model)
-        assertEquals("siwc_responses", config.chatGptPlan?.protocol)
-        val snapshot = com.nola.core.cloudTurnModelSnapshot(model, com.nola.domain.model.ModelParameters(),
-            config, com.nola.llm.provider.OpenAiProvider(runtime))
-        val route = com.nola.core.AndroidCoreAgentTurnRunner.buildRouteJson(snapshot, true)
+        val route = runBlocking { repository.modelRoute(model) }
         assertFalse(route.containsKey("api_key"))
-        assertEquals(item.id, route.getValue("model").jsonPrimitive.content)
+        assertEquals(item.id, route.getValue("profile_id").jsonPrimitive.content)
         val expired = context.getString(R.string.models_chatgpt_expired)
         val startError = runCatching {
             runtime.startAgentTurn(buildJsonObject {
                 put("conversation_id", UUID.randomUUID().toString())
                 put("run_id", UUID.randomUUID().toString())
                 put("prompt", "E2E")
+                put("locale", java.util.Locale.getDefault().toLanguageTag())
                 put("route", route)
             }).close()
         }.exceptionOrNull()
         assertEquals(expired, startError?.message)
-        val streamError = runCatching { runBlocking { snapshot.client.chat("E2E", null, false, null) } }.exceptionOrNull()
+        val streamError = runCatching { runBlocking { runtime.askModel(route, "E2E").collect {} } }.exceptionOrNull()
         assertEquals(expired, streamError?.message)
         assertEquals("signed_out", runtime.chatgptPlanAction("disconnect").state)
-        val unavailable = runCatching { runBlocking { repository.getApiModelConfigFor(model) } }.exceptionOrNull()
-        assertEquals(context.getString(R.string.models_chatgpt_unavailable), unavailable?.message)
         assertNotNull(runtime.modelProfile(item.id))
     }
 
@@ -1336,7 +1325,7 @@ class RealModelE2EAndroidTest {
             val profile = store.configuredApiModelProfiles().single()
             assertEquals(model, profile.modelName)
             assertEquals(endpoint, Json.parseToJsonElement(profile.sourceJson).jsonObject.getValue("baseURL").jsonPrimitive.content)
-            assertTrue(profile.selected && store.resolveApiProfile(profile).second.isBlank())
+            assertTrue(profile.selected && store.modelKey(profile).isNullOrEmpty())
             val item = profile.toConfiguredModelInfo()
             assertEquals(item, runBlocking { com.nola.data.local.AppDefaultModel(prefs, runtime).current(listOf(item)) })
             node(MODEL_ROW_TEST_TAG_PREFIX + profile.id).performProductScrollTo().assertIsDisplayed()
@@ -1975,7 +1964,7 @@ class RealModelE2EAndroidTest {
             activity.setContent {
                 NolaTheme {
                     ConversationAccessSheet(
-                        remote = false, agentMode = true, supportsTools = true,
+                        remote = false, supportsTools = true,
                         load = {
                             if (++reads == 1) error("transient read failure")
                             emptySet()
@@ -2371,11 +2360,11 @@ class RealModelE2EAndroidTest {
         }.exceptionOrNull()
         assertTrue(stale is ModelEditConflict)
         assertTrue(runCatching { store.deleteApiModelProfile(target(updated)) }.exceptionOrNull() is ModelEditConflict)
-        assertTrue(store.resolveApiProfile(profile(first.id)).second == otherSecret)
-        assertTrue(store.resolveApiProfile(profile(shared.id)).second == secret)
+        assertTrue(store.modelKey(profile(first.id)) == otherSecret)
+        assertTrue(store.modelKey(profile(shared.id)) == secret)
         store.deleteApiModelProfile(target(profile(shared.id)))
         assertTrue(secure.readModelAccountSecret(ref(first)) == null)
-        assertTrue(store.resolveApiProfile(profile(second.id)).second == otherSecret)
+        assertTrue(store.modelKey(profile(second.id)) == otherSecret)
 
         lateinit var models: com.nola.ui.screen.models.ModelsViewModel
         lateinit var otherEditor: com.nola.ui.screen.models.ModelsViewModel
@@ -2417,9 +2406,9 @@ class RealModelE2EAndroidTest {
         assertEquals("release-checks", final.modelName)
         assertEquals(final.modelName, final.displayName)
         assertEquals("https://review.example.org/v1", Json.parseToJsonElement(final.sourceJson).jsonObject.getValue("baseURL").jsonPrimitive.content)
-        assertTrue(store.resolveApiProfile(final).second.isBlank())
+        assertTrue(store.modelKey(final).isNullOrEmpty())
         assertTrue(secure.readModelAccountSecret(ref(renamed)) == null)
-        assertTrue(store.resolveApiProfile(profile(second.id)).second == otherSecret)
+        assertTrue(store.modelKey(profile(second.id)) == otherSecret)
         waitFor("models.row." + first.id).performProductScrollTo().assertIsDisplayed()
         composeRule.mainClock.advanceTimeBy(500)
         captureScreenshot("android-model-committed.png")
@@ -2796,7 +2785,6 @@ class RealModelE2EAndroidTest {
         }
         val toggle = composeRule.onNodeWithTag("chat.tool.activity")
         val failed = composeRule.onNodeWithText(context.getString(R.string.chat_host_tool_status_failed))
-        composeRule.onNodeWithText(context.getString(R.string.chat_tool_activity_failed_format, 1)).assertDoesNotExist()
         composeRule.onNodeWithText(context.getString(R.string.chat_steps_count, 1)).assertIsDisplayed()
         failed.assertDoesNotExist()
         toggle.performProductClick()
@@ -3129,8 +3117,7 @@ class RealModelE2EAndroidTest {
         try {
             runBlocking {
                 preferences.setOnboardingCompleted()
-                preferences.setAgentModeEnabled(true)
-                configureRealLanModel(runtime, secure, store, preferences, requireNotNull(fixture))
+                    configureRealLanModel(runtime, secure, store, preferences, requireNotNull(fixture))
                 for ((id, value) in listOf(selected to code, other to excluded)) {
                     val file = context.getDatabasePath("$id.sqlite")
                     SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
@@ -3343,7 +3330,7 @@ class RealModelE2EAndroidTest {
             val session = "automation:nightly:conversation"
             runBlocking {
                 // Saving a registered source must not fetch its contents into the task prompt.
-                check(resolver.load(action, definition.spec, session, "local") == null)
+                check(resolver.load(action, definition.spec, session) == null)
                 val denied = runCatching { tools.schemas(session, "configured:not-here", automation = definition.spec) }
                 check(denied.exceptionOrNull()?.message == context.getString(R.string.scheduled_source_unavailable))
                 val offered = tools.schemas(session, "local:phone", automation = definition.spec)

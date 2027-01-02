@@ -18,15 +18,11 @@ import com.nola.data.remote.mobile_crypto.MobileCrypto
 import com.nola.data.remote.sse.SseEvent
 import com.nola.data.repository.*
 import com.nola.domain.model.*
-import com.nola.llm.LlmClient
-import com.nola.util.redactHostToolText
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.*
 import kotlinx.serialization.json.*
 import java.util.*
 import javax.inject.*
-import kotlin.time.Duration
 
 private val CONVERSATION_ID_REGEX = Regex("[a-zA-Z0-9_-]+")
 private val PERMISSION_CONFIG_KEYS = setOf("conversation_id", "configuration_revision", "permission_profile", "settings", "owner", "state", "active_run_id", "active_policy")
@@ -39,7 +35,7 @@ private val EXPERT_HISTORY_OPS = setOf("child_conversations", "child_history", "
 @Singleton
 class WebAgentProvider @Inject constructor(
     internal val webHostApi: WebHostApiService,
-) : LlmClient {
+) {
     private val uiJson = NolaJson.WireWithNulls
 
     data class Config(
@@ -56,19 +52,6 @@ class WebAgentProvider @Inject constructor(
     )
 
     var config: Config? = null
-    private var summaryHost: AuxiliaryHost? = null
-
-    suspend fun freezeSummaryModel(): WebAgentProvider {
-        val captured = checkNotNull(config).copy()
-        val host = AuxiliaryHost(webHostApi, captured.hostBaseUrl, captured.token, captured.expectedHostId, captured.pinnedCertificateSha256)
-        host.prepare()
-        return WebAgentProvider(webHostApi).apply { config = captured; summaryHost = host }
-    }
-
-    internal fun frozenSummaryClient(): Pair<LlmClient, String> {
-        val captured = checkNotNull(config).copy()
-        return WebAgentProvider(webHostApi).apply { config = captured } to captured.toString()
-    }
 
     suspend fun goalControl(request: JsonObject, configuration: Config): JsonObject {
         require(request["expected_host_id"]?.jsonPrimitive?.content == configuration.expectedHostId)
@@ -394,19 +377,6 @@ class WebAgentProvider @Inject constructor(
         }
     }
 
-    override suspend fun generateSummary(input: ModelInput, timeout: Duration?): ModelOutput {
-        val collectSummary: suspend () -> ModelOutput = {
-            summaryHost?.let { host ->
-                val messages = input.canonicalMessages
-                require(messages.isNotEmpty())
-                val result = host.invoke(UUID.randomUUID().toString(), "context_summary",
-                    buildJsonObject { put("messages", JsonArray(messages)) }, timeout?.inWholeMilliseconds ?: 60_000)
-                ModelOutput(result.getValue("content").jsonPrimitive.content)
-            } ?: ModelOutput(buildString { generateSummaryStream(input).collect(::append) }.trim())
-        }
-        return if (timeout != null) withTimeout(timeout) { collectSummary() } else collectSummary()
-    }
-
     suspend fun v2ChatHistory(
         localId: String, remoteId: String, cfg: Config, checkExists: Boolean, shown: com.nola.data.remote.api.WebHostChatHistory? = null,
     ) = webHostApi.v2ChatHistory(cfg, localId, remoteId, checkExists, shown)
@@ -494,28 +464,6 @@ class WebAgentProvider @Inject constructor(
     suspend fun v2SubmitUiInteraction(conversationId: String, interaction: JsonObject, configuration: Config? = config): JsonObject =
         withConfig(configuration) { webHostApi.v2SubmitUiInteraction(it.hostBaseUrl, it.token, conversationId, interaction, it.pinnedCertificateSha256) }
 
-    override fun generateSummaryStream(input: ModelInput): Flow<String> = flow {
-        val cfg = checkNotNull(config) { "Web Agent Host is not configured" }.copy()
-        val prompt = input.messages.lastOrNull()?.get("content")?.toString().orEmpty()
-        val conversationId = webHostApi.v2CreateConversation(cfg.hostBaseUrl, cfg.token, "Summary", cfg.pinnedCertificateSha256)
-        try {
-            var emittedAny = false
-            webHostApi.v2StreamMessage(cfg.hostBaseUrl, cfg.token, conversationId, prompt, cfg.pinnedCertificateSha256,
-                attachments = input.attachments.coreAttachments()).collect { event ->
-                when (event) {
-                    is SseEvent.V2TextDelta -> if (event.delta.isNotEmpty()) { emittedAny = true; emit(event.delta) }
-                    is SseEvent.V2TurnCompleted -> if (!emittedAny && event.finalText.isNotEmpty()) { emittedAny = true; emit(event.finalText) }
-                    is SseEvent.Error -> error(redactHostToolText(event.message))
-                    else -> Unit
-                }
-            }
-        } finally {
-            runCatching { webHostApi.v2DeleteConversation(cfg.hostBaseUrl, cfg.token, conversationId, cfg.pinnedCertificateSha256) }
-        }
-    }
-
-    override suspend fun chat(message: String, systemPrompt: String?, enableThinking: Boolean, timeout: Duration?): String =
-        generateSummary(ModelInput(listOf(mapOf("role" to "user", "content" to message)), systemPrompt = systemPrompt, userPrefs = mapOf("enable_thinking" to enableThinking.toString())), timeout).text
 }
 
 internal class HostConversationPins(

@@ -95,8 +95,6 @@
     <string name="chat_empty_mode_cloud">正在使用所选云端模型进行对话和分析。</string>
     <string name="chat_attachment_partial_failure">有 %1$d 个所选文件无法导入，其他文件已就绪。</string>
     <string name="chat_add_model_cta">添加模型</string>
-    <string name="chat_placeholder_ready">Nola 已就绪。请在“模型”中配置 LLM 端点后开始对话。</string>
-    <string name="chat_placeholder_configure_model">请在“模型”中配置 LLM 端点以启用对话。</string>
     <string name="chat_thinking">思考中</string>
     <string name="chat_attachment_default_name">附件</string>
     <string name="chat_attachment_importing">正在导入附件…</string>
@@ -117,7 +115,6 @@
     <string name="chat_save_failed">保存失败</string>
     <string name="chat_model_output">模型与输出</string>
     <string name="chat_tokens_format">%1$d 个 token</string>
-    <string name="chat_stream_output">流式输出</string>
     <string name="chat_execution_host_footer">连接 Web Host 时，安卓只是输入与确认界面。Agent 可在宿主机上使用文件、grep、bash、真 Chrome 和桌面 computer-use 工具；截图、鼠标、键盘、剪贴板、登录、OAuth、凭据、授权变更或删除等动作需要确认。</string>
     <string name="chat_steps_count">%1$d 步</string>
     <string name="chat_auto_compact_trigger">自动压缩阈值</string>
@@ -263,11 +260,8 @@
     <string name="models_compact_threshold">压缩上下文阈值</string>
     <string name="models_compact_threshold_hint">可选（1,024–4,000,000 tokens；留空默认约 85%）</string>
     <string name="models_compact_threshold_placeholder">自动（约 85%）</string>
-    <string name="models_show_thinking">显示 thinking</string>
-    <string name="models_show_thinking_desc">显示可用的推理摘要，不改变推理强度。</string>
     <string name="models_custom_system_prompt">自定义系统提示词</string>
     <string name="models_save_parameters">保存参数</string>
-    <string name="models_error_configure_endpoint_before_cloud">选择云端模型前，请先配置 OpenAI 兼容端点</string>
     <string name="models_error_web_host_config_required">连接 Web Host 前，请填写主机 URL 和访问令牌</string>
     <string name="models_test_failed_format">失败：%1$s</string>
     <string name="models_local_unsupported_device">此设备无法在本机运行模型。请选择其他模型。</string>
@@ -1234,7 +1228,6 @@
     <string name="chat_artifact_text_truncated">\n\n… [已截断至 128 KB]</string>
     <string name="custom_tools_invalid_json_schema">无效的 JSON Schema</string>
     <string name="chat_draft_missing_attachments">部分附件无法恢复，请重新添加。</string>
-    <string name="models_saved_not_published">已保存的模型未生效</string>
     <string name="chat_attachment_image_decode_failed">附件被标记或命名为图片，但无法解码其内容</string>
     <string name="chat_attachment_image_invalid_media_type">图片标准化返回了非图片媒体类型</string>
     <string name="chat_attachment_image_empty_data">图片标准化未返回有效数据</string>
@@ -1386,6 +1379,7 @@
     <string name="models_web_host_clear_link">清除链接</string>
     <string name="models_presets_unavailable">暂时无法读取服务商列表。你也可以手动填写地址。</string>
     <string name="models_key_needed">填入服务商提供的 API 密钥，就能获取可用模型。</string>
+    <string name="models_key_missing">这部手机上已没有此模型的密钥。请编辑该模型，重新填写密钥。</string>
     <string name="models_suggested_choices">常用模型</string>
     <string name="activity_view_automations">查看自动化</string>
     <string name="activity_guide_detail">任务开始后，在这里看进度、处理请求、查看结果。</string>

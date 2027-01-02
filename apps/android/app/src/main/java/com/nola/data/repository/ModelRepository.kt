@@ -1,15 +1,15 @@
 package com.nola.data.repository
 
+import android.content.Context
+import com.nola.R
 import com.nola.core.NolaJson
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.data.local.ApiModelCatalog
 import com.nola.data.local.CanonicalModelProfile
-import com.nola.data.local.ChatGptPlanRoute
 import com.nola.data.local.isChatGptPlan
 import com.nola.data.local.ModelProfileTarget
 import com.nola.data.local.ModelEditConflict
 import com.nola.domain.model.ModelInfo
-import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.ModelExecutionCapabilities
 import com.nola.domain.model.ModelWireProtocol
 import kotlinx.serialization.json.Json
@@ -18,6 +18,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,8 +33,10 @@ interface ModelRepository {
     suspend fun listConfiguredModels(): List<ModelInfo>
     /** Also the models that are turned off. */
     suspend fun listSavedModels(): List<ModelInfo>
-    suspend fun getApiModelConfig(): ApiModelConfig?
-    suspend fun getApiModelConfigFor(model: ModelInfo, parameters: ModelParameters? = null): ApiModelConfig?
+    /** What a run needs: which model, and its key if only this phone can read it. Core knows the rest. */
+    suspend fun modelRoute(model: ModelInfo): JsonObject
+    /** The saved address and key, for the form that edits them. */
+    suspend fun getApiModelConfigFor(model: ModelInfo): ApiModelConfig?
     suspend fun saveApiModelConfig(config: ApiModelConfig, catalog: ApiModelCatalog?): ModelInfo
     suspend fun updateModelExecutionCapabilities(model: ModelInfo, capabilities: ModelExecutionCapabilities)
 }
@@ -42,15 +46,14 @@ data class ApiModelConfig(
     val apiKey: String,
     val model: String,
     val wireProtocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions,
-    val resolvedRuntime: kotlinx.serialization.json.JsonObject? = null,
     val target: ModelProfileTarget? = null,
-    val chatGptPlan: ChatGptPlanRoute? = null,
 )
 
 @Singleton
 class ModelRepositoryImpl @Inject constructor(
     private val memoryProfileDataStore: MemoryProfileDataStore,
     private val deviceModelStore: com.nola.llm.local.DeviceModelStore,
+    @ApplicationContext private val context: Context,
 ) : ModelRepository {
     override suspend fun listDirectModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
         listConfiguredModels() + deviceModelStore.installedModels().map {
@@ -67,35 +70,25 @@ class ModelRepositoryImpl @Inject constructor(
         memoryProfileDataStore.savedApiModelProfiles().map(CanonicalModelProfile::toConfiguredModelInfo)
     }
 
-    override suspend fun getApiModelConfig(): ApiModelConfig? = withContext(Dispatchers.IO) {
-        val profile=memoryProfileDataStore.configuredApiModelProfiles().let {all->all.firstOrNull {it.selected} ?: all.firstOrNull()} ?: return@withContext null
-        resolve(profile)
+    /** The saved row of a model. Another device can have changed or removed it meanwhile. */
+    private fun saved(model: ModelInfo): CanonicalModelProfile? {
+        val profile = memoryProfileDataStore.configuredApiModelProfiles().singleOrNull { it.id == model.profileId && it.modelName == model.id }
+        if (profile != null && model.profileRevision != null && profile.revision != model.profileRevision) throw ModelEditConflict()
+        return profile
     }
 
-    private fun resolve(profile: CanonicalModelProfile, parameters: ModelParameters? = null): ApiModelConfig {
-        val (resolved, secret) = memoryProfileDataStore.resolveApiProfile(profile, parameters)
-        val runtime = resolved["runtime"] as? kotlinx.serialization.json.JsonObject
+    override suspend fun modelRoute(model: ModelInfo): JsonObject = withContext(Dispatchers.IO) {
+        // The list may be older than a change that says nothing about this model's identity.
+        memoryProfileDataStore.modelRoute(checkNotNull(saved(model.copy(profileRevision = null))) { context.getString(R.string.chat_model_unavailable) })
+    }
+
+    override suspend fun getApiModelConfigFor(model: ModelInfo): ApiModelConfig? = withContext(Dispatchers.IO) {
+        val profile = saved(model) ?: return@withContext null
         val source = Json.parseToJsonElement(profile.sourceJson).jsonObject
-        val wireRaw = source["wireProtocol"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "chat_completions"
-        val protocol = checkNotNull(ModelWireProtocol.fromWireValue(wireRaw)) { "Unsupported device model protocol" }
-        val endpoint = resolved["endpoint"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: source["baseURL"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val model = resolved["model"]?.jsonPrimitive?.contentOrNull
-            ?: resolved["model_name"]?.jsonPrimitive?.contentOrNull
-            ?: profile.modelName
-        val plan = memoryProfileDataStore.chatGptRoute(profile, resolved)
-        return ApiModelConfig(endpoint, secret, if (plan != null) profile.id else model, protocol, runtime,
-            ModelProfileTarget(profile.id, profile.revision), plan)
+        val protocol = ModelWireProtocol.fromWireValue(source["wireProtocol"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "chat_completions")
+        ApiModelConfig(source["baseURL"]?.jsonPrimitive?.contentOrNull.orEmpty(), memoryProfileDataStore.modelKey(profile).orEmpty(), profile.modelName,
+            checkNotNull(protocol) { "Unsupported device model protocol" }, ModelProfileTarget(profile.id, profile.revision))
     }
-
-    override suspend fun getApiModelConfigFor(model: ModelInfo, parameters: ModelParameters?): ApiModelConfig? =
-        withContext(Dispatchers.IO) {
-            val profile=memoryProfileDataStore.configuredApiModelProfiles().singleOrNull {
-                it.id==model.profileId && it.modelName==model.id
-            } ?: return@withContext null
-            if (model.profileRevision != null && profile.revision != model.profileRevision) throw ModelEditConflict()
-            resolve(profile, parameters)
-        }
 
     override suspend fun saveApiModelConfig(config: ApiModelConfig, catalog: ApiModelCatalog?): ModelInfo =
         memoryProfileDataStore.saveAgentLlmConfig(

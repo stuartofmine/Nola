@@ -97,11 +97,6 @@ internal class ApplicationSubmissionJournal(
         request
     }
 
-    fun acceptResponse(request: JsonObject, response: ByteArray?): JsonObject {
-        val receipt = ApplicationReceiptValidation.decode(request, response)
-        return acceptReceipt(request, receipt)
-    }
-
     fun acceptReceipt(request: JsonObject, receipt: JsonObject): JsonObject = transaction {
         val id = request.getValue("request_id").jsonPrimitive.content
         require(pending().singleOrNull { it["request_id"] == request["request_id"] } == request) { "Receipt has no exact pending command" }

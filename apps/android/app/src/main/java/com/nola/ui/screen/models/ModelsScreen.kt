@@ -6,7 +6,6 @@ import android.text.format.Formatter
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -63,7 +62,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -89,7 +87,7 @@ import com.nola.llm.local.DeviceModelCatalogEntry
 import com.nola.llm.local.DeviceModelFit
 import com.nola.llm.local.DeviceModelStore
 import com.nola.llm.local.LocalModelDownloadSource
-import com.nola.llm.provider.discoverRemoteModelsViaCore
+import com.nola.llm.discoverRemoteModelsViaCore
 import com.nola.ui.components.*
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.CancellationException
@@ -315,8 +313,7 @@ fun ModelsScreen(
     if (state.showParameters) {
         state.parameterTarget?.let { target ->
             ModelParametersSheet(
-                modelName = target.name, supportsTopK = target.source == ModelInfo.ModelSource.Local,
-                supportsStreamOutput = target.source != ModelInfo.ModelSource.WebHost, parameters = state.parameters,
+                modelName = target.name, supportsTopK = target.source == ModelInfo.ModelSource.Local, parameters = state.parameters,
                 reasoningEfforts = state.parameterSnapshot?.reasoningEfforts.orEmpty(), onUpdate = viewModel::updateParameters,
                 saving = state.savingParameters, error = state.parameterError, draftVersion = state.parameterEditorVersion,
                 onReload = viewModel::reloadParameters, dismissOnSubmit = false, onDismiss = viewModel::closeParameters,

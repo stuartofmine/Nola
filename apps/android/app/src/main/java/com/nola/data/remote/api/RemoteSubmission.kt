@@ -146,5 +146,3 @@ fun decodeObservedSubmissionReceipt(value: JsonObject, hostId: String, clientId:
     return receipt
 }
 
-class RemoteSubmissionUnresolved(val submission: FrozenRemoteSubmission, cause: Throwable? = null) :
-    IllegalStateException("Remote submission outcome unresolved: ${submission.identity.submissionId}", cause)

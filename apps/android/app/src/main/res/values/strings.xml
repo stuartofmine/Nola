@@ -99,8 +99,6 @@
     <string name="chat_empty_mode_cloud">Using the selected cloud model for conversation and analysis.</string>
     <string name="chat_attachment_partial_failure">%1$d selected files couldn\'t be imported. Other files are ready.</string>
     <string name="chat_add_model_cta">Add a model</string>
-    <string name="chat_placeholder_ready">Nola is ready. Configure an LLM endpoint in Models to start chatting.</string>
-    <string name="chat_placeholder_configure_model">Configure an LLM endpoint in Models to enable chat.</string>
     <string name="chat_thinking">Thinking</string>
     <string name="chat_attachment_default_name">Attachment</string>
     <string name="chat_attachment_importing">Importing attachments…</string>
@@ -123,7 +121,6 @@
     <string name="chat_conversation_limits_hint">Leave a field empty to inherit this model’s default. Changes apply only to this conversation.</string>
     <string name="chat_model_output">Model and output</string>
     <string name="chat_tokens_format">%1$d tokens</string>
-    <string name="chat_stream_output">Stream output</string>
     <string name="chat_execution_host_footer">When connected to a Web Host, Android is the input and confirmation surface. The Agent can use host-side file, grep, bash, real Chrome, and desktop computer-use tools; screenshots, mouse, keyboard, clipboard, login, OAuth, credential changes, authorization changes, or deletions require confirmation.</string>
     <string name="chat_steps_count">%1$d steps</string>
     <string name="chat_auto_compact_trigger">Auto-compact trigger</string>
@@ -272,11 +269,8 @@
     <string name="models_compact_threshold">Compaction Threshold</string>
     <string name="models_compact_threshold_hint">Optional (1,024–4,000,000 tokens; blank = Auto 85%)</string>
     <string name="models_compact_threshold_placeholder">Auto (85%)</string>
-    <string name="models_show_thinking">Show thinking</string>
-    <string name="models_show_thinking_desc">Show available reasoning summaries. This does not change reasoning effort.</string>
     <string name="models_custom_system_prompt">Custom system prompt</string>
     <string name="models_save_parameters">Save Parameters</string>
-    <string name="models_error_configure_endpoint_before_cloud">Configure an OpenAI-compatible endpoint before selecting a cloud model</string>
     <string name="models_error_web_host_config_required">Enter both Host URL and Access Token before connecting Web Host</string>
     <string name="models_test_failed_format">Failed: %1$s</string>
     <string name="models_local_unsupported_device">This device cannot run models itself. Choose another model.</string>
@@ -1245,7 +1239,6 @@
     <string name="chat_artifact_text_truncated">\n\n… [truncated at 128 KB]</string>
     <string name="custom_tools_invalid_json_schema">Invalid JSON schema</string>
     <string name="chat_draft_missing_attachments">Some attachments could not be restored. Please attach them again.</string>
-    <string name="models_saved_not_published">The saved model was not published</string>
     <string name="chat_attachment_image_decode_failed">Attachment is declared or named as an image, but its content cannot be decoded</string>
     <string name="chat_attachment_image_invalid_media_type">Image normalization returned a non-image media type</string>
     <string name="chat_attachment_image_empty_data">Image normalization returned no data</string>
@@ -1397,6 +1390,7 @@
     <string name="models_web_host_clear_link">Clear link</string>
     <string name="models_presets_unavailable">The provider list is unavailable. You can enter the address manually.</string>
     <string name="models_key_needed">Enter your provider’s API key to see available models.</string>
+    <string name="models_key_missing">The key of this model is no longer on this phone. Edit the model and enter the key again.</string>
     <string name="models_suggested_choices">Suggested models</string>
     <string name="activity_view_automations">View automations</string>
     <string name="activity_guide_detail">Once a task starts, you can track progress, respond to requests and see results here.</string>
