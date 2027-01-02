@@ -107,19 +107,12 @@ nonisolated struct AppleConversationIDCommand: Encodable {
 nonisolated struct AppleProductSettingWriteCommand: Encodable { let type, key, value_json: String; let updated_at_ms: Int64 }
 nonisolated struct AppleProductSettingKeyCommand: Encodable { let type, key: String }
 nonisolated struct ApplePutProductSettingCheckedCommand: Encodable { let type = "put_product_setting_checked"; let key, value_json: String; let expected_revision: Int64?; let updated_at_ms: Int64 }
-nonisolated struct AppleResolveSyncChangeCommand: Encodable { let type, operation_id, status: String; let remote_cursor: Int64?; let resolved_at_ms: Int64 }
-nonisolated struct AppleSyncCursorCommand: Encodable { let type, replica_id: String }
-nonisolated struct AppleSaveSyncCursorCommand: Encodable { let type, replica_id: String; let cursor, updated_at_ms: Int64 }
 nonisolated struct AppleResetModelParametersCommand: Encodable { let type = "reset_parameters"; let profile_ids: [String]; let parameters_json: String; let updated_at_ms: Int64 }
 nonisolated struct AppleDataSourceValidationSuccess: Encodable { let status = "succeeded"; let contract: [String: AppleCoreScalarJSON] }
 nonisolated struct AppleDataSourceValidationFailure: Encodable { let status = "failed"; let code, diagnostic: String }
 nonisolated struct AppleUpdateDataSourceCommand: Encodable { let type = "update_configuration"; let id: String; let expected_revision: Int64; let input: AppleCanonicalDataSourceConfigurationUpdate }
 nonisolated struct AppleRequestDataSourceValidationCommand: Encodable { let type = "request_validation"; let id: String; let expected_revision, requested_at_ms: Int64 }
 nonisolated struct AppleSetDataSourceEnabledCommand: Encodable { let type = "set_default_enabled"; let id: String; let expected_revision: Int64; let enabled: Bool; let updated_at_ms: Int64 }
-nonisolated struct AppleApplyRemoteSyncPageCommand: Encodable {
-    struct Input: Encodable { let replica_id: String; let changes: [AppleCanonicalRemoteSyncChange]; let next_cursor, applied_at_ms: Int64 }
-    let type: String; let input: Input
-}
 nonisolated struct AppleMCPWriteCommand: Encodable {
     let type, id, display_name: String; let enabled: Bool; let configuration_json: String; let expected_revision, created_at_ms, updated_at_ms: Int64?
     init(type: String, id: String, displayName: String, enabled: Bool, configurationJSON: String, expectedRevision: Int64?, createdAtMs: Int64?, updatedAtMs: Int64?) {
@@ -159,11 +152,6 @@ nonisolated extension AppleApplicationCommandExecutor {
     @discardableResult func deleteProductSetting(key: String) throws -> Bool { try executeBoolCommand(AppleProductSettingKeyCommand(type: "delete_product_setting", key: key)) }
 
     // Sync
-    func pendingSyncChanges(limit: Int = 100) throws -> [AppleCanonicalPendingSyncChange] { try executeListCommand(AppleLimitCommand(type: "pending_sync_changes", limit: max(1, limit)), wrapperKeys: ["changes", "items", "records"]) }
-    @discardableResult func resolveSyncChange(operationID: String, status: String, remoteCursor: Int64?, resolvedAtMs: Int64) throws -> Bool { try executeBoolCommand(AppleResolveSyncChangeCommand(type: "resolve_sync_change", operation_id: operationID, status: status, remote_cursor: remoteCursor, resolved_at_ms: resolvedAtMs)) }
-    func syncCursor(replicaID: String) throws -> AppleCanonicalSyncCursor? { try executeOptionalCommand(AppleSyncCursorCommand(type: "get_sync_cursor", replica_id: replicaID)) }
-    func saveSyncCursor(replicaID: String, cursor: Int64, updatedAtMs: Int64) throws -> AppleCanonicalSyncCursor { try executeCommand(AppleSaveSyncCursorCommand(type: "save_sync_cursor", replica_id: replicaID, cursor: cursor, updated_at_ms: updatedAtMs)) }
-    func applyRemoteSyncPage(replicaID: String, changes: [AppleCanonicalRemoteSyncChange], nextCursor: Int64, appliedAtMs: Int64) throws -> AppleCanonicalRemoteSyncPageResult { try executeCommand(AppleApplyRemoteSyncPageCommand(type: "apply_remote_sync_page", input: .init(replica_id: replicaID, changes: changes, next_cursor: nextCursor, applied_at_ms: appliedAtMs))) }
 
     // Models
     func upsertModelProfile(_ input: AppleCanonicalModelProfile) throws { let _: AppleCoreJSONValue? = try executeOptionalCommand(AppleDomainEnvelope.model(AppleInputCommand(type: "upsert_profile", input: input))) }

@@ -145,52 +145,6 @@ nonisolated extension ModelInfo {
     }
 }
 
-@MainActor enum IOSConversationRunConfiguration {
-    static func localProvider(
-        model: ModelInfo, parameters: ModelParameters, availableModels: [LMModel]? = nil,
-        generation: ((LocalProviderGenerationRequest) async throws -> AsyncThrowingStream<String, Error>)? = nil
-    ) throws -> LocalProvider {
-        guard model.isLocal else { throw NolaError.llm(.invalidInput(reason: "Expected a local model")) }
-        let catalogName = ModelDownloader.ModelType(rawValue: model.id)?.mlxModelName
-        guard let selected = (availableModels ?? MLXService.availableModels).first(where: {
-            $0.id == model.id || $0.name == model.id || (catalogName != nil && $0.name == catalogName)
-        }) else { throw NolaError.llm(.invalidInput(reason: "The selected local model is unavailable")) }
-        return try LocalProvider(model: selected, parameters: parameters, generation: generation)
-    }
-
-    static func directCloudProviderConfig(profile: IOSResolvedCloudRunProfile, parameters: ModelParameters) throws -> OpenAIProvider.Config {
-        let model = profile.model
-        guard !model.isLocal, !model.isWebBackend, let baseURL = model.baseURL.flatMap(URL.init(string:)) else {
-            throw NolaError.llm(.notConfigured)
-        }
-        let apiKey = model.apiKey ?? ""
-        if let plan = profile.chatGPTPlan {
-            guard plan.account == baseURL.absoluteString, model.id == "\(plan.account)/\(plan.model)",
-                  model.apiKey == nil, model.cloudCredential == nil else { throw IOSChatGPTPlanError.unavailable }
-        } else {
-            guard !model.isChatGPTPlan, !apiKey.isEmpty || model.cloudCredential == .anonymous else {
-                throw NolaError.llm(.notConfigured)
-            }
-        }
-        guard model.wireProtocol == nil || [.chatCompletions, .responses, .anthropic, .gemini].contains(model.wireProtocol) else {
-            throw NolaError.llm(.invalidInput(reason: "This iOS provider does not support the selected model's wire protocol."))
-        }
-        var configuration = OpenAIProvider.Config(
-            baseURL: baseURL, apiKey: apiKey, model: model.effectiveUpstreamModelId,
-            wireProtocol: model.wireProtocol ?? .chatCompletions,
-            executionCapabilities: profile.chatGPTPlan?.capabilities ?? model.executionCapabilities ?? .init(),
-            temperature: parameters.temperature, topP: parameters.topP, maxCompletionTokens: parameters.maxOutputTokens,
-            presencePenalty: parameters.presencePenalty, frequencyPenalty: parameters.frequencyPenalty,
-            seed: parameters.seed, stopSequences: parameters.stopSequences.split(whereSeparator: \.isNewline).map(String.init)
-        )
-        configuration.reasoningSelection = profile.reasoningSelection
-        configuration.reasoningTier = profile.reasoningTier
-        configuration.reasoningSummarySupported = profile.reasoningSummarySupported
-        try OpenAIProvider.validateGenerationConfiguration(configuration)
-        return configuration
-    }
-}
-
 @MainActor
 public final class ChatManager: ObservableObject {
     let inspectorDisplayCache = AppleInspectorDisplayCache<IOSInspectorDisplayEntry>()
@@ -227,7 +181,6 @@ public final class ChatManager: ObservableObject {
     @Published var submissionFailure: String?
     @Published public var currentResponse: String = ""
     @Published public var thinking: String = ""
-    @Published public var showThinking: Bool = true
     @Published public var thinkingFinished: Bool = false
     @Published public var hostToolEvents: [HostAgentToolEvent] = []
     @Published public var sourceReferences: [ChatSourceReference] = []
@@ -305,7 +258,8 @@ public final class ChatManager: ObservableObject {
     }
     let isConversationExecution: Bool
     var automationExecutions: [String: ChatManager] = [:]
-    var executionClient: LLMClient?
+    /// The paired computer this chat runs on, if it does.
+    var executionHost: WebAgentProvider?
     var messageInFlight = false
     var remoteQueuedUIIdentity: IOSCanonicalAgentTurnIdentity?
     var remoteUIWakeTask: Task<Void, Never>?
@@ -621,7 +575,8 @@ public final class ChatManager: ObservableObject {
     var canCancelRejectedUIQueue: Bool {
         isConversationExecution ? rejectedUIQueue?.conversationID == currentConversationId : (selectedExecution?.canCancelRejectedUIQueue ?? false)
     }
-    var effectiveLLMClient: LLMClient { executionClient ?? container.llmClient }
+    var host: WebAgentProvider? { isConversationExecution ? executionHost : container.host }
+
     private func touchConversationExecution(_ conversationID: UUID) {
         if let idx = conversationExecutionAccessOrder.firstIndex(of: conversationID) { conversationExecutionAccessOrder.remove(at: idx) }
         conversationExecutionAccessOrder.append(conversationID)
@@ -660,7 +615,7 @@ public final class ChatManager: ObservableObject {
         if prepareForSubmission, currentConversationId == conversationID, !session.processingState.blocksInput,
            session.activeCoreAgentTurnTask == nil, session.selectedModelInfo != selectedModelInfo {
             session.selectedModelInfo = selectedModelInfo
-            session.executionClient = (container.llmClient as? ModelService)?.makeScopedClient() ?? ModelService(provider: container.llmClient)
+            session.executionHost = container.host
         }
         return session
     }
@@ -673,22 +628,14 @@ public final class ChatManager: ObservableObject {
         session.selectedModelInfo = conversation.selectedModelInfo
         updateCachedHostPinnedSHA256(for: conversationID, model: conversation.selectedModelInfo)
         session.currentExecutionBackend = conversation.executionBackend
-        session.executionClient = ModelService(provider: PlaceholderLocalProvider.shared)
         do {
             guard let model = conversation.selectedModelInfo else { throw NolaError.llm(.notConfigured) }
             if model.isWebBackend {
-                guard let connection = model.pairedHostConnection else { throw NolaError.llm(.notConfigured) }
-                let config = WebAgentProvider.Config(baseURL: connection.baseURL, token: connection.token, model: model.effectiveUpstreamModelId, pinnedCertificateSHA256: model.tlsCertificateSHA256, expectedHostId: connection.hostID)
-                session.executionClient = (container.llmClient as? ModelService)?.makeScopedWebAgentClient(config: config) ?? ModelService(provider: WebAgentProvider(config: config))
+                guard let host = model.pairedHost else { throw NolaError.llm(.notConfigured) }
+                session.executionHost = host
             } else {
-                let parameters = try generationParameters(for: model, conversationID: conversationID)
-                if model.isLocal {
-                    session.executionClient = ModelService(provider: try IOSConversationRunConfiguration.localProvider(model: model, parameters: parameters))
-                } else {
-                    let resolved = try ModelSelectionManager.resolvedCloudProfileForRun(model, using: container.applicationRuntime, parameters: parameters)
-                    let configuration = try IOSConversationRunConfiguration.directCloudProviderConfig(profile: resolved, parameters: parameters)
-                    session.executionClient = ModelService(provider: OpenAIProvider(config: configuration, application: container.applicationRuntime))
-                }
+                // Say now, before anything is typed, why this model could not answer.
+                _ = try IOSPreparedRunModel.prepare(model: model, parameters: try generationParameters(for: model, conversationID: conversationID), using: container.applicationRuntime)
             }
         } catch {
             session.modelFallbackNotice = error.localizedDescription
@@ -727,12 +674,10 @@ public final class ChatManager: ObservableObject {
         if let model = session.selectedModelInfo {
             applyModelToContainer(model)
             // Reopening a cached conversation after sign-out or key rotation
-            // must not restore an obsolete scoped client or discard the error.
-            if !model.isLocal, !model.isWebBackend, !session.processingState.blocksInput,
-               session.activeCoreAgentTurnTask == nil {
+            // must not keep an obsolete error or computer.
+            if !model.isWebBackend, !session.processingState.blocksInput, session.activeCoreAgentTurnTask == nil {
                 session.modelFallbackNotice = modelFallbackNotice
-                session.executionClient = (container.llmClient as? ModelService)?.makeScopedClient()
-                    ?? ModelService(provider: container.llmClient)
+                session.executionHost = nil
             }
         }
 
@@ -754,7 +699,6 @@ public final class ChatManager: ObservableObject {
         bind(session.$remotePermissionConfigurations, to: \.remotePermissionConfigurations)
         bindEq(session.$currentResponse, to: \.currentResponse)
         bindEq(session.$thinking, to: \.thinking)
-        bindEq(session.$showThinking, to: \.showThinking)
         bindEq(session.$thinkingFinished, to: \.thinkingFinished)
         bind(session.$hostToolEvents, to: \.hostToolEvents)
         bind(session.$sourceReferences, to: \.sourceReferences)
@@ -807,7 +751,7 @@ public final class ChatManager: ObservableObject {
             return
         }
         let hostConversationId = activeHostConversationId
-        let webProvider = hostConversationId.flatMap { remoteSubmissionProviders[$0] } ?? (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider
+        let webProvider = hostConversationId.flatMap { remoteSubmissionProviders[$0] } ?? host
         let remoteStore = container.conversationStore as? any ConversationRemoteTurnStore
         let pendingIntent = hostConversationId.flatMap { try? remoteStore?.remoteSubmissionIntent(conversationID: $0) }
         let cancellationIdentity = pendingIntent?.identity ?? observedRemoteRun?.submission_receipt?.identity
@@ -880,9 +824,7 @@ public final class ChatManager: ObservableObject {
         self.container = container
         self.agentCoreHostExecutor = IOSAgentHostExecutor()
         self.isConversationExecution = isConversationExecution
-        if isConversationExecution {
-            self.executionClient = (container.llmClient as? ModelService)?.makeScopedClient() ?? ModelService(provider: container.llmClient)
-        } else {
+        if !isConversationExecution {
             NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
                 .sink { [weak self] _ in
                     Task { @MainActor in
@@ -1007,63 +949,9 @@ public final class ChatManager: ObservableObject {
         }
     }
 
-    public func getStateIcon() -> String {
-        switch processingState {
-        case .idle: return "checkmark.circle"
-        case .loadingLocalModel, .processingWithLocal, .processingWithCloud, .streaming: return "hourglass"
-        case .error: return "exclamationmark.circle.fill"
-        case .completed: return "checkmark.circle.fill"
+    func requireRunningLocalModel(_ model: ModelInfo) throws {
+        guard MLXService.shared.isRunning(try IOSPreparedRunModel.localModel(named: model.id)) else {
+            throw IOSApplicationRuntimeError.rejected(NSLocalizedString("model.local.not_started.error", value: "Start the selected local model in Model Center before chatting.", comment: "Local model is selected but its runtime is stopped"))
         }
-    }
-
-    public func getStateColor() -> Color {
-        switch processingState {
-        case .idle: return .gray
-        case .loadingLocalModel, .processingWithLocal, .processingWithCloud, .streaming: return .blue
-        case .error: return .red
-        case .completed: return .green
-        }
-    }
-
-    func ensureLocalModelLoaded() async throws {
-        let lastSelected = selectedModelInfo ?? ModelSelectionManager.getLastSelectedModel()
-        logger.log(.debug, "ChatManager", "ensureLocalModelLoaded start", metadata: ["selected": lastSelected?.id ?? "(none)", "useLocalModel": String(container.useLocalModel)])
-        var desiredLMModel: LMModel? = nil
-        if let sel = lastSelected, sel.isLocal {
-            if let mlxName = ModelDownloader.ModelType(rawValue: sel.id)?.mlxModelName {
-                desiredLMModel = MLXService.availableModels.first { $0.name == mlxName }
-            }
-            if desiredLMModel == nil { desiredLMModel = MLXService.availableModels.first { $0.id == sel.id || $0.name == sel.id } }
-        }
-        guard let desiredLMModel else {
-            throw NSError(domain: "Nola.LocalModel", code: 2, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("model.local.unavailable.error", value: "The selected local model is unavailable.", comment: "Selected local model cannot be resolved")])
-        }
-        guard MLXService.shared.isRunning(desiredLMModel) else {
-            throw NSError(domain: "Nola.LocalModel", code: 1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("model.local.not_started.error", value: "Start the selected local model in Model Center before chatting.", comment: "Local model is selected but its runtime is stopped")])
-        }
-        let params: ModelParameters
-        if let selected = lastSelected {
-            params = (try? generationParameters(for: selected, conversationID: currentConversationId)) ?? ModelParametersStore.shared.loadParameters(for: selected.id, isLocal: selected.isLocal)
-        } else {
-            params = ModelParametersStore.shared.loadParameters(for: "default", isLocal: true)
-        }
-        guard ModelParameterLimits.outputTokens.contains(params.maxOutputTokens) else {
-            throw NolaError.llm(.invalidInput(reason: "Invalid model output token limit"))
-        }
-        showThinking = params.showThinking
-        if isConversationExecution {
-            executionClient = ModelService(provider: try LocalProvider(model: desiredLMModel, parameters: params))
-            return
-        }
-        if let modelService = effectiveLLMClient as? ModelService {
-            if !container.useLocalModel {
-                container.useLocalModel = true
-                container.reconfigureIfPossible(selectedModel: getCurrentModel())
-            }
-            try ((container.llmClient as? ModelService) ?? modelService).useLocalProvider(model: desiredLMModel, parameters: params)
-        } else {
-            container.llmClient = ModelService(provider: try LocalProvider(model: desiredLMModel, parameters: params))
-        }
-        logger.log(.info, "ChatManager", "Local model initialized", metadata: ["appliedModel": desiredLMModel.id])
     }
 }

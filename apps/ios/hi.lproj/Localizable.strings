@@ -73,7 +73,6 @@
 "model_downloader.error.download_cancelled" = "डाउनलोड रद्द किया गया।";
 "model_downloader.error.file_download_failed_after_retries_format" = "%2$d पुनः प्रयासों के बाद %1$@ डाउनलोड करने में विफल।";
 "model_downloader.error.unable_to_open_file" = "फ़ाइल खोली नहीं जा सकी।";
-"unified_storage.error.invalid_candidate_index" = "अमान्य उम्मीदवार अनुक्रमणिका।";
 "health_data_source.error.deallocated" = "HealthDataSource को डीएलोकैट कर दिया गया था।";
 "model_downloader.error.no_downloaded_file_found" = "कोई डाउनलोड की गई फ़ाइल नहीं मिली।";
 "alert.title" = "अलर्ट";
@@ -302,10 +301,6 @@
 "scheduled_actions.overview.status.partial" = "आंशिक";
 "scheduled_actions.overview.status.skipped" = "छोड़ा गया";
 "scheduled_actions.overview.status.failed" = "विफल";
-"scheduled_actions.run_status.answered" = "उत्तर दिया गया";
-"scheduled_actions.run_status.action_completed" = "कार्रवाई पूर्ण हुई";
-"scheduled_actions.run_status.incomplete" = "अपूर्ण";
-"scheduled_actions.run_status.blocked" = "ब्लॉक किया गया";
 "scheduled_actions.run_status.cancelled" = "रद्द किया गया";
 "scheduled_actions.run_now" = "अभी चलाएँ";
 "scheduled_actions.running" = "चल रहा है…";
@@ -349,8 +344,8 @@
 "scheduled_actions.latest_run.failed" = "नवीनतम शेड्यूल किया गया रन: विफल";
 "common.confirm" = "पुष्टि करें";
 "model.parameters.tokens_format" = "%d टोकन";
-"model.parameters.show_thinking" = "मॉडल की रीज़निंग (थिंकिंग) दिखाएं";
-"model.parameters.stream_output" = "आउटपुट स्ट्रीम करें";
+"model.parameters.think_first" = "जवाब से पहले सोचें";
+"model.parameters.think_first.hint" = "मॉडल पहले जवाब पर विचार करता है। धीमा, पर अक्सर बेहतर।";
 "model.parameters.reset_defaults" = "डिफ़ॉल्ट पर रीसेट करें";
 "model.parameters.navigation_title_format" = "%@ पैरामीटर";
 "mlx.test.params_title" = "इन्फरेंस पैरामीटर";
@@ -363,15 +358,6 @@
 "urlsources.format.json" = "JSON";
 "urlsources.format.icalendar" = "iCalendar कैलेंडर";
 "urlsources.url_field" = "URL";
-"autogen.MLXTestView.1d5258bc" = "मॉडल उपयोग में: Qwen3 4B (स्थानीय फ़ाइल)";
-"autogen.MLXTestView.48457675" = "लोकल इन्फ़रेंस (MLX) चलाने की तैयारी हो रही है...";
-"autogen.MLXTestView.f2cd5ae9" = "टीम मीटिंग";
-"autogen.MLXTestView.c36f20a6" = "सारांश जनरेशन शुरू हो रहा है...";
-"autogen.MLXTestView.e051e4e6" = "इन्फरेंस पूर्ण: कुल समय %.2fs";
-"autogen.MLXTestView.c2d273a2" = "इन्फरेंस टाइमआउट: जनरेशन में 90s से अधिक समय लगा; maxTokens कम करने या तेज़ मॉडल उपयोग करने पर विचार करें";
-"autogen.MLXTestView.73754ade" = "साप्ताहिक रिपोर्ट सबमिट करें";
-"autogen.MLXTestView.6849b829" = "त्रुटि: मॉडल डाउनलोड नहीं हुआ है";
-"autogen.MLXTestView.4949e39c" = "प्रोजेक्ट चर्चा";
 "autogen.NotificationDetailView.28ff5ffe" = "स्वास्थ्य";
 "autogen.NotificationDetailView.1a26edf9" = "अन्य";
 "autogen.NotificationDetailView.640e8fc4" = "शेड्यूल की गई कार्रवाई (URL)";
@@ -382,8 +368,6 @@
 "autogen.NotificationDetailView.ec7b537e" = "कस्टम कार्य";
 "autogen.ModelDownloadView.e0dab22b" = "डाउनलोड विफल रहा";
 "autogen.ModelDownloadView.238c0cc1" = "मॉडल हटाने में विफल";
-"autogen.LLMClient.d01e6a95" = "(कोई प्रतिक्रिया नहीं)";
-"autogen.ModelService.e09bb0e6" = "सिम्युलेटर का पता चला — MLX के बजाय प्लेसहोल्डर स्थानीय प्रदाता का उपयोग किया जा रहा है";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource सक्षम किया गया";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource अक्षम किया गया";
 "autogen.ServiceContainer.4d294c08" = "HealthKit प्राधिकरण विफल रहा";
@@ -400,10 +384,6 @@
 "autogen.DataManager.640e954b" = "सभी डेटा साफ़ करना शुरू करें";
 "autogen.DataManager.9e60996c" = "स्थानीय फ़ाइल संग्रहण साफ़ करना विफल रहा";
 "autogen.DataManager.f56bfab6" = "सभी डेटा साफ़ किया गया";
-"autogen.DataManager.2707fc27" = "HealthKit डेटा एक्सपोर्ट शुरू करें";
-"autogen.DataManager.72b82bb2" = "HealthKit मीट्रिक डेटा जोड़ा गया";
-"autogen.DataManager.7e09322c" = "HealthKit डेटा निर्यात सफल रहा";
-"autogen.DataManager.f97c62e7" = "HealthKit डेटा निर्यात विफल रहा";
 "autogen.DataManager.19498a0c" = "Keychain साफ़ किया गया";
 "autogen.MedicationService.a563fd56" = "लोकल इंडेक्स लोड हो रहा है";
 "autogen.MedicationService.9bb13bb1" = "लोकल दवा डेटा नहीं मिला (medications.json)";
@@ -453,8 +433,6 @@
 "autogen.NotificationService.7d112e59" = "सूचना भेजी गई";
 "autogen.NotificationService.337bdb4b" = "डुप्लीकेट शेड्यूल्ड सूचना छोड़ें";
 "autogen.NotificationService.ac4ec9aa" = "सूचना रद्द की गई";
-"autogen.NotificationService.70ee1939" = "सभी सूचनाएं साफ़ की गईं";
-"autogen.NotificationService.ccb981dd" = "सूचना इतिहास साफ़ किया गया";
 "autogen.NotificationService.cbd8dc66" = "सूचना श्रेणियां कॉन्फ़िगर की गईं";
 "autogen.NotificationService.24221727" = "🚨 Nola महत्वपूर्ण रिमाइंडर";
 "autogen.NotificationService.b92a5a6b" = "💡 Nola रिमाइंडर";
@@ -489,8 +467,6 @@
 "autogen.DataSourceTypes.3684772e" = "अपने सिस्टम कैलेंडर से ईवेंट सिंक करें ताकि कोई महत्वपूर्ण मीटिंग या गतिविधि न छूटे।";
 "autogen.DataSourceTypes.b186e113" = "अपने कार्य व्यवस्थित रखने और महत्वपूर्ण काम समय पर पूरे करने के लिए रिमाइंडर एकीकृत करें।";
 "autogen.DataSourceTypes.18c3106d" = "Health डेटा का विश्लेषण करें और स्वस्थ आदतें बनाए रखने में मदद के लिए व्यक्तिगत सुझाव दें।";
-"autogen.URLFetcherService.5a5f0ecf" = "गैर-HTTPS URL";
-"autogen.URLFetcherService.371f0e30" = "डेटा स्रोत जोड़ें";
 "autogen.URLFetcherService.c40ac45d" = "डेटा स्रोत हटाएं";
 "autogen.URLFetcherService.5067150c" = "डेटा स्रोत अपडेट करें";
 "autogen.URLFetcherService.760bf4a9" = "अमान्य URL — इतिहास में जोड़ना छोड़ा जा रहा है";
@@ -532,9 +508,6 @@
 "autogen.Scheduler.67c471a2" = "बैकग्राउंड प्रोसेसिंग कार्य शेड्यूल किया जा रहा है (BGProcessing)";
 "autogen.Scheduler.61d32f61" = "अगला बैकग्राउंड प्रोसेसिंग कार्य शेड्यूल किया गया";
 "autogen.Scheduler.141780c1" = "बैकग्राउंड प्रोसेसिंग शेड्यूलिंग विफल रही";
-"autogen.Scheduler.af60885d" = "मैन्युअल ट्रिगर: सारांश बनाएं";
-"autogen.Scheduler.0df7a9f3" = "मैन्युअल रन: कोई शेड्यूल की गई URL कार्रवाई कॉन्फ़िगर नहीं है";
-"autogen.Scheduler.700374cd" = "शेड्यूल की गई URL कार्रवाइयां मैन्युअल रूप से चलाई जा रही हैं";
 "autogen.Scheduler.c17e8c5b" = "मैन्युअल रन: शेड्यूल की गई URL कार्रवाई नहीं मिली";
 "autogen.Scheduler.f7092ea4" = "मैन्युअल रन: कार्रवाई सक्षम नहीं है";
 "autogen.Scheduler.04018530" = "मैन्युअल रन: कार्रवाई के लिए कोई शेड्यूल कॉन्फ़िगर नहीं है";
@@ -551,13 +524,7 @@
 "autogen.Scheduler.7704a080" = "प्रोसेसिंग कार्य बहुत जल्दी ट्रिगर हो गया — निर्धारित समय तक प्रतीक्षा की जा रही है";
 "autogen.Scheduler.1c5c5747" = "बैकग्राउंड प्रोसेसिंग कार्य में शेड्यूल किए गए URL एक्शन चलाने की तैयारी हो रही है";
 "autogen.Scheduler.1c099943" = "बैकग्राउंड प्रोसेसिंग कार्य पूर्ण हुआ";
-"autogen.Scheduler.a43d1f16" = "कोई ईवेंट नहीं — सारांश छोड़ा जा रहा है";
-"autogen.Scheduler.d01983b8" = "प्रीप्रोसेसिंग पूर्ण हुई";
-"autogen.Scheduler.d157c0c2" = "नियम फ़िल्टरिंग के बाद उम्मीदवार";
-"autogen.Scheduler.a15945a4" = "वर्तमान में शांत समय चल रहा है — सूचनाएं छोड़ी जा रही हैं";
-"autogen.Scheduler.67db48b7" = "LLM सारांश जनरेट करना पूर्ण हुआ";
 "autogen.Scheduler.7cb0753d" = "ProcessedEvent सहेजने में विफल";
-"autogen.Scheduler.30b349b6" = "LLM सारांश जनरेट करना विफल रहा";
 "autogen.Scheduler.410abcf5" = "शांत घंटों में: केवल शेड्यूल किए गए URL स्रोत फ़ेच करें, रिपोर्ट सूचनाएं न बनाएं";
 "autogen.Scheduler.9f973728" = "शेड्यूल किया गया URL स्रोत लाने में विफल";
 "autogen.Scheduler.1118cd82" = "शेड्यूल किए गए URL स्रोत में कोई ईवेंट नहीं है — रिपोर्ट छोड़ी जा रही है";
@@ -568,7 +535,6 @@
 "autogen.Scheduler.b6c248fa" = "शेड्यूल की गई कार्रवाई रिपोर्ट ईवेंट सहेजने में विफल";
 "autogen.Scheduler.9046455a" = "शेड्यूल की गई URL रिपोर्ट की सूचना भेजी गई";
 "autogen.Scheduler.1876ea54" = "शेड्यूल की गई URL रिपोर्ट बनाने में विफल";
-"autogen.Scheduler.7b6411d9" = "आवधिक डेटा स्रोत विश्लेषण (प्लेसहोल्डर, लागू किया जाना शेष)";
 "chat.more_settings.model.not_selected" = "कोई मॉडल चयनित नहीं";
 "chat.more_settings.title" = "अधिक सेटिंग्स";
 "chat.more_settings.temperature.hint" = "उच्च मान रचनात्मकता बढ़ाते हैं; निम्न मान स्थिरता सुधारते हैं।";
@@ -606,12 +572,10 @@
 "chat.attachments.type.image" = "इमेज";
 "chat.attachments.type.document" = "दस्तावेज़";
 "chat.attachments.display_line_format" = "%@: %@ (%@)";
-"chat.model.missing_config_notice" = "मॉडल पूरी तरह कॉन्फ़िगर नहीं है: बेस URL, अपस्ट्रीम मॉडल ID और API कुंजी जोड़ें";
 "chat.web_host.missing_config_notice" = "होस्ट कॉन्फ़िगर नहीं है। होस्ट टूल्स का उपयोग करने से पहले अपने Mac पर Nola से इस डिवाइस को पेयर करें।";
 "chat.web_host.auth_failed" = "होस्ट प्रमाणीकरण विफल रहा: %@";
 "chat.web_host.connection_failed" = "होस्ट %@ से कनेक्ट नहीं हो सका। अपने Mac पर Nola खोलें, डिवाइस कनेक्शन सक्षम करें, और पुष्टि करें कि दोनों डिवाइस एक ही नेटवर्क पर हैं।";
 "chat.agent.permission_inactive" = "यह स्वीकृति अनुरोध अब सक्रिय नहीं है।";
-"chat.agent.permission_resume_failed" = "बातचीत अब उपलब्ध नहीं है, इसलिए अधिकृत होस्ट टूल रन फिर से शुरू नहीं हो सका।";
 "chat.model.local" = "लोकल मॉडल";
 "chat.model.web_backend" = "होस्ट";
 "chat.model.cloud" = "क्लाउड मॉडल";
@@ -699,8 +663,6 @@
 "chat.host_tool.status.permission_required" = "पुष्टि आवश्यक है";
 "chat.host_tool.status.running" = "चल रहा है";
 "chat.host_tool.status.succeeded" = "पूर्ण हुआ";
-"chat.web_agent.summary.done" = "पूर्ण";
-"chat.web_agent.summary.error_format" = "त्रुटि: %@";
 "common.frequency.daily" = "दैनिक";
 "common.frequency.weekly" = "साप्ताहिक";
 "common.no.zh" = "नहीं";
@@ -751,7 +713,6 @@
 "model.parameters.output" = "आउटपुट नियंत्रण";
 "model.parameters.presence_penalty" = "उपस्थिति दंड (Presence penalty)";
 "model.parameters.repetition_penalty" = "दोहराव पेनल्टी";
-"model.parameters.show_thinking.hint" = "उपलब्ध रीज़निंग सारांश दिखाता है। इसे बंद करने से चयनित रीज़निंग प्रयास में कोई बदलाव नहीं होता।";
 "notification.detail.field.created_at" = "बनाया गया समय";
 "notification.detail.field.dedupe_key" = "डीडूप कुंजी";
 "notification.detail.field.delivered_at" = "डिलीवरी का समय";
@@ -1943,7 +1904,6 @@
 "model.chatgpt.reopen" = "खोलें";
 "model.chatgpt.invalid" = "ChatGPT से साइन-इन विवरण सत्यापित नहीं हो सके। कृपया फिर से साइन इन करें।";
 "model.chatgpt.incomplete" = "ChatGPT प्राधिकरण पूरा नहीं हुआ। कृपया फिर से साइन इन करें।";
-"model.chatgpt.expired" = "आपका ChatGPT सत्र समाप्त हो गया है। कनेक्शन के अंतर्गत फिर से साइन इन करें।";
 "model.chatgpt.unavailable" = "यह मॉडल वर्तमान ChatGPT खाते के लिए उपलब्ध नहीं है। कनेक्शन में अपना साइन-इन जाँचें या कोई दूसरा मॉडल चुनें।";
 "model.chatgpt.failed" = "ChatGPT खाता अनुरोध पूरा नहीं हो सका। कृपया बाद में फिर प्रयास करें।";
 "model.chatgpt.refresh" = "मॉडल रीफ़्रेश करें";
@@ -2126,7 +2086,6 @@
 "Clear" = "साफ़ करें";
 "Status" = "स्थिति";
 "Icon" = "आइकन";
-"Enter a number" = "एक संख्या दर्ज करें";
 "Update service unavailable" = "अपडेट सेवा अनुपलब्ध है";
 "%@, icon could not be rendered" = "%@, आइकन रेंडर नहीं किया जा सका";
 "host.error.identity_changed" = "कनेक्ट किए गए होस्ट की पहचान बदल गई है। फिर से कनेक्ट करने से पहले मौजूदा होस्ट पेयरिंग को भूल जाएं।";

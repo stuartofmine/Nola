@@ -72,12 +72,11 @@ extension ChatManager {
         activeGenerationId &+= 1
         let myGeneration = activeGenerationId
         var settledConsumer: IOSAssistantJournalConsumer?
-        let isWebProvider = (effectiveLLMClient as? ModelService)?.currentProvider() is WebAgentProvider
+        let isWebProvider = host != nil
         if isWebProvider { remoteStreamGeneration = myGeneration }
         defer {
             if remoteStreamGeneration == myGeneration { remoteStreamGeneration = nil }
-            if activeGenerationId == myGeneration,
-               (effectiveLLMClient as? ModelService)?.currentProvider() is WebAgentProvider {
+            if activeGenerationId == myGeneration, host != nil {
                 // Keep the send gate closed across the hand-off from the stream
                 // to the Host's can_submit observation. Completion is already visible.
                 let awaitingHost = settledConsumer != nil && remoteObservationForeground
@@ -141,7 +140,7 @@ extension ChatManager {
         if model.isLocal {
             processingState = .loadingLocalModel
             logger.log(.info, "ChatManager", "Loading local model", metadata: ["model": model.name])
-            do { try await ensureLocalModelLoaded() }
+            do { try requireRunningLocalModel(model) }
             catch {
                 processingState = .error(L10n.format("chat.error.failed_to_load_local_model_format", error.localizedDescription))
                 logger.log(.error, "ChatManager", "Failed to load local model", metadata: ["error": error.localizedDescription])
@@ -155,7 +154,7 @@ extension ChatManager {
         var boundIdentity: IOSRemoteSubmissionIdentity?
         var sourceAdmitted = false
         var advanceAfterSeal = onConfirmedCompletion
-        let journalProvider = (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider
+        let journalProvider = host
         var journalConsumer: IOSAssistantJournalConsumer?
 
         guard generationConversationId == owner else { throw IOSConversationPermissionError() }
@@ -164,15 +163,7 @@ extension ChatManager {
         }
         defer { if activeGenerationId == myGeneration { activeHostConversationId = nil } }
 
-        var uiParams = try generationParameters(for: model, conversationID: generationConversationId)
-        if let conv = conversation(),
-           conv.botIdentity != nil,
-           (uiParams.reasoningPreference?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
-           let botEffort = conv.botReasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !botEffort.isEmpty, botEffort.lowercased() != "automatic" {
-            uiParams.reasoningPreference = botEffort
-        }
-        let thinkingEnabled = uiParams.showThinking
+        let uiParams = try generationParameters(for: model, conversationID: generationConversationId)
         guard ModelParameterLimits.remoteContextTokens.contains(uiParams.maxContextLength),
               ModelParameterLimits.outputTokens.contains(uiParams.maxOutputTokens) else {
             throw NolaError.llm(.invalidInput(reason: "Invalid conversation model limits"))
@@ -236,11 +227,8 @@ extension ChatManager {
                 conversationID: owner.uuidString, runID: turnIdentity.submissionID, assistantID: turnIdentity.assistantMessageID)
 
             currentResponse = ""; thinking = ""; thinkingFinished = false; hostToolEvents = []; v2CompactionSummary = nil
-            let streamOutputEnabled = uiParams.streamOutput
-            showThinking = thinkingEnabled
 
             var userPrefs: [String: String] = ["message": expertMentions == nil ? message : (displayMessage ?? message)]
-            if !thinkingEnabled { userPrefs["enable_thinking"] = "false" }
             if model.isWebBackend {
                 userPrefs["expected_parent_message_id"] = submittedParentMessageID
                 userPrefs["web_agent_max_iterations"] = "0"
@@ -258,15 +246,13 @@ extension ChatManager {
                 if !nativeAppHostId.isEmpty { userPrefs["native_app_host_id"] = nativeAppHostId }
             }
 
-            let now = Date()
             let input = ModelInput(
-                dateRange: ModelInput.DateRange(start: AppleJSONCodec.iso8601String(from: now.addingTimeInterval(-86400)), end: AppleJSONCodec.iso8601String(from: now)),
-                candidates: [], userPrefs: userPrefs, attachments: attachments,
+                userPrefs: userPrefs, attachments: attachments,
                 selectedExperts: selectedExperts.isEmpty ? nil : selectedExperts,
                 expertMentions: expertMentions, expertSelectionSourceEpoch: expertSelectionSourceEpoch
             )
 
-            var accumulated = "", chunkIdx = 0, firstResponseLogged = false, webAgentThinkingOpen = false
+            var accumulated = "", chunkIdx = 0, webAgentThinkingOpen = false
             var emittedThinkingCharacterCount = 0, emittedResponseCharacterCount = 0, lastStreamProgress: Double = -1, sawThinkingTagInStream = false
 
             func consumeStreamChunk(_ chunk: String) throws {
@@ -276,20 +262,15 @@ extension ChatManager {
                 if !sawThinkingTagInStream && (chunk.contains("<think") || chunk.contains("</think") || accumulated.contains("<think")) { sawThinkingTagInStream = true }
                 if sawThinkingTagInStream {
                     let parsed = ChatThinkingParser.splitThinkingBlocks(from: accumulated)
-                    if thinkingEnabled {
-                        let thinkingDelta = try appendOnlyParsedDelta(parsed.thinking, emittedCharacterCount: &emittedThinkingCharacterCount, channel: "thinking")
-                        if !thinkingDelta.isEmpty { thinking += thinkingDelta }
+                    let thinkingDelta = try appendOnlyParsedDelta(parsed.thinking, emittedCharacterCount: &emittedThinkingCharacterCount, channel: "thinking")
+                    if !thinkingDelta.isEmpty { thinking += thinkingDelta }
+                    let cleanedLeading = ChatTextPolicy.trimmingLeadingNewlines(from: parsed.response)
+                    let responseDelta = try appendOnlyParsedDelta(cleanedLeading, emittedCharacterCount: &emittedResponseCharacterCount, channel: "assistant")
+                    if !responseDelta.isEmpty {
+                        if !thinkingFinished { thinkingFinished = true }
+                        currentResponse += responseDelta
                     }
-                    if streamOutputEnabled {
-                        let cleanedLeading = ChatTextPolicy.trimmingLeadingNewlines(from: parsed.response)
-                        let responseDelta = try appendOnlyParsedDelta(cleanedLeading, emittedCharacterCount: &emittedResponseCharacterCount, channel: "assistant")
-                        if !responseDelta.isEmpty {
-                            if !thinkingFinished { thinkingFinished = true }
-                            currentResponse += responseDelta
-                        }
-                        if !firstResponseLogged, !cleanedLeading.isEmpty { firstResponseLogged = true }
-                    }
-                } else if streamOutputEnabled {
+                } else {
                     let responseDelta: String
                     if emittedResponseCharacterCount == 0 {
                         let cleaned = ChatTextPolicy.trimmingLeadingNewlines(from: accumulated)
@@ -300,7 +281,6 @@ extension ChatManager {
                     if !responseDelta.isEmpty {
                         if !thinkingFinished { thinkingFinished = true }
                         currentResponse += responseDelta
-                        if !firstResponseLogged { firstResponseLogged = true }
                     }
                 }
                 let prog = min(0.99, Double(chunkIdx) * 0.04)
@@ -471,7 +451,7 @@ extension ChatManager {
                         accumulated += delta; chunkIdx += 1
                         if currentConversationId == generationConversationId {
                             thinkingFinished = true
-                            if streamOutputEnabled { currentResponse += delta }
+                            currentResponse += delta
                             processingState = .streaming(progress: min(0.99, Double(chunkIdx) * 0.04))
                         }
                     }
@@ -480,7 +460,7 @@ extension ChatManager {
                     guard journalConsumer?.receivedAssistantCursor == nil else { continue }
                     if !delta.isEmpty, currentConversationId == generationConversationId {
                         thinkingFinished = false
-                        if thinkingEnabled { thinking += delta }
+                        thinking += delta
                         processingState = .streaming(progress: min(0.98, max(0.05, Double(chunkIdx) * 0.04)))
                     }
                 case .v2ToolStarted:
@@ -547,7 +527,7 @@ extension ChatManager {
                     advanceAfterSeal = nil
                     if !sourceAdmitted { sourceDispatchError = message }
                     if webAgentThinkingOpen { try consumeStreamChunk("</think>\n"); webAgentThinkingOpen = false }
-                    try consumeStreamChunk(WebAgentProvider.summaryStreamErrorLine(for: message))
+                    try consumeStreamChunk("\n\(HostAgentToolEvent.redactSensitiveContent(message).trimmingCharacters(in: .whitespacesAndNewlines))\n")
                     applyAgentTrace(AgentTraceAdapter.web(.error(message), context: &agentTraceContext))
                     processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
                 }
@@ -571,8 +551,8 @@ extension ChatManager {
 
             if currentConversationId == generationConversationId {
                 if currentResponse != finalClean { currentResponse = finalClean }
-                thinking = thinkingEnabled ? finalThinking : ""
-                thinkingFinished = thinkingEnabled && !thinking.isEmpty
+                thinking = finalThinking
+                thinkingFinished = !thinking.isEmpty
             }
 
             recordPersonalIntelligenceTurn(conversationId: conversationID, response: finalClean, model: model.name, route: model.isLocal ? "local" : "cloud")
@@ -581,7 +561,7 @@ extension ChatManager {
             if let encoded = HostAgentToolEvent.encodeForConversationMeta(hostToolEvents) { meta[HostAgentToolEvent.conversationMetaKey] = encoded }
             if let encoded = ChatSourceReference.encodeForConversationMeta(sourceReferences) { meta[ChatSourceReference.conversationMetaKey] = encoded }
             if let encoded = AgentCoreTaskProjectionMeta.encode(agentTaskProjection, assistantMessageId: turnIdentity.visibleAssistantMessageID) { meta[AgentCoreTaskProjectionMeta.conversationMetaKey] = encoded }
-            meta.merge(ChatAgentTraceMeta.values(thinking: thinkingEnabled ? finalThinking : "", phase: agentTraceProjection.phase), uniquingKeysWith: { _, latest in latest })
+            meta.merge(ChatAgentTraceMeta.values(thinking: finalThinking, phase: agentTraceProjection.phase), uniquingKeysWith: { _, latest in latest })
             if !hostToolEvents.isEmpty { responseBasis.insert("tools") }
             if !responseBasis.isEmpty { meta["nola.answerBasis"] = responseBasis.sorted().joined(separator: ",") }
             meta["nola.canonicalMessageID"] = turnIdentity.assistantMessageID
@@ -806,8 +786,6 @@ extension ChatManager {
         await agentCoreHostExecutor.acquireAgentSession(sessionId: canonicalConversationID)
         defer { Task { await agentCoreHostExecutor.releaseAgentSession(sessionId: canonicalConversationID) } }
 
-        let route = IOSCoreAgentTurnRunner.buildRoutePayload(preparedModel: preparedModel, enableThinking: showThinking)
-
         currentResponse = ""; thinking = ""; thinkingFinished = false; hostToolEvents = []
         processingState = .streaming(progress: 0.05)
         observeCommittedAssistant(conversationID: canonicalConversationID, assistantMessageID: canonicalIdentity.assistantMessageID, generation: owningGeneration)
@@ -857,7 +835,6 @@ extension ChatManager {
             }
         }
 
-        let localClient: LLMClient? = { if case .native = preparedModel.executionSource { return preparedModel.client }; return nil }()
         let callbacks = IOSCoreAgentTurnCallbacks(
             onUserMessageCommitted: { [weak self] in
                 guard let self, self.activeGenerationId == owningGeneration else { return }
@@ -979,9 +956,9 @@ extension ChatManager {
                 automationLease: automationLease,
                 attachments: attachments, systemBlocks: systemBlocks,
                 // A task that starts by itself has nobody to ask, so it gets none of these.
-                route: route, capabilities: automationLease == nil ? IOSAgentHostExecutor.capabilities : [], healthTool: IOSHealthTool(container: container),
-                dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, model: preparedModel.displayModel.coreName, offeredIDs: scheduledSources),
-                permissionProfile: permissionProfileOverride, localModelClient: localClient, hostExecutor: agentCoreHostExecutor, permissionBroker: agentCorePermissionBroker,
+                route: preparedModel.route, capabilities: automationLease == nil ? IOSAgentHostExecutor.capabilities : [], healthTool: IOSHealthTool(container: container),
+                dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, model: preparedModel.model.coreName, offeredIDs: scheduledSources),
+                permissionProfile: permissionProfileOverride, localModel: preparedModel.local, hostExecutor: agentCoreHostExecutor, permissionBroker: agentCorePermissionBroker,
                 onPumpCreated: { [weak self] pump in
                     guard let self, self.activeGenerationId == owningGeneration, !Task.isCancelled else { pump.cancel(); return }
                     self.activeCoreAgentTurnPump = pump
@@ -1062,10 +1039,6 @@ extension ChatManager {
             events: [IntelligenceEvent(id: eventID, source: "conversation", kind: "turn.completed", subject: conversationId.uuidString, summary: summary.isEmpty ? "Conversation turn completed" : summary, importance: 0.35, confidence: 1, tags: ["conversation", route], dedupeKey: "conversation:\(conversationId.uuidString):\(eventID)")],
             outcomes: [IntelligenceTaskOutcome(taskType: "conversation", route: route, model: model, success: !summary.isEmpty)]
         ))
-    }
-
-    static func mergedMemoryProfile(existing: ChatMemoryProfile, newLongTermMemory: [String], newUserPreferences: [String], provenance: ChatMemoryProvenance, observedAt: Date) -> ChatMemoryProfile {
-        existing.addingMemory(longTerm: newLongTermMemory, preferences: newUserPreferences, provenance: provenance, observedAt: observedAt)
     }
 
     func autoNameConversationIfNeeded(conversationId: UUID? = nil) async {

@@ -443,12 +443,6 @@ extension AppleConversationProjectionV1.HistoricalProjection {
     }
 }
 
-/// A projection and the journal position from the same canonical read.
-nonisolated struct MacCanonicalConversationSnapshot: Sendable {
-    let projection: MacCanonicalConversationProjectionV1
-    let sequence: UInt64
-}
-
 /// History position and event position are separate. Reading a window does
 /// not acknowledge events on any existing subscription.
 nonisolated struct MacCanonicalConversationWindow: Decodable, Sendable {
@@ -991,57 +985,6 @@ nonisolated final class MacApplicationPort:
 
     func searchConversationText(_ conversationID: String, query: String, limit: Int) throws -> [MacCanonicalConversationTextMatch] {
         try executeRPC("search_conversation_text", ["conversation_id": conversationID, "query": query, "limit": limit])
-    }
-
-    /// Loads the canonical conversation projection through the Application
-    /// Service projection boundary. Clients must not reconstruct a logical
-    /// snapshot by combining independently paged table reads.
-    func loadConversationProjectionSnapshot(_ conversationID: String) throws -> MacCanonicalConversationSnapshot {
-        var offset = 0, expectedRevision: UInt64?, firstProjection: MacCanonicalConversationProjectionV1?
-        var messages: [MacCanonicalConversationProjectionV1.Message] = [], messageIDs = Set<String>()
-        var committedMessageIDs: [String] = [], archivedActivityPartIDs: [String] = []
-        var liveMessageID: String?, currentActivityPartID: String?, activeRun: MacCanonicalConversationProjectionV1.RunActivity?
-        var showAssistantPlaceholder = false, finalCursorSequence: UInt64 = 0
-        while true {
-            let snapshot: ProjectionSnapshot = try execute(ProjectionSnapshotCommand(
-                type: "projection_snapshot", scope: .init(type: "conversation", conversationID: conversationID),
-                page: .init(offset: UInt64(offset), limit: 64, expectedRevision: expectedRevision)))
-            guard let record = snapshot.records.first(where: { $0.entityType == "conversation_projection" && $0.entityID == conversationID }),
-                  let page = snapshot.page else { throw MacApplicationServiceError.invalidResponse }
-            if expectedRevision == nil { expectedRevision = snapshot.revision; firstProjection = record.payload }
-            else if snapshot.revision != expectedRevision || snapshot.cursor.sequence != finalCursorSequence { throw MacApplicationServiceError.invalidResponse }
-            let projection = record.payload
-            guard projection.conversationID == conversationID, projection.revision == firstProjection?.revision,
-                  projection.contractVersion == firstProjection?.contractVersion, projection.surface.revision == firstProjection?.surface.revision,
-                  projection.contextUsage == firstProjection?.contextUsage, !page.hasMore || !projection.messages.isEmpty else {
-                throw MacApplicationServiceError.invalidResponse
-            }
-            let pageIDs = projection.messages.map(\.messageID)
-            let surfaceIDs = projection.surface.committedMessageIDs + (projection.surface.liveMessageID.map { [$0] } ?? [])
-            guard Set(pageIDs).count == pageIDs.count, Set(surfaceIDs).count == surfaceIDs.count,
-                  Set(pageIDs) == Set(surfaceIDs), messageIDs.isDisjoint(with: pageIDs) else {
-                throw MacApplicationServiceError.invalidResponse
-            }
-            messageIDs.formUnion(pageIDs)
-            committedMessageIDs.append(contentsOf: projection.surface.committedMessageIDs)
-            archivedActivityPartIDs.append(contentsOf: projection.surface.archivedActivityPartIDs)
-            if let id = projection.surface.liveMessageID { guard liveMessageID == nil else { throw MacApplicationServiceError.invalidResponse }; liveMessageID = id }
-            if let id = projection.surface.currentActivityPartID { guard currentActivityPartID == nil else { throw MacApplicationServiceError.invalidResponse }; currentActivityPartID = id }
-            if let run = projection.activeRun { guard activeRun == nil || activeRun == run else { throw MacApplicationServiceError.invalidResponse }; activeRun = run }
-            showAssistantPlaceholder = showAssistantPlaceholder || projection.surface.showAssistantPlaceholder
-            messages.append(contentsOf: projection.messages); finalCursorSequence = snapshot.cursor.sequence
-            guard page.hasMore else { break }
-            offset += projection.messages.count
-        }
-        guard let first = firstProjection else { throw MacApplicationPortError.rejected("Conversation projection \(conversationID) does not exist.") }
-        return MacCanonicalConversationSnapshot(
-            projection: MacCanonicalConversationProjectionV1(
-                contractVersion: first.contractVersion, conversationID: first.conversationID, revision: first.revision,
-                title: first.title, messages: messages, activeRun: activeRun,
-                surface: .init(revision: first.surface.revision, committedMessageIDs: committedMessageIDs, liveMessageID: liveMessageID,
-                    currentActivityPartID: currentActivityPartID, archivedActivityPartIDs: archivedActivityPartIDs, showAssistantPlaceholder: showAssistantPlaceholder),
-                contextUsage: first.contextUsage),
-            sequence: finalCursorSequence)
     }
 
     func waitForConversationProjectionCursor(_ conversationID: String, afterSequence: UInt64, waitMilliseconds: Int, cancellation: MacApplicationQueryCancellation? = nil) throws -> UInt64 {
@@ -1810,11 +1753,6 @@ nonisolated final class MacApplicationPort:
         let type: String; let conversationID: String?
         private enum CodingKeys: String, CodingKey { case type, conversationID = "conversation_id" }
     }
-    private struct ProjectionSnapshot: Decodable {
-        let revision: UInt64; let cursor: ProjectionCursor
-        let records: [ProjectionRecord<MacCanonicalConversationProjectionV1>]; let page: ProjectionPage?
-    }
-    private struct ProjectionPage: Decodable { let offset: UInt64; let limit: Int; let hasMore: Bool }
     private struct ProjectionCursor: Codable { let scope: ProjectionScope; let sequence: UInt64 }
     private struct ProjectionRecord<Payload: Decodable>: Decodable {
         let entityType, entityID: String; let revision: UInt64; let payload: Payload

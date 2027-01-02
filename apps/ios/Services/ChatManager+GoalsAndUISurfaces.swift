@@ -17,7 +17,7 @@ extension ChatManager {
         guard let model = conversation.selectedModelInfo, model.isWebBackend else { return nil }
         guard let execution = ensureExecutionForConversation(conversationID),
               let provider = execution.remoteSubmissionProviders[conversationID.uuidString]
-                ?? (execution.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider,
+                ?? execution.host,
               provider.matchesUIHost(baseURL: model.baseURL, certificateSHA256: model.tlsCertificateSHA256) else {
             throw IOSApplicationRuntimeError.rejected(NSLocalizedString("chat.host.reconnect_bound", value: "Reconnect to the Host bound to this conversation.", comment: "Reconnect bound host"))
         }
@@ -34,7 +34,7 @@ extension ChatManager {
         let provider: WebAgentProvider?
         if let owner { provider = try uiProvider(conversationID: owner) }
         else if getCurrentModel()?.isWebBackend == true {
-            guard let value = (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider else {
+            guard let value = host else {
                 throw IOSApplicationRuntimeError.rejected("Reconnect the selected Host before choosing an expert.")
             }
             provider = value
@@ -546,7 +546,7 @@ extension ChatManager {
                     try Task.checkCancellation()
                     guard !self.remoteUIWakeSuppressed, self.remoteObservationForeground, self.currentConversationId == conversationID,
                           try self.uiProvider(conversationID: conversationID)?.uiIntentSource == provider.uiIntentSource,
-                          ((self.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider)?.uiIntentSource == provider.uiIntentSource else { return }
+                          self.host?.uiIntentSource == provider.uiIntentSource else { return }
                     self.remoteQueuedUIIdentity = .init(queuedSubmissionID: head.command_id,
                         userMessageID: "ui:\(head.command_id):user")
                     defer { self.remoteQueuedUIIdentity = nil }

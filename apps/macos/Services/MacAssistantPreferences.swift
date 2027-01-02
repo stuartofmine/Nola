@@ -199,11 +199,6 @@ enum MacAssistantPreferences {
         value(for: MacProductSettingKeys.defaultWorkspacePath, default: "", in: MacApplicationPort.shared)
     }
 
-    static func setDefaultWorkspacePath(_ path: String, in store: MacApplicationPort = MacApplicationPort.shared) {
-        set(path.trimmingCharacters(in: .whitespacesAndNewlines), for: MacProductSettingKeys.defaultWorkspacePath, in: store)
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
-    }
-
     static var initialSection: String {
         value(for: MacProductSettingKeys.initialSection, default: "chat", in: MacApplicationPort.shared)
     }

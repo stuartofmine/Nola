@@ -836,17 +836,4 @@ struct ChatTopBar: View {
         )
     }
 
-    private func headerIconButton(systemImage: String, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(.primary)
-                .frame(width: 44, height: 44)
-                .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
-        .accessibilityLabel(accessibilityLabel)
-        .help(accessibilityLabel)
-    }
 }

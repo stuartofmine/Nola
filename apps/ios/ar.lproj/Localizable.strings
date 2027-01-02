@@ -73,7 +73,6 @@
 "model_downloader.error.download_cancelled" = "تم إلغاء التنزيل.";
 "model_downloader.error.file_download_failed_after_retries_format" = "فشل تنزيل %1$@ بعد %2$d محاولات.";
 "model_downloader.error.unable_to_open_file" = "تعذّر فتح الملف.";
-"unified_storage.error.invalid_candidate_index" = "فهرس المرشح غير صالح.";
 "health_data_source.error.deallocated" = "تم إلغاء تخصيص HealthDataSource.";
 "model_downloader.error.no_downloaded_file_found" = "لم يتم العثور على أي ملف منزّل.";
 "alert.title" = "تنبيه";
@@ -302,10 +301,6 @@
 "scheduled_actions.overview.status.partial" = "جزئي";
 "scheduled_actions.overview.status.skipped" = "تم التخطي";
 "scheduled_actions.overview.status.failed" = "فشل";
-"scheduled_actions.run_status.answered" = "تمت الإجابة";
-"scheduled_actions.run_status.action_completed" = "اكتمل الإجراء";
-"scheduled_actions.run_status.incomplete" = "غير مكتمل";
-"scheduled_actions.run_status.blocked" = "محظور";
 "scheduled_actions.run_status.cancelled" = "تم الإلغاء";
 "scheduled_actions.run_now" = "تشغيل الآن";
 "scheduled_actions.running" = "قيد التشغيل…";
@@ -349,8 +344,8 @@
 "scheduled_actions.latest_run.failed" = "أحدث تشغيل مجدول: فشل";
 "common.confirm" = "تأكيد";
 "model.parameters.tokens_format" = "%d رمز";
-"model.parameters.show_thinking" = "إظهار استدلال النموذج (التفكير)";
-"model.parameters.stream_output" = "بث المخرجات";
+"model.parameters.think_first" = "التفكير قبل الإجابة";
+"model.parameters.think_first.hint" = "يفكّر النموذج في إجابته أولًا. أبطأ، وغالبًا أفضل.";
 "model.parameters.reset_defaults" = "إعادة التعيين إلى الإعدادات الافتراضية";
 "model.parameters.navigation_title_format" = "معلمات %@";
 "mlx.test.params_title" = "معاملات الاستدلال";
@@ -363,15 +358,6 @@
 "urlsources.format.json" = "JSON";
 "urlsources.format.icalendar" = "تقويم iCalendar";
 "urlsources.url_field" = "URL";
-"autogen.MLXTestView.1d5258bc" = "استخدام النموذج: Qwen3 4B (ملف محلي)";
-"autogen.MLXTestView.48457675" = "جارٍ التحضير لتشغيل الاستدلال المحلي (MLX)...";
-"autogen.MLXTestView.f2cd5ae9" = "اجتماع الفريق";
-"autogen.MLXTestView.c36f20a6" = "جارٍ بدء إنشاء الملخص...";
-"autogen.MLXTestView.e051e4e6" = "اكتمل الاستدلال: الوقت الإجمالي %.2fs";
-"autogen.MLXTestView.c2d273a2" = "انتهت مهلة الاستدلال: استغرق التوليد أكثر من 90s؛ جرّب تقليل maxTokens أو استخدام نموذج أسرع";
-"autogen.MLXTestView.73754ade" = "إرسال التقرير الأسبوعي";
-"autogen.MLXTestView.6849b829" = "خطأ: لم يتم تنزيل النموذج";
-"autogen.MLXTestView.4949e39c" = "مناقشة المشروع";
 "autogen.NotificationDetailView.28ff5ffe" = "الصحة";
 "autogen.NotificationDetailView.1a26edf9" = "أخرى";
 "autogen.NotificationDetailView.640e8fc4" = "إجراء مجدول (URL)";
@@ -382,8 +368,6 @@
 "autogen.NotificationDetailView.ec7b537e" = "مهمة مخصصة";
 "autogen.ModelDownloadView.e0dab22b" = "فشل التنزيل";
 "autogen.ModelDownloadView.238c0cc1" = "فشل حذف النموذج";
-"autogen.LLMClient.d01e6a95" = "(لا يوجد رد)";
-"autogen.ModelService.e09bb0e6" = "تم اكتشاف محاكي — يتم استخدام مزود محلي بديل بدلًا من MLX";
 "autogen.ServiceContainer.8cfe8d2a" = "تم تفعيل HealthDataSource";
 "autogen.ServiceContainer.e2d798d4" = "تم تعطيل HealthDataSource";
 "autogen.ServiceContainer.4d294c08" = "فشل تفويض HealthKit";
@@ -400,10 +384,6 @@
 "autogen.DataManager.640e954b" = "بدء مسح جميع البيانات";
 "autogen.DataManager.9e60996c" = "فشل مسح مساحة تخزين الملفات المحلية";
 "autogen.DataManager.f56bfab6" = "تم مسح جميع البيانات";
-"autogen.DataManager.2707fc27" = "بدء تصدير بيانات HealthKit";
-"autogen.DataManager.72b82bb2" = "تمت إضافة بيانات مقاييس HealthKit";
-"autogen.DataManager.7e09322c" = "تم تصدير بيانات HealthKit بنجاح";
-"autogen.DataManager.f97c62e7" = "فشل تصدير بيانات HealthKit";
 "autogen.DataManager.19498a0c" = "تم مسح سلسلة المفاتيح";
 "autogen.MedicationService.a563fd56" = "جارٍ تحميل الفهرس المحلي";
 "autogen.MedicationService.9bb13bb1" = "لم يتم العثور على بيانات الأدوية المحلية (medications.json)";
@@ -453,8 +433,6 @@
 "autogen.NotificationService.7d112e59" = "تم إرسال الإشعار";
 "autogen.NotificationService.337bdb4b" = "تخطي الإشعار المجدول المكرر";
 "autogen.NotificationService.ac4ec9aa" = "تم إلغاء الإشعار";
-"autogen.NotificationService.70ee1939" = "تم مسح جميع الإشعارات";
-"autogen.NotificationService.ccb981dd" = "تم مسح سجل الإشعارات";
 "autogen.NotificationService.cbd8dc66" = "تم إعداد فئات الإشعارات";
 "autogen.NotificationService.24221727" = "🚨 تذكير مهم من Nola";
 "autogen.NotificationService.b92a5a6b" = "💡 تذكير من Nola";
@@ -489,8 +467,6 @@
 "autogen.DataSourceTypes.3684772e" = "زامِن الأحداث من تقويم النظام حتى لا تفوتك أي اجتماعات أو أنشطة مهمة.";
 "autogen.DataSourceTypes.b186e113" = "اربط التذكيرات لإبقاء مهامك تحت السيطرة وضمان إنجاز المهام المهمة في وقتها.";
 "autogen.DataSourceTypes.18c3106d" = "تحليل بيانات الصحة وتقديم اقتراحات مخصصة لمساعدتك في الحفاظ على عادات صحية.";
-"autogen.URLFetcherService.5a5f0ecf" = "عنوان URL لا يستخدم HTTPS";
-"autogen.URLFetcherService.371f0e30" = "إضافة مصدر بيانات";
 "autogen.URLFetcherService.c40ac45d" = "حذف مصدر البيانات";
 "autogen.URLFetcherService.5067150c" = "تحديث مصدر البيانات";
 "autogen.URLFetcherService.760bf4a9" = "عنوان URL غير صالح — تم تخطي الإضافة إلى السجل";
@@ -532,9 +508,6 @@
 "autogen.Scheduler.67c471a2" = "جارٍ جدولة مهمة المعالجة في الخلفية (BGProcessing)";
 "autogen.Scheduler.61d32f61" = "تمت جدولة مهمة المعالجة في الخلفية التالية";
 "autogen.Scheduler.141780c1" = "فشلت جدولة المعالجة في الخلفية";
-"autogen.Scheduler.af60885d" = "مشغّل يدوي: إنشاء ملخص";
-"autogen.Scheduler.0df7a9f3" = "تشغيل يدوي: لا توجد إجراءات URL مجدولة مُعدة";
-"autogen.Scheduler.700374cd" = "تشغيل إجراءات URL المجدولة يدويًا";
 "autogen.Scheduler.c17e8c5b" = "تشغيل يدوي: لم يتم العثور على إجراء URL المجدول";
 "autogen.Scheduler.f7092ea4" = "تشغيل يدوي: الإجراء غير مفعّل";
 "autogen.Scheduler.04018530" = "تشغيل يدوي: لا يوجد جدول زمني مُعد للإجراء";
@@ -551,13 +524,7 @@
 "autogen.Scheduler.7704a080" = "تم تشغيل مهمة المعالجة قبل موعدها — في انتظار الوقت المجدول";
 "autogen.Scheduler.1c5c5747" = "جارٍ التحضير لتنفيذ إجراءات URL المجدولة في مهمة المعالجة بالخلفية";
 "autogen.Scheduler.1c099943" = "اكتملت مهمة المعالجة في الخلفية";
-"autogen.Scheduler.a43d1f16" = "لا توجد أحداث — جارٍ تخطي الملخص";
-"autogen.Scheduler.d01983b8" = "اكتملت المعالجة المسبقة";
-"autogen.Scheduler.d157c0c2" = "المرشحون بعد التصفية بالقواعد";
-"autogen.Scheduler.a15945a4" = "حاليًا في ساعات الهدوء — يتم تخطي الإشعارات";
-"autogen.Scheduler.67db48b7" = "اكتمل إنشاء الملخص عبر LLM";
 "autogen.Scheduler.7cb0753d" = "فشل حفظ ProcessedEvent";
-"autogen.Scheduler.30b349b6" = "فشل إنشاء الملخص عبر LLM";
 "autogen.Scheduler.410abcf5" = "في ساعات الهدوء: جلب مصادر URL المجدولة فقط، وعدم إنشاء إشعارات التقارير";
 "autogen.Scheduler.9f973728" = "فشل جلب مصدر URL المجدول";
 "autogen.Scheduler.1118cd82" = "مصدر URL المجدول لا يحتوي على أحداث — جارٍ تخطي التقرير";
@@ -568,7 +535,6 @@
 "autogen.Scheduler.b6c248fa" = "فشل حفظ حدث تقرير الإجراء المجدول";
 "autogen.Scheduler.9046455a" = "تم إرسال إشعار تقرير URL المجدول";
 "autogen.Scheduler.1876ea54" = "فشل إنشاء تقرير URL المجدول";
-"autogen.Scheduler.7b6411d9" = "تحليل دوري لمصدر البيانات (عنصر نائب، قيد التنفيذ لاحقًا)";
 "chat.more_settings.model.not_selected" = "لم يتم تحديد نموذج";
 "chat.more_settings.title" = "المزيد من الإعدادات";
 "chat.more_settings.temperature.hint" = "القيم الأعلى تزيد الإبداع؛ والقيم الأدنى تحسّن الاستقرار.";
@@ -606,12 +572,10 @@
 "chat.attachments.type.image" = "صورة";
 "chat.attachments.type.document" = "مستند";
 "chat.attachments.display_line_format" = "%@: %@ (%@)";
-"chat.model.missing_config_notice" = "النموذج غير مُعدّ بالكامل: أضف عنوان URL الأساسي ومعرّف النموذج المصدر ومفتاح API";
 "chat.web_host.missing_config_notice" = "المضيف غير مهيأ. قم بإقران هذا الجهاز من Nola على جهاز Mac قبل استخدام أدوات المضيف.";
 "chat.web_host.auth_failed" = "فشلت مصادقة المضيف: %@";
 "chat.web_host.connection_failed" = "تعذّر الاتصال بالمضيف %@. افتح Nola على جهاز Mac الخاص بك، وفعّل اتصالات الأجهزة، وتأكد من اتصال الجهازين بالشبكة نفسها.";
 "chat.agent.permission_inactive" = "لم يعد طلب الموافقة هذا نشطًا.";
-"chat.agent.permission_resume_failed" = "لم تعد المحادثة متاحة، لذا تعذّر استئناف تشغيل أداة المضيف المصرح به.";
 "chat.model.local" = "نموذج محلي";
 "chat.model.web_backend" = "المضيف";
 "chat.model.cloud" = "نموذج سحابي";
@@ -699,8 +663,6 @@
 "chat.host_tool.status.permission_required" = "مطلوب تأكيد";
 "chat.host_tool.status.running" = "قيد التشغيل";
 "chat.host_tool.status.succeeded" = "مكتمل";
-"chat.web_agent.summary.done" = "تم";
-"chat.web_agent.summary.error_format" = "خطأ: %@";
 "common.frequency.daily" = "يوميًا";
 "common.frequency.weekly" = "أسبوعيًا";
 "common.no.zh" = "لا";
@@ -751,7 +713,6 @@
 "model.parameters.output" = "التحكم في المخرجات";
 "model.parameters.presence_penalty" = "معامل عقوبة التكرار";
 "model.parameters.repetition_penalty" = "عقوبة التكرار";
-"model.parameters.show_thinking.hint" = "يعرض ملخصات التفكير المتاحة. إيقاف هذا الخيار لا يغيّر من مستوى جهد التفكير المحدد.";
 "notification.detail.field.created_at" = "تاريخ الإنشاء";
 "notification.detail.field.dedupe_key" = "مفتاح إزالة التكرار";
 "notification.detail.field.delivered_at" = "تم التسليم في";
@@ -1943,7 +1904,6 @@
 "model.chatgpt.reopen" = "فتح";
 "model.chatgpt.invalid" = "تعذّر التحقق من تفاصيل تسجيل الدخول من ChatGPT. يُرجى تسجيل الدخول مرة أخرى.";
 "model.chatgpt.incomplete" = "لم يكتمل تفويض ChatGPT. يُرجى تسجيل الدخول مرة أخرى.";
-"model.chatgpt.expired" = "انتهت صلاحية جلسة ChatGPT. سجّل الدخول مرة أخرى ضمن الاتصالات.";
 "model.chatgpt.unavailable" = "هذا النموذج غير متاح لحساب ChatGPT الحالي. تحقق من تسجيل دخولك في الاتصالات أو اختر نموذجاً آخر.";
 "model.chatgpt.failed" = "تعذر إكمال طلب حساب ChatGPT. يرجى المحاولة لاحقًا.";
 "model.chatgpt.refresh" = "تحديث النماذج";
@@ -2126,7 +2086,6 @@
 "Clear" = "مسح";
 "Status" = "الحالة";
 "Icon" = "الأيقونة";
-"Enter a number" = "أدخل رقمًا";
 "Update service unavailable" = "خدمة التحديث غير متاحة";
 "%@, icon could not be rendered" = "%@، تعذّر عرض الأيقونة";
 "host.error.identity_changed" = "تغيّرت هوية المضيف المتصل. انسَ اقتران المضيف الحالي قبل إعادة الاتصال.";

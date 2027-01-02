@@ -70,10 +70,8 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     public var stopSequences: String = ""
     public var reasoningTier: String? = nil
     public var reasoningPreference: String? = nil
+    /// Whether the model on this phone works out its answer before it writes it. Every other model has a reasoning effort.
     public var showThinking: Bool = true
-    /// Whether the UI should progressively display streaming chunks as they arrive.
-    /// If false, the UI will only show the final generated output after the stream completes.
-    public var streamOutput: Bool = true
     public var customSystemPrompt: String = ""
 
     private enum CodingKeys: String, CodingKey {
@@ -91,7 +89,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         case reasoningTier
         case reasoningPreference
         case showThinking
-        case streamOutput
         case customSystemPrompt
     }
 
@@ -107,7 +104,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         seed: nil,
         stopSequences: "",
         showThinking: true,
-        streamOutput: true,
         customSystemPrompt: ""
     )
 
@@ -123,7 +119,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         seed: nil,
         stopSequences: "",
         showThinking: true,
-        streamOutput: true,
         customSystemPrompt: ""
     )
 
@@ -140,7 +135,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         seed: Int? = nil,
         stopSequences: String = "",
         showThinking: Bool = true,
-        streamOutput: Bool = true,
         customSystemPrompt: String = ""
     ) {
         self.maxContextLength = maxContextLength
@@ -155,7 +149,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         self.seed = seed
         self.stopSequences = stopSequences
         self.showThinking = showThinking
-        self.streamOutput = streamOutput
         self.customSystemPrompt = customSystemPrompt
     }
 
@@ -185,7 +178,6 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
             if let v = try fields.decodeIfPresent(String.self, forKey: .reasoningTier) { value.reasoningTier = v }
             if let v = try fields.decodeIfPresent(String.self, forKey: .reasoningPreference) { value.reasoningPreference = v }
             if let v = try fields.decodeIfPresent(Bool.self, forKey: .showThinking) { value.showThinking = v }
-            if let v = try fields.decodeIfPresent(Bool.self, forKey: .streamOutput) { value.streamOutput = v }
             if let v = try fields.decodeIfPresent(String.self, forKey: .customSystemPrompt) { value.customSystemPrompt = v }
             parameters = value
         }
@@ -313,20 +305,14 @@ public final class ModelParametersStore: ObservableObject {
             try validateProtocolParameters(draft)
         }
 
-        func validateProtocolParameters(_ draft: ModelParameters) throws {
+        /// Two protocols do not take every value.
+        private func validateProtocolParameters(_ draft: ModelParameters) throws {
             guard profile.runtime == "remote", let model = ModelSelectionManager.modelInfo(from: profile),
-                  !model.isWebBackend, let wireProtocol = model.wireProtocol else { return }
-            do {
-                try OpenAIProvider.validateProtocolParameters(
-                    wireProtocol, presencePenalty: draft.presencePenalty, frequencyPenalty: draft.frequencyPenalty,
-                    seed: draft.seed, hasStopSequences: draft.stopSequences.contains { !$0.isNewline }
-                )
-            } catch {
-                switch wireProtocol {
-                case .responses: throw ModelParameterValidationError.responses
-                case .anthropic: throw ModelParameterValidationError.anthropic
-                default: throw error
-                }
+                  !model.isWebBackend else { return }
+            let guided = draft.presencePenalty != 0 || draft.frequencyPenalty != 0 || draft.seed != nil
+            if model.wireProtocol == .anthropic, guided { throw ModelParameterValidationError.anthropic }
+            if model.wireProtocol == .responses, guided || draft.stopSequences.contains(where: { !$0.isNewline }) {
+                throw ModelParameterValidationError.responses
             }
         }
         #endif

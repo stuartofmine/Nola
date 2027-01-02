@@ -16,7 +16,7 @@ extension ChatManager {
             throw IOSApplicationRuntimeError.rejected("The canonical permission owner is unavailable")
         }
         let provider = execution.remoteSubmissionProviders[conversationID.uuidString]
-            ?? (execution.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider
+            ?? execution.host
         do {
             let intent = try store.remoteSubmissionIntent(conversationID: conversationID.uuidString)
             let knownRun = execution.observedRemoteRun?.run_id
@@ -48,7 +48,7 @@ extension ChatManager {
         guard let facts = try? readPermissionConfigurationOwner(conversationID: conversationID, execution: self),
               case .remote(let identity) = facts,
               let provider = remoteSubmissionProviders[conversationID.uuidString]
-                ?? (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider else { return }
+                ?? host else { return }
         guard let requestID = permissionHydration[conversationID, default: .init()].begin(identity) else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -151,33 +151,6 @@ extension ChatManager {
         hostPermissionDecisionPayload(for: request, decision: allow ? .allowOnce : .deny)
     }
 
-    static func canResumeHostPermission(permissionResumeCount: Int, maxPermissionResumes: Int) -> Bool {
-        maxPermissionResumes <= 0 || permissionResumeCount < maxPermissionResumes
-    }
-
-    func isHostPermissionResumeConversationAvailable(_ conversationId: UUID?) -> Bool {
-        guard let conversationId else {
-            return true
-        }
-        guard let store = container.conversationStore else {
-            return true
-        }
-        return (try? store.getConversation(conversationId: conversationId)) != nil
-    }
-
-    func markHostPermissionResumeUnavailable() {
-        currentResponse = ""
-        thinking = ""
-        thinkingFinished = true
-        processingState = .error(
-            NSLocalizedString(
-                "chat.agent.permission_resume_failed",
-                value: "The conversation is no longer available, so the authorized host tool run could not resume.",
-                comment: "Host tool permission resume unavailable message"
-            )
-        )
-    }
-
     /// Starting a replacement ask cancels only the old interaction. The SSE consumer
     /// never awaits HTTP delivery, so a lost acknowledgement cannot hide its successor.
     @discardableResult
@@ -208,27 +181,6 @@ extension ChatManager {
         hostPermissionSession.cancel(requestID: requestId)
     }
 
-    func submitHostPermissionInteraction(
-        _ request: HostAgentPermissionRequest,
-        conversationId: UUID?,
-        isCurrent: () -> Bool,
-        send: ([String: Any]) async throws -> Void
-    ) async throws -> HostAgentPermissionDecision {
-        try await hostPermissionSession.submit(
-            request,
-            conversationID: conversationId,
-            isCurrent: isCurrent,
-            send: send
-        ) { [weak self] request, error in
-            self?.logger.log(
-                .warn,
-                "ChatManager",
-                "Permission response failed; waiting for retry",
-                metadata: ["requestId": request.id, "error": error.localizedDescription]
-            )
-        }
-    }
-
 
     public func setPermissionModeForCurrentConversation(_ mode: ApplePermissionMode) async throws {
         guard let conversationID = currentConversationId else {
@@ -244,7 +196,7 @@ extension ChatManager {
         let policyOwner = try readPermissionConfigurationOwner(conversationID: conversationID, execution: execution)
         if case .remote(let identity) = policyOwner {
                 guard let provider = execution.remoteSubmissionProviders[conversationID.uuidString]
-                    ?? (execution.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider,
+                    ?? execution.host,
                       provider.journalSourceHostID == identity.source_host_id,
                       provider.observationClientID == identity.client_id else {
                     throw IOSApplicationRuntimeError.rejected("The active Host permission owner must be reconnected before saving")
@@ -265,7 +217,7 @@ extension ChatManager {
                 observeRemotePermissionPolicy(conversationID: conversationID, execution: execution,
                     provider: provider, identity: identity, saved: saved, mode: mode)
         } else if let provider = (execution.remoteSubmissionProviders[conversationID.uuidString]
-            ?? (execution.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider) {
+            ?? execution.host) {
             let saved = try await provider.patchConversationControlState(
                 conversationID: conversationID.uuidString,
                 patch: AppleConversationControlPatch(permissionProfile: mode.rawValue)

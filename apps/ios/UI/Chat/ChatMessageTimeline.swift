@@ -329,10 +329,6 @@ enum ChatCompactionSourceNavigator {
         }?.id
     }
 
-    static func mergingOlder(_ older: [ChatMessage], into loaded: [ChatMessage]) -> [ChatMessage] {
-        mergingFetchedOlderPages([older], into: loaded)
-    }
-
     static func mergingFetchedOlderPages(_ pagesNewestToOldest: [[ChatMessage]], into loaded: [ChatMessage]) -> [ChatMessage] {
         var seen = Set<String>()
         return (pagesNewestToOldest.reversed().flatMap { $0 } + loaded).filter { message in

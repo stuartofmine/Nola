@@ -40,32 +40,6 @@ nonisolated public enum AgentCorePermissionDecision: String, Codable, Sendable {
     case allowOnce = "allow_once", allowConversation = "allow_conversation", allowAlways = "allow_always", deny
 }
 
-nonisolated public struct AgentCorePermissionSpec: Codable, Sendable, Equatable {
-    public var capability: AgentCoreCapability
-    public var rationale: String
-    public var scope: String?
-    public var requiresUserConsent: Bool
-
-    public init(capability: AgentCoreCapability, rationale: String = "", scope: String? = nil, requiresUserConsent: Bool = true) {
-        self.capability = capability; self.rationale = rationale; self.scope = scope; self.requiresUserConsent = requiresUserConsent
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case capability, rationale, scope, requiresUserConsent = "requires_user_consent"
-    }
-}
-
-nonisolated public struct AgentCoreToolCall: Codable, Sendable, Equatable {
-    public var id: String
-    public var name: String
-    public var arguments: AgentCoreJSONValue
-    public var permission: AgentCorePermissionSpec?
-
-    public init(id: String = "", name: String, arguments: AgentCoreJSONValue = .object([:]), permission: AgentCorePermissionSpec? = nil) {
-        self.id = id; self.name = name; self.arguments = arguments; self.permission = permission
-    }
-}
-
 nonisolated public struct AgentCoreTokenUsage: Codable, Sendable, Equatable {
     public var promptTokens, cachedInputTokens, cacheWriteInputTokens, completionTokens, totalTokens, reasoningTokens: Int?
 

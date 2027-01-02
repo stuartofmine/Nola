@@ -329,7 +329,6 @@
 "model_downloader.error.file_download_failed_after_retries_format" = "Не удалось скачать %1$@ после %2$d попыток.";
 "model_downloader.error.unable_to_open_file" = "Не удалось открыть файл.";
 
-"unified_storage.error.invalid_candidate_index" = "Недопустимый индекс кандидата.";
 
 "health_data_source.error.deallocated" = "HealthDataSource был освобождён.";
 
@@ -347,8 +346,8 @@
 
 "model.parameters.navigation_title_format" = "Параметры %@";
 "model.parameters.reset_defaults" = "Сбросить по умолчанию";
-"model.parameters.show_thinking" = "Показывать рассуждения модели (thinking)";
-"model.parameters.stream_output" = "Потоковый вывод";
+"model.parameters.think_first" = "Думать перед ответом";
+"model.parameters.think_first.hint" = "Модель сначала обдумывает ответ. Медленнее, но часто лучше.";
 "model.parameters.tokens_format" = "%d токенов";
 
 "model.picker.title" = "Выбрать модель";
@@ -388,15 +387,6 @@
 "url_fetcher.format.html_found" = "Разобрано в формате HTML, извлечено %d событий";
 
 /* AUTOGEN: UI hardcoded → localized */
-"autogen.MLXTestView.1d5258bc" = "Используется модель: Qwen3 4B (локальный файл)";
-"autogen.MLXTestView.48457675" = "Подготовка к локальной инференции (MLX)...";
-"autogen.MLXTestView.f2cd5ae9" = "Командная встреча";
-"autogen.MLXTestView.c36f20a6" = "Запуск генерации сводки...";
-"autogen.MLXTestView.e051e4e6" = "Инференция завершена: общее время %.2fs";
-"autogen.MLXTestView.c2d273a2" = "Таймаут инференции: генерация заняла >90 с; уменьшите maxTokens или используйте более быструю модель";
-"autogen.MLXTestView.73754ade" = "Отправить еженедельный отчёт";
-"autogen.MLXTestView.6849b829" = "Ошибка: модель не загружена";
-"autogen.MLXTestView.4949e39c" = "Обсуждение проекта";
 "autogen.NotificationDetailView.28ff5ffe" = "Здоровье";
 "autogen.NotificationDetailView.1a26edf9" = "Другое";
 "autogen.NotificationDetailView.640e8fc4" = "Планируемое действие (URL)";
@@ -407,8 +397,6 @@
 "autogen.NotificationDetailView.ec7b537e" = "Пользовательская задача";
 "autogen.ModelDownloadView.e0dab22b" = "Загрузка не удалась";
 "autogen.ModelDownloadView.238c0cc1" = "Не удалось удалить модель";
-"autogen.LLMClient.d01e6a95" = "(нет ответа)";
-"autogen.ModelService.e09bb0e6" = "Обнаружен симулятор — используется заглушка локального провайдера вместо MLX";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource включён";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource отключён";
 "autogen.ServiceContainer.4d294c08" = "Авторизация HealthKit не удалась";
@@ -427,10 +415,6 @@
 "autogen.DataManager.640e954b" = "Начать очистку всех данных";
 "autogen.DataManager.9e60996c" = "Не удалось очистить локальное файловое хранилище";
 "autogen.DataManager.f56bfab6" = "Все данные очищены";
-"autogen.DataManager.2707fc27" = "Начать экспорт данных HealthKit";
-"autogen.DataManager.72b82bb2" = "Данные метрик HealthKit добавлены";
-"autogen.DataManager.7e09322c" = "Экспорт данных HealthKit выполнен успешно";
-"autogen.DataManager.f97c62e7" = "Экспорт данных HealthKit не удался";
 "autogen.DataManager.19498a0c" = "Keychain очищен";
 "autogen.MedicationService.a563fd56" = "Загрузка локального индекса";
 "autogen.MedicationService.9bb13bb1" = "Локальные данные о лекарствах не найдены (medications.json)";
@@ -492,8 +476,6 @@
 "autogen.NotificationService.7d112e59" = "Уведомление отправлено";
 "autogen.NotificationService.337bdb4b" = "Пропустить дублирующие плановые уведомления";
 "autogen.NotificationService.ac4ec9aa" = "Уведомление отменено";
-"autogen.NotificationService.70ee1939" = "Все уведомления очищены";
-"autogen.NotificationService.ccb981dd" = "История уведомлений очищена";
 "autogen.NotificationService.cbd8dc66" = "Категории уведомлений настроены";
 "autogen.NotificationService.24221727" = "🚨 Важное напоминание Nola";
 "autogen.NotificationService.b92a5a6b" = "💡 Напоминание Nola";
@@ -528,8 +510,6 @@
 "autogen.DataSourceTypes.3684772e" = "Синхронизирует все события из системного календаря, помогая планировать время и не пропускать важные встречи.";
 "autogen.DataSourceTypes.b186e113" = "Интегрирует напоминания, чтобы все задачи были под контролем и важная работа выполнялась вовремя.";
 "autogen.DataSourceTypes.18c3106d" = "Анализирует данные о здоровье и даёт персонализированные рекомендации для поддержания здоровых привычек и состояния организма.";
-"autogen.URLFetcherService.5a5f0ecf" = "URL без HTTPS";
-"autogen.URLFetcherService.371f0e30" = "Добавить источник данных";
 "autogen.URLFetcherService.c40ac45d" = "Удалить источник данных";
 "autogen.URLFetcherService.5067150c" = "Обновить источник данных";
 "autogen.URLFetcherService.760bf4a9" = "Неверный URL, пропуск добавления в историю";
@@ -571,9 +551,6 @@
 "autogen.Scheduler.67c471a2" = "Планирование фоновой обработки (BGProcessing)";
 "autogen.Scheduler.61d32f61" = "Следующая фоновая обработка запланирована";
 "autogen.Scheduler.141780c1" = "Планирование фоновой обработки не удалось";
-"autogen.Scheduler.af60885d" = "Ручной запуск генерации сводки";
-"autogen.Scheduler.0df7a9f3" = "Ручной запуск сейчас: нет настроенных плановых URL-действий";
-"autogen.Scheduler.700374cd" = "Ручной запуск планового URL-действия";
 "autogen.Scheduler.c17e8c5b" = "Ручной запуск сейчас: плановое URL-действие не найдено";
 "autogen.Scheduler.f7092ea4" = "Ручной запуск сейчас: действие не включено";
 "autogen.Scheduler.04018530" = "Ручной запуск сейчас: у действия не настроено расписание";
@@ -590,13 +567,7 @@
 "autogen.Scheduler.7704a080" = "Задача сработала слишком рано, ожидание времени выполнения";
 "autogen.Scheduler.1c5c5747" = "Фоновая обработка: подготовка выполнения запланированных URL-действий";
 "autogen.Scheduler.1c099943" = "Фоновая обработка завершена";
-"autogen.Scheduler.a43d1f16" = "Нет событий, пропуск сводки";
-"autogen.Scheduler.d01983b8" = "Предобработка завершена";
-"autogen.Scheduler.d157c0c2" = "Кандидаты после фильтрации правил";
-"autogen.Scheduler.a15945a4" = "Сейчас период тишины, уведомления пропущены";
-"autogen.Scheduler.67db48b7" = "LLM: генерация сводки завершена";
 "autogen.Scheduler.7cb0753d" = "Сохранение ProcessedEvent не удалось";
-"autogen.Scheduler.30b349b6" = "LLM: генерация сводки не удалась";
 "autogen.Scheduler.410abcf5" = "В период тишины: только сбор запланированных URL-источников, генерация отчётов/уведомлений пропущена";
 "autogen.Scheduler.9f973728" = "Сбор запланированного URL-источника не удался";
 "autogen.Scheduler.1118cd82" = "Запланированный URL-источник без событий, пропуск отчёта";
@@ -607,7 +578,6 @@
 "autogen.Scheduler.b6c248fa" = "Сохранение события отчёта запланированного действия не удалось";
 "autogen.Scheduler.9046455a" = "Уведомление отчёта запланированного URL отправлено";
 "autogen.Scheduler.1876ea54" = "Генерация отчёта запланированного URL не удалась";
-"autogen.Scheduler.7b6411d9" = "Периодический анализ источников данных (плейсхолдер, реализуется позже)";
 
 
 /* Chat localization fallback entries (pending native ru translation) */
@@ -642,12 +612,10 @@
 "chat.context.mcp.host.resources" = "Ресурсы";
 "chat.context.mcp.host.templates" = "Шаблоны ресурсов";
 "chat.context.mcp.host.prompts" = "Промпты";
-"chat.model.missing_config_notice" = "Модель настроена не полностью: укажите Base URL, ID upstream-модели и API Key";
 "chat.web_host.missing_config_notice" = "Хост не настроен. Сначала свяжите это устройство через Nola на Mac.";
 "chat.web_host.auth_failed" = "Ошибка аутентификации хоста: %@";
 "chat.web_host.connection_failed" = "Не удалось подключиться к хосту %@. Откройте Nola на Mac, включите подключения устройств и убедитесь, что оба устройства находятся в одной сети.";
 "chat.agent.permission_inactive" = "Этот запрос на подтверждение больше не действует.";
-"chat.agent.permission_resume_failed" = "Диалог больше недоступен, поэтому продолжение запуска авторизованного инструмента хоста не удалось.";
 "chat.markdown.code" = "Код";
 "chat.markdown.code.copied" = "Скопировано";
 "chat.markdown.table.title" = "Таблица";
@@ -734,8 +702,6 @@
 "chat.host_tool.status.permission_required" = "Требуется подтверждение";
 "chat.host_tool.status.running" = "Выполняется";
 "chat.host_tool.status.succeeded" = "Готово";
-"chat.web_agent.summary.done" = "Готово";
-"chat.web_agent.summary.error_format" = "\nОшибка: %@\n";
 "common.frequency.daily" = "Ежедневно";
 "common.frequency.weekly" = "Еженедельно";
 "common.no.zh" = "Нет";
@@ -786,7 +752,6 @@
 "model.parameters.output" = "Управление выводом";
 "model.parameters.presence_penalty" = "Штраф присутствия";
 "model.parameters.repetition_penalty" = "Штраф повторов";
-"model.parameters.show_thinking.hint" = "Показывает доступные сводки рассуждений. Отключение не меняет выбранную глубину рассуждений.";
 "notification.detail.field.created_at" = "Создано";
 "notification.detail.field.dedupe_key" = "Ключ дедупликации";
 "notification.detail.field.delivered_at" = "Доставлено";
@@ -1396,10 +1361,6 @@
 "scheduled_actions.history.unavailable" = "История запусков недоступна. Повторите попытку, когда локальное хранилище будет готово.";
 "personal.intelligence.clear.failed" = "Не удалось очистить изученные данные. Повторите попытку, когда локальное хранилище будет готово.";
 "personal.intelligence.load.failed" = "Не удалось загрузить изученные данные. Предыдущие результаты сохранены. Попробуйте обновить.";
-"scheduled_actions.run_status.answered" = "Ответ дан";
-"scheduled_actions.run_status.action_completed" = "Действие выполнено";
-"scheduled_actions.run_status.incomplete" = "Не завершено";
-"scheduled_actions.run_status.blocked" = "Заблокировано";
 "scheduled_actions.run_status.cancelled" = "отменено";
 "chat.learning.save_failed" = "Не удалось сохранить исправление. Черновик сохранён; повторите попытку.";
 "history.detail.available" = "Доступно";
@@ -2170,7 +2131,6 @@
 "model.chatgpt.reopen" = "Открыть";
 "model.chatgpt.invalid" = "Не удалось проверить данные для входа в ChatGPT. Войдите снова.";
 "model.chatgpt.incomplete" = "Авторизация ChatGPT не завершена. Войдите снова.";
-"model.chatgpt.expired" = "Срок действия сеанса ChatGPT истёк. Войдите снова в разделе «Связь».";
 "model.chatgpt.unavailable" = "Эта модель недоступна для текущего аккаунта ChatGPT. Проверьте аккаунт в разделе «Связь» или выберите другую модель.";
 "model.chatgpt.failed" = "Не удалось выполнить запрос для аккаунта ChatGPT. Повторите попытку позже.";
 "model.chatgpt.refresh" = "Обновить модели";
@@ -2362,7 +2322,6 @@
 "tab.chat" = "Чат";
 "memory.title" = "Память";
 "Icon" = "Значок";
-"Enter a number" = "Введите число";
 "Update service unavailable" = "Служба обновлений недоступна";
 "%@, icon could not be rendered" = "%@, не удалось отобразить значок";
 "host.error.identity_changed" = "Идентификатор подключённого хоста изменился. Удалите существующее сопряжение перед повторным подключением.";

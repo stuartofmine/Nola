@@ -933,16 +933,6 @@ nonisolated enum AppleSSEFrameParser {
         }
         return text
     }
-    static func dataLineValue(_ line: String) -> String? {
-        let norm = line.hasSuffix("\r") ? String(line.dropLast()) : line
-        guard norm.hasPrefix("data:") else { return nil }
-        var v = String(norm.dropFirst(5)); if v.first == " " { v.removeFirst() }; return v
-    }
-    static func framePayload(from dataLines: [String]) -> String? {
-        guard !dataLines.isEmpty else { return nil }
-        let raw = dataLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? nil : raw
-    }
     static func decodeJSONFrame(_ raw: String, token: String) throws -> [String: Any]? {
         let trimmed = trimPayload(raw)
         guard !trimmed.isEmpty, trimmed != "[DONE]" else { return nil }

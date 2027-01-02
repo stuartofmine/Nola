@@ -57,6 +57,7 @@ extension ChatManager {
                 // selection; the composer must retire its draft by CAS first.
                 let session = ChatManager(container: container, restorePersistedState: false, isConversationExecution: true)
                 session.selectedModelInfo = conv.selectedModelInfo
+                session.executionHost = conv.selectedModelInfo?.pairedHost
                 session.currentExecutionBackend = conv.executionBackend
                 session.knownUnsubmittedConversationID = conv.id
                 session.currentConversationId = conv.id
@@ -82,8 +83,7 @@ extension ChatManager {
            !session.processingState.blocksInput, session.activeCoreAgentTurnTask == nil {
             session.selectedModelInfo = model
             session.modelFallbackNotice = modelFallbackNotice
-            session.executionClient = (container.llmClient as? ModelService)?.makeScopedClient()
-                ?? ModelService(provider: container.llmClient)
+            session.executionHost = container.host
         }
         logger.log(.info, "ChatManager", "Model selected", metadata: [
             "model": model.name,
@@ -154,12 +154,6 @@ extension ChatManager {
         return selectedModelInfo ?? ModelSelectionManager.getLastSelectedModel()
     }
 
-    public func currentContextTokenLimit() -> Int {
-        guard let model = getCurrentModel() else { return 4_096 }
-        guard let params = try? generationParameters(for: model, conversationID: currentConversationId) else { return 4_096 }
-        return max(512, params.maxContextLength)
-    }
-
     func generationOverride(for model: ModelInfo, conversationID: UUID?) -> IOSConversationGenerationOverride {
         guard let conversationID,
               let store = container.conversationStore as? any ConversationGenerationOverrideStore else { return .init() }
@@ -167,21 +161,6 @@ extension ChatManager {
             conversationId: conversationID,
             modelKey: IOSConversationGenerationOverride.modelKey(for: model)
         )) ?? .init()
-    }
-
-    func setGenerationOverrideForCurrentConversation(
-        _ value: IOSConversationGenerationOverride,
-        model: ModelInfo
-    ) throws {
-        guard let store = container.conversationStore as? any ConversationGenerationOverrideStore,
-              let conversationID = ensureCurrentConversation() else {
-            throw ChatManagerError.failedToCreateConversation("conversation store unavailable")
-        }
-        try store.setGenerationOverride(
-            conversationId: conversationID,
-            modelKey: IOSConversationGenerationOverride.modelKey(for: model),
-            override: value
-        )
     }
 
     func generationParameters(for model: ModelInfo, conversationID: UUID?) throws -> ModelParameters {
@@ -228,12 +207,6 @@ extension ChatManager {
         if conversationID == currentConversationId, activeConversationHostPinnedSHA256 != sha {
             activeConversationHostPinnedSHA256 = sha
         }
-    }
-
-    public func refreshCachedHostPinnedSHA256(for conversationID: UUID?) {
-        let resolvedModel = conversationID.flatMap { conversation(for: $0)?.selectedModelInfo }
-            ?? selectedModelInfo
-        updateCachedHostPinnedSHA256(for: conversationID, model: resolvedModel)
     }
 
     /// Reads the cached TLS certificate SHA-256 without performing any synchronous SQLite or Rust FFI work.
@@ -353,7 +326,7 @@ extension ChatManager {
         if isRemote {
             guard let execution, !execution.processingState.blocksInput,
                   let provider = execution.remoteSubmissionProviders[convId.uuidString]
-                    ?? (execution.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider,
+                    ?? execution.host,
                   let store = container.conversationStore as? any ConversationRemoteTurnStore else {
                 throw IOSApplicationRuntimeError.rejected("Host context maintenance is unavailable while its execution owner is unresolved")
             }

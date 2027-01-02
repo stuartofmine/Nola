@@ -31,12 +31,5 @@ public final class ClientConfig: ObservableObject {
         }
     }
 
-    public func updateURLSourcesLimit(_ limit: Int) {
-        DispatchQueue.main.async {
-            self.urlSourcesLimit = max(0, limit)
-            self.defaults.set(self.urlSourcesLimit, forKey: self.pkURLLimit)
-        }
-    }
-
     public func effectiveURLLimit() -> Int { urlSourcesLimit }
 }

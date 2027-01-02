@@ -577,21 +577,6 @@ private struct AppleUINumericInput: ViewModifier {
     }
 }
 
-final class AppleUINumberFormatter: Formatter {
-    override func string(for obj: Any?) -> String? { obj as? String }
-    override func getObjectValue(_ obj: AutoreleasingUnsafeMutablePointer<AnyObject?>?, for string: String,
-                                 errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
-        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let scanner = Scanner(string: trimmed); scanner.locale = Locale.current
-        guard trimmed.isEmpty || (scanner.scanDecimal() != nil && scanner.isAtEnd) else {
-            error?.pointee = String(localized: "Enter a number") as NSString; return false
-        }
-        obj?.pointee = string as NSString; return true
-    }
-    override func isPartialStringValid(_ partialString: String, newEditingString: AutoreleasingUnsafeMutablePointer<NSString?>?,
-                                       errorDescription: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool { true }
-}
-
 // MARK: - Inline Markdown, Wave Reveal & Error Boundary
 
 private struct AppleUIWaveRevealModifier: ViewModifier {

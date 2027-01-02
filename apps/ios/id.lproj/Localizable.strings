@@ -73,7 +73,6 @@
 "model_downloader.error.download_cancelled" = "Unduhan dibatalkan.";
 "model_downloader.error.file_download_failed_after_retries_format" = "Gagal mengunduh %1$@ setelah %2$d percobaan ulang.";
 "model_downloader.error.unable_to_open_file" = "Tidak dapat membuka file.";
-"unified_storage.error.invalid_candidate_index" = "Indeks kandidat tidak valid.";
 "health_data_source.error.deallocated" = "HealthDataSource telah didealokasi.";
 "model_downloader.error.no_downloaded_file_found" = "Tidak ada file unduhan yang ditemukan.";
 "alert.title" = "Peringatan";
@@ -302,10 +301,6 @@
 "scheduled_actions.overview.status.partial" = "Sebagian";
 "scheduled_actions.overview.status.skipped" = "Dilewati";
 "scheduled_actions.overview.status.failed" = "Gagal";
-"scheduled_actions.run_status.answered" = "Dijawab";
-"scheduled_actions.run_status.action_completed" = "Tindakan selesai";
-"scheduled_actions.run_status.incomplete" = "Belum selesai";
-"scheduled_actions.run_status.blocked" = "Diblokir";
 "scheduled_actions.run_status.cancelled" = "Dibatalkan";
 "scheduled_actions.run_now" = "Jalankan Sekarang";
 "scheduled_actions.running" = "Berjalan…";
@@ -349,8 +344,8 @@
 "scheduled_actions.latest_run.failed" = "Eksekusi terjadwal terbaru: Gagal";
 "common.confirm" = "Konfirmasi";
 "model.parameters.tokens_format" = "%d token";
-"model.parameters.show_thinking" = "Tampilkan penalaran model (pemikiran)";
-"model.parameters.stream_output" = "Alirkan output";
+"model.parameters.think_first" = "Berpikir sebelum menjawab";
+"model.parameters.think_first.hint" = "Model memikirkan jawabannya dulu. Lebih lambat, sering kali lebih baik.";
 "model.parameters.reset_defaults" = "Atur ulang ke bawaan";
 "model.parameters.navigation_title_format" = "Parameter %@";
 "mlx.test.params_title" = "Parameter inferensi";
@@ -363,15 +358,6 @@
 "urlsources.format.json" = "JSON";
 "urlsources.format.icalendar" = "iCalendar";
 "urlsources.url_field" = "URL";
-"autogen.MLXTestView.1d5258bc" = "Menggunakan model: Qwen3 4B (berkas lokal)";
-"autogen.MLXTestView.48457675" = "Menyiapkan eksekusi inferensi lokal (MLX)...";
-"autogen.MLXTestView.f2cd5ae9" = "Rapat tim";
-"autogen.MLXTestView.c36f20a6" = "Memulai pembuatan ringkasan...";
-"autogen.MLXTestView.e051e4e6" = "Inferensi selesai: total waktu %.2fs";
-"autogen.MLXTestView.c2d273a2" = "Batas waktu inferensi habis: pembuatan memakan waktu lebih dari 90s; pertimbangkan untuk mengurangi maxTokens atau menggunakan model yang lebih cepat";
-"autogen.MLXTestView.73754ade" = "Kirim laporan mingguan";
-"autogen.MLXTestView.6849b829" = "Kesalahan: model belum diunduh";
-"autogen.MLXTestView.4949e39c" = "Diskusi proyek";
 "autogen.NotificationDetailView.28ff5ffe" = "Kesehatan";
 "autogen.NotificationDetailView.1a26edf9" = "Lainnya";
 "autogen.NotificationDetailView.640e8fc4" = "Tindakan terjadwal (URL)";
@@ -382,8 +368,6 @@
 "autogen.NotificationDetailView.ec7b537e" = "Tugas kustom";
 "autogen.ModelDownloadView.e0dab22b" = "Unduhan gagal";
 "autogen.ModelDownloadView.238c0cc1" = "Gagal menghapus model";
-"autogen.LLMClient.d01e6a95" = "(Tidak ada respons)";
-"autogen.ModelService.e09bb0e6" = "Simulator terdeteksi — menggunakan penyedia lokal sementara alih-alih MLX";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource diaktifkan";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource dinonaktifkan";
 "autogen.ServiceContainer.4d294c08" = "Otorisasi HealthKit gagal";
@@ -400,10 +384,6 @@
 "autogen.DataManager.640e954b" = "Mulai hapus semua data";
 "autogen.DataManager.9e60996c" = "Gagal membersihkan penyimpanan file lokal";
 "autogen.DataManager.f56bfab6" = "Semua data dihapus";
-"autogen.DataManager.2707fc27" = "Mulai ekspor data HealthKit";
-"autogen.DataManager.72b82bb2" = "Data metrik HealthKit ditambahkan";
-"autogen.DataManager.7e09322c" = "Ekspor data HealthKit berhasil";
-"autogen.DataManager.f97c62e7" = "Ekspor data HealthKit gagal";
 "autogen.DataManager.19498a0c" = "Keychain dibersihkan";
 "autogen.MedicationService.a563fd56" = "Memuat indeks lokal";
 "autogen.MedicationService.9bb13bb1" = "Data obat lokal tidak ditemukan (medications.json)";
@@ -453,8 +433,6 @@
 "autogen.NotificationService.7d112e59" = "Notifikasi terkirim";
 "autogen.NotificationService.337bdb4b" = "Lewati notifikasi terjadwal duplikat";
 "autogen.NotificationService.ac4ec9aa" = "Notifikasi dibatalkan";
-"autogen.NotificationService.70ee1939" = "Semua notifikasi dihapus";
-"autogen.NotificationService.ccb981dd" = "Riwayat notifikasi dibersihkan";
 "autogen.NotificationService.cbd8dc66" = "Kategori notifikasi dikonfigurasi";
 "autogen.NotificationService.24221727" = "🚨 Pengingat Penting Nola";
 "autogen.NotificationService.b92a5a6b" = "💡 Pengingat Nola";
@@ -489,8 +467,6 @@
 "autogen.DataSourceTypes.3684772e" = "Sinkronkan acara dari kalender sistem Anda agar tidak melewatkan rapat atau aktivitas penting.";
 "autogen.DataSourceTypes.b186e113" = "Integrasikan Pengingat agar daftar tugas tetap terkendali dan tugas penting selesai tepat waktu.";
 "autogen.DataSourceTypes.18c3106d" = "Analisis data Health dan berikan saran yang dipersonalisasi untuk membantu Anda menjaga kebiasaan sehat.";
-"autogen.URLFetcherService.5a5f0ecf" = "URL non-HTTPS";
-"autogen.URLFetcherService.371f0e30" = "Tambah sumber data";
 "autogen.URLFetcherService.c40ac45d" = "Hapus sumber data";
 "autogen.URLFetcherService.5067150c" = "Perbarui sumber data";
 "autogen.URLFetcherService.760bf4a9" = "URL tidak valid — melewati penambahan ke riwayat";
@@ -532,9 +508,6 @@
 "autogen.Scheduler.67c471a2" = "Menjadwalkan tugas pemrosesan latar belakang (BGProcessing)";
 "autogen.Scheduler.61d32f61" = "Tugas pemrosesan latar belakang berikutnya dijadwalkan";
 "autogen.Scheduler.141780c1" = "Penjadwalan pemrosesan latar belakang gagal";
-"autogen.Scheduler.af60885d" = "Pemicu manual: buat ringkasan";
-"autogen.Scheduler.0df7a9f3" = "Eksekusi manual: tidak ada tindakan URL terjadwal yang dikonfigurasi";
-"autogen.Scheduler.700374cd" = "Menjalankan tindakan URL terjadwal secara manual";
 "autogen.Scheduler.c17e8c5b" = "Eksekusi manual: tindakan URL terjadwal tidak ditemukan";
 "autogen.Scheduler.f7092ea4" = "Eksekusi manual: tindakan tidak diaktifkan";
 "autogen.Scheduler.04018530" = "Eksekusi manual: tindakan tidak memiliki jadwal yang dikonfigurasi";
@@ -551,13 +524,7 @@
 "autogen.Scheduler.7704a080" = "Tugas pemrosesan dipicu terlalu awal — menunggu hingga waktu terjadwal";
 "autogen.Scheduler.1c5c5747" = "Menyiapkan eksekusi tindakan URL terjadwal dalam tugas pemrosesan latar belakang";
 "autogen.Scheduler.1c099943" = "Tugas pemrosesan latar belakang selesai";
-"autogen.Scheduler.a43d1f16" = "Tidak ada acara — melewati ringkasan";
-"autogen.Scheduler.d01983b8" = "Prapemrosesan selesai";
-"autogen.Scheduler.d157c0c2" = "Kandidat setelah pemfilteran aturan";
-"autogen.Scheduler.a15945a4" = "Sedang dalam jam hening — melewati notifikasi";
-"autogen.Scheduler.67db48b7" = "Pembuatan ringkasan LLM selesai";
 "autogen.Scheduler.7cb0753d" = "Gagal menyimpan ProcessedEvent";
-"autogen.Scheduler.30b349b6" = "Pembuatan ringkasan LLM gagal";
 "autogen.Scheduler.410abcf5" = "Pada jam tenang: hanya ambil sumber URL terjadwal, jangan buat notifikasi laporan";
 "autogen.Scheduler.9f973728" = "Gagal mengambil sumber URL terjadwal";
 "autogen.Scheduler.1118cd82" = "Sumber URL terjadwal tidak memiliki peristiwa — melewati laporan";
@@ -568,7 +535,6 @@
 "autogen.Scheduler.b6c248fa" = "Gagal menyimpan peristiwa laporan tindakan terjadwal";
 "autogen.Scheduler.9046455a" = "Notifikasi laporan URL terjadwal terkirim";
 "autogen.Scheduler.1876ea54" = "Gagal membuat laporan URL terjadwal";
-"autogen.Scheduler.7b6411d9" = "Analisis sumber data berkala (placeholder, akan diimplementasikan)";
 "chat.more_settings.model.not_selected" = "Tidak ada model yang dipilih";
 "chat.more_settings.title" = "Pengaturan Lainnya";
 "chat.more_settings.temperature.hint" = "Nilai lebih tinggi meningkatkan kreativitas; nilai lebih rendah meningkatkan stabilitas.";
@@ -606,12 +572,10 @@
 "chat.attachments.type.image" = "Gambar";
 "chat.attachments.type.document" = "Dokumen";
 "chat.attachments.display_line_format" = "%@: %@ (%@)";
-"chat.model.missing_config_notice" = "Model belum dikonfigurasi sepenuhnya: tambahkan URL Dasar, ID model upstream, dan Kunci API";
 "chat.web_host.missing_config_notice" = "Host belum dikonfigurasi. Pasangkan perangkat ini dari Nola di Mac Anda sebelum menggunakan alat host.";
 "chat.web_host.auth_failed" = "Autentikasi host gagal: %@";
 "chat.web_host.connection_failed" = "Tidak dapat terhubung ke host %@. Buka Nola di Mac Anda, aktifkan koneksi perangkat, dan pastikan kedua perangkat berada di jaringan yang sama.";
 "chat.agent.permission_inactive" = "Permintaan persetujuan ini tidak lagi aktif.";
-"chat.agent.permission_resume_failed" = "Percakapan tidak lagi tersedia, sehingga eksekusi alat host yang diotorisasi tidak dapat dilanjutkan.";
 "chat.model.local" = "Model lokal";
 "chat.model.web_backend" = "Host";
 "chat.model.cloud" = "Model cloud";
@@ -699,8 +663,6 @@
 "chat.host_tool.status.permission_required" = "Konfirmasi diperlukan";
 "chat.host_tool.status.running" = "Berjalan";
 "chat.host_tool.status.succeeded" = "Selesai";
-"chat.web_agent.summary.done" = "Selesai";
-"chat.web_agent.summary.error_format" = "Galat: %@";
 "common.frequency.daily" = "Harian";
 "common.frequency.weekly" = "Mingguan";
 "common.no.zh" = "Tidak";
@@ -751,7 +713,6 @@
 "model.parameters.output" = "Kontrol output";
 "model.parameters.presence_penalty" = "Penalti kehadiran";
 "model.parameters.repetition_penalty" = "Penalti pengulangan";
-"model.parameters.show_thinking.hint" = "Menampilkan ringkasan penalaran yang tersedia. Menonaktifkan ini tidak mengubah tingkat upaya penalaran yang dipilih.";
 "notification.detail.field.created_at" = "Dibuat pada";
 "notification.detail.field.dedupe_key" = "Kunci deduplikasi";
 "notification.detail.field.delivered_at" = "Terkirim pada";
@@ -1943,7 +1904,6 @@
 "model.chatgpt.reopen" = "Buka";
 "model.chatgpt.invalid" = "Tidak dapat memverifikasi detail masuk dari ChatGPT. Silakan masuk lagi.";
 "model.chatgpt.incomplete" = "Otorisasi ChatGPT tidak selesai. Silakan masuk lagi.";
-"model.chatgpt.expired" = "Sesi ChatGPT Anda telah berakhir. Masuk kembali di bawah Koneksi.";
 "model.chatgpt.unavailable" = "Model ini tidak tersedia untuk akun ChatGPT saat ini. Periksa proses masuk Anda di Koneksi atau pilih model lain.";
 "model.chatgpt.failed" = "Tidak dapat menyelesaikan permintaan akun ChatGPT. Silakan coba lagi nanti.";
 "model.chatgpt.refresh" = "Segarkan model";
@@ -2126,7 +2086,6 @@
 "Clear" = "Bersihkan";
 "Status" = "Status";
 "Icon" = "Ikon";
-"Enter a number" = "Masukkan angka";
 "Update service unavailable" = "Layanan pembaruan tidak tersedia";
 "%@, icon could not be rendered" = "%@, ikon tidak dapat dirender";
 "host.error.identity_changed" = "Identitas host yang terhubung berubah. Lupakan penyandingan host yang ada sebelum menghubungkan kembali.";

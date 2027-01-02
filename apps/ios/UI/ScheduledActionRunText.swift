@@ -30,52 +30,6 @@ enum ScheduledActionRunText {
         }
     }
 
-    enum StatusTone: Equatable {
-        case neutral, success, attention, failure
-
-        var color: Color {
-            switch self {
-            case .neutral: return .secondary
-            case .success: return DesignTokens.successColor
-            case .attention: return DesignTokens.warningColor
-            case .failure: return DesignTokens.dangerColor
-            }
-        }
-    }
-
-    struct StatusPresentation {
-        let title: String
-        let symbol: String
-        let tone: StatusTone
-    }
-
-    static func statusPresentation(_ status: LocalJSONStorage.ScheduledActionRunRecord.Status) -> StatusPresentation {
-        switch status {
-        // These are active built-in scheduled-source outcomes, not aliases for
-        // the canonical agent Run result variants below.
-        case .success:
-            return .init(title: L10n.scheduledActionsOverviewStatusOk, symbol: "checkmark.circle.fill", tone: .success)
-        case .partial:
-            return .init(title: L10n.scheduledActionsOverviewStatusPartial, symbol: "exclamationmark.triangle.fill", tone: .attention)
-        case .skipped:
-            return .init(title: L10n.scheduledActionsOverviewStatusSkipped, symbol: "pause.circle.fill", tone: .neutral)
-        case .delegationAccepted:
-            return .init(title: String(localized: "Delegated"), symbol: "arrow.triangle.branch", tone: .neutral)
-        case .answered:
-            return .init(title: NSLocalizedString("scheduled_actions.run_status.answered", value: "Answered", comment: "Canonical answer-only result"), symbol: "text.bubble", tone: .neutral)
-        case .actionCompleted:
-            return .init(title: NSLocalizedString("scheduled_actions.run_status.action_completed", value: "Action completed", comment: "Canonical action completed result"), symbol: "checkmark.circle.fill", tone: .success)
-        case .incomplete:
-            return .init(title: NSLocalizedString("scheduled_actions.run_status.incomplete", value: "Incomplete", comment: "Canonical incomplete result"), symbol: "exclamationmark.circle", tone: .attention)
-        case .blocked:
-            return .init(title: NSLocalizedString("scheduled_actions.run_status.blocked", value: "Blocked", comment: "Canonical blocked result; not execution failure"), symbol: "hand.raised", tone: .attention)
-        case .cancelled:
-            return .init(title: NSLocalizedString("scheduled_actions.run_status.cancelled", value: "Cancelled", comment: "Canonical cancelled result"), symbol: "stop.circle", tone: .neutral)
-        case .failed:
-            return .init(title: L10n.scheduledActionsOverviewStatusFailed, symbol: "xmark.circle.fill", tone: .failure)
-        }
-    }
-
     static func reasonSummaryText(for run: LocalJSONStorage.ScheduledActionRunRecord) -> String {
         reasonText(for: run, includeRawFallback: true)
     }

@@ -34,17 +34,6 @@ final class MacInspectorNavigationState: ObservableObject {
     let goalDrafts = MacInspectorGoalDraftStore()
     @Published var expandedKnowledge: Set<MacInspectorKnowledgePane> = []
 
-    func setKnowledgeExpanded(_ pane: MacInspectorKnowledgePane, _ expanded: Bool) {
-        if expanded {
-            expandedKnowledge.insert(pane)
-            isUpdatingReveal = true
-            selectedTab = .context
-            isUpdatingReveal = false
-        } else {
-            expandedKnowledge.remove(pane)
-        }
-    }
-
     func select(_ tab: MacChatInspector.InspectorTab, isVisible: Bool) -> Bool {
         let remainsVisible = !isVisible || selectedTab != tab
         selectedTab = tab

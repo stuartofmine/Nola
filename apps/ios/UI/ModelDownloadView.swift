@@ -9,6 +9,7 @@ struct ModelDownloadView: View {
     @EnvironmentObject private var container: ServiceContainer
     @State private var showingDeleteAlert = false
     @State private var modelToDelete: ModelDownloader.ModelType?
+    @State private var modelToTest: ModelInfo?
     @State private var refreshTrigger = false
     @State private var operationError: String?
     @State private var selectedModelID: String? = nil
@@ -122,11 +123,11 @@ struct ModelDownloadView: View {
                         ModelRow(
                             model: model, downloader: downloader, isSelected: selectedModelID == model.rawValue,
                             onSelect: { selectLocalModel(model) },
+                            onTest: { modelToTest = model.canonicalModelInfo },
                             onDelete: { modelToDelete = model; showingDeleteAlert = true }
                         )
                     }
                 }
-                if !downloader.downloadedModels.isEmpty { localModelTestSection }
                 diskSpaceSection
                 notesSection
             }
@@ -144,6 +145,7 @@ struct ModelDownloadView: View {
         }
         .onReceive(container.chatManager.$selectedModelInfo) { selectedModelID = $0?.isLocal == true ? $0?.id : nil }
         .onReceive(container.modelDownloader.objectWillChange) { _ in refreshTrigger.toggle() }
+        .sheet(item: $modelToTest) { model in NavigationStack { IOSModelInferenceTestView(model: model).environmentObject(container) } }
         .alert(L10n.modelDeleteTitle, isPresented: $showingDeleteAlert) {
             Button(L10n.modelDeleteCancel, role: .cancel) { modelToDelete = nil }
             Button(L10n.modelDeleteConfirm, role: .destructive) {
@@ -307,40 +309,10 @@ struct ModelDownloadView: View {
         } else {
             MLXService.shared.stop()
             container.chatManager.selectedModelInfo = nil
-            container.useLocalModel = false
             container.configurationModel = nil
             ModelSelectionManager.clearSelectedModel()
             container.reconfigureIfPossible(selectedModel: nil)
             selectedModelID = nil
-        }
-    }
-
-    @ViewBuilder
-    private var localModelTestSection: some View {
-        Section(header: Text(L10n.modelLocalTestTitle)) {
-            NavigationLink { MLXTestView().environmentObject(container) } label: {
-                HStack {
-                    Image(systemName: "play.circle.fill").foregroundColor(DesignTokens.successColor).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.modelLocalTestTitle).fontWeight(.medium)
-                        Text(L10n.modelLocalTestDesc).font(.caption).foregroundColor(.secondary)
-                    }
-                    Spacer()
-                }
-            }
-            NavigationLink {
-                IOSModelInferenceTestView(model: ModelInfo(id: ModelDownloader.ModelType.qwen3_5_4b.rawValue, name: ModelDownloader.ModelType.qwen3_5_4b.displayName, source: "local", isLocal: true))
-                    .environmentObject(container)
-            } label: {
-                HStack {
-                    Image(systemName: "gearshape.2.fill").foregroundColor(DesignTokens.primaryColor)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.modelAdvancedTestTitle).fontWeight(.medium)
-                        Text(L10n.modelAdvancedTestDesc).font(.caption).foregroundColor(.secondary)
-                    }
-                    Spacer()
-                }
-            }
         }
     }
 
@@ -392,6 +364,7 @@ struct ModelRow: View {
     @ObservedObject var downloader: ModelDownloader
     let isSelected: Bool
     let onSelect: () -> Void
+    let onTest: () -> Void
     let onDelete: () -> Void
     private var hasIncompleteDirectory: Bool { downloader.hasIncompleteDownload(model) }
 
@@ -423,7 +396,14 @@ struct ModelRow: View {
                                 .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
                                 .accessibilityIdentifier("model.download.use.\(model.rawValue)")
                         }
-                        modelActionIcon("trash", color: .red, role: .destructive, label: NSLocalizedString("model.delete.confirm", value: "Delete model", comment: "Local model action"), action: onDelete)
+                        Menu {
+                            Button(action: onTest) { Label(NSLocalizedString("model.test.title", value: "Test model", comment: "Local model action"), systemImage: "gauge.with.dots.needle.67percent") }
+                            Button(role: .destructive, action: onDelete) { Label(NSLocalizedString("model.delete.confirm", value: "Delete model", comment: "Local model action"), systemImage: "trash") }
+                        } label: {
+                            Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(DesignTokens.secondaryContentColor).frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(NSLocalizedString("model.center.more_actions", value: "Model actions", comment: "Local model actions"))
                     }
                 } else if hasIncompleteDirectory {
                     HStack(spacing: 8) {

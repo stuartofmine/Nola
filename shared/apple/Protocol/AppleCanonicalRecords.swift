@@ -21,63 +21,6 @@ nonisolated struct AppleCanonicalProductSetting: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated struct AppleCanonicalPendingSyncChange: Codable, Equatable, Sendable {
-    let operationID: String
-    let entityType: String
-    let entityID: String
-    let revision: Int64
-    let deleted: Bool
-    let payloadJSON: String
-    let createdAtMs: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case revision, deleted
-        case operationID = "operation_id"
-        case entityType = "entity_type"
-        case entityID = "entity_id"
-        case payloadJSON = "payload_json"
-        case createdAtMs = "created_at_ms"
-    }
-}
-
-nonisolated struct AppleCanonicalSyncCursor: Codable, Equatable, Sendable {
-    let replicaID: String
-    let cursor: Int64
-    let updatedAtMs: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case cursor
-        case replicaID = "replica_id"
-        case updatedAtMs = "updated_at_ms"
-    }
-}
-
-nonisolated struct AppleCanonicalRemoteSyncChange: Codable, Equatable, Sendable {
-    let cursor: Int64
-    let operationID: String
-    let entityType: String
-    let entityID: String
-    let revision: Int64
-    let deleted: Bool
-    let payloadJSON: String
-    let createdAtMs: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case cursor, revision, deleted
-        case operationID = "operation_id"
-        case entityType = "entity_type"
-        case entityID = "entity_id"
-        case payloadJSON = "payload_json"
-        case createdAtMs = "created_at_ms"
-    }
-}
-
-nonisolated struct AppleCanonicalRemoteSyncPageResult: Codable, Equatable, Sendable {
-    let applied: Int
-    let skipped: Int
-    let cursor: Int64
-}
-
 /// What the last contact with an MCP server showed. Core finds and keeps it.
 nonisolated struct AppleMCPServerState: Decodable, Hashable, Sendable {
     let availability, error, protocolVersion: String?

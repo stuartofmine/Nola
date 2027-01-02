@@ -52,16 +52,6 @@ nonisolated enum AppleJSONCodec {
         return decoder
     }()
 
-    /// Creates a configured ISO-8601 formatter when a Foundation `ISO8601DateFormatter`
-    /// instance is explicitly needed.
-    static func makeISO8601Formatter(withFractionalSeconds: Bool = false) -> ISO8601DateFormatter {
-        let formatter = ISO8601DateFormatter()
-        if withFractionalSeconds {
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        }
-        return formatter
-    }
-
     /// Thread-safe ISO-8601 formatting without allocating an `ISO8601DateFormatter`.
     static func iso8601String(from date: Date = Date()) -> String {
         date.ISO8601Format()

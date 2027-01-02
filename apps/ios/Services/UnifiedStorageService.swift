@@ -17,8 +17,6 @@ nonisolated public protocol UnifiedStorageService {
     func fetchProcessedEvents(limit: Int?) throws -> [ProcessedEvent]
     func deleteProcessedEvent(withDedupeKey dedupeKey: String) throws
     func findProcessedEvent(byId id: String) throws -> ProcessedEvent?
-    func saveDraftsByRequest(_ requestId: String, candidates: [SummaryItem]) throws
-    func confirmDraft(requestId: String, candidateIndex: Int) throws -> ProcessedEvent
     func purgeIfOverQuota() throws
 }
 
@@ -172,55 +170,6 @@ nonisolated public final class FileBasedUnifiedStorage: UnifiedStorageService, @
                     continuation.resume(throwing: error)
                 }
             }
-        }
-    }
-
-    // Simple candidate storage: writes a drafts file per request id.
-    public func saveDraftsByRequest(_ requestId: String, candidates: [SummaryItem]) throws {
-        try storageLock.withLock {
-            let dir = fileURL.deletingLastPathComponent()
-            let draftsURL = dir.appendingPathComponent("draft_\(requestId).json")
-            let data = try encoder.encode(candidates)
-            try data.write(to: draftsURL, options: .atomic)
-        }
-    }
-
-    // Confirm draft: reads candidate file and persists chosen candidate as ProcessedEvent.
-    public func confirmDraft(requestId: String, candidateIndex: Int) throws -> ProcessedEvent {
-        try storageLock.withLock {
-            let dir = fileURL.deletingLastPathComponent()
-            let draftsURL = dir.appendingPathComponent("draft_\(requestId).json")
-            let data = try Data(contentsOf: draftsURL)
-            let candidates = try decoder.decode([SummaryItem].self, from: data)
-            guard candidateIndex >= 0 && candidateIndex < candidates.count else {
-                throw NSError(domain: "UnifiedStorage", code: 1, userInfo: [NSLocalizedDescriptionKey: L10n.string("unified_storage.error.invalid_candidate_index")])
-            }
-            let chosen = candidates[candidateIndex]
-            let event = ProcessedEvent(
-                id: UUID().uuidString,
-                source: EventSource.reminder,
-                sourceType: .manual,
-                sourceId: requestId,
-                title: chosen.text,
-                date: nil,
-                start: nil,
-                due: nil,
-                priority: chosen.priority,
-                tags: nil,
-                dedupeKey: chosen.dedupeKey,
-                provenance: nil,
-                metadata: [:],
-                notes: nil,
-                hash: chosen.text.hashValue
-            )
-            var all = try loadAllUnlocked()
-            if let idx = dedupeIndex[event.dedupeKey], idx < all.count {
-                all[idx] = event
-            } else {
-                all.append(event)
-            }
-            try saveAllUnlocked(all)
-            return event
         }
     }
 

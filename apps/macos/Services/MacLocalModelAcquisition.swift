@@ -543,7 +543,6 @@ final class MacLocalModelAcquisition: ObservableObject {
     }
 
     func cancelDownload(id: String) { downloadTasks[id]?.cancel(); downloadTasks.removeValue(forKey: id); activeDownloads.removeValue(forKey: id) }
-    func cancelAllDownloads() { downloadTasks.values.forEach { $0.cancel() }; downloadTasks.removeAll(); activeDownloads = activeDownloads.filter { !$0.value.status.isActive } }
     func retryDownload(id: String) { guard let e = activeDownloads[id] else { return }; confirm(e.candidate, engine: e.engine, source: e.source) }
     func dismissDownload(id: String) { guard let e = activeDownloads[id], !e.status.isActive else { return }; activeDownloads.removeValue(forKey: id) }
 }

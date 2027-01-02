@@ -171,7 +171,7 @@ extension ChatManager {
         for id in conversationIDs.compactMap({ $0 }) {
             if let provider = remoteSubmissionProviders[id] { return provider }
         }
-        return (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider
+        return host
     }
 
     private static func extractSurfaceID(from snapshot: AgentCoreJSONValue) -> String? {

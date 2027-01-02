@@ -253,19 +253,6 @@ final class MacConversationWindowModel {
         return true
     }
 
-    func readOriginalText(_ reference: MacCanonicalConversationWindow.DeferredTextPart, offsetBytes: UInt64) async throws -> MacCanonicalTextRange {
-        guard let conversationID, window?.deferredTextParts.contains(reference) == true else { throw MacApplicationServiceError.invalidResponse }
-        let expectedGeneration = generation
-        let range = try await runDetachedQuery(priority: .userInitiated) { store, queryCancellation in
-            try Task.checkCancellation()
-            return try store.readConversationTextRange(conversationID, messageID: reference.messageID, partID: reference.partID, offsetBytes: offsetBytes, cancellation: queryCancellation)
-        }
-        try Task.checkCancellation()
-        guard generation == expectedGeneration, self.conversationID == conversationID, window?.deferredTextParts.contains(reference) == true else { throw CancellationError() }
-        guard range.totalUTF8Bytes == reference.totalUTF8Bytes else { throw MacApplicationServiceError.invalidResponse }
-        return range
-    }
-
     private func load(conversationID: String, beforeOrdinal: Int64?) async throws {
         let request: PendingLoad
         if let pendingLoad,
@@ -362,7 +349,7 @@ final class MacCanonicalConversationRepository {
         enum CodingKeys: String, CodingKey, CaseIterable {
             case version, isPinned, promptTemplateID, promptTemplateSelectionIsExplicit
             case modelSelectionID, executionHostRawValue, responseStyleRawValue
-            case modelOverrides, contextLimitOverride, memoryEnabledOverride, retrievalEnabledOverride
+            case modelOverrides, memoryEnabledOverride, retrievalEnabledOverride
             case executionBackendRawValue, permissionModeRawValue
             case externalExecutionModelIDs, externalExecutionModelProviderIDs, browserSnapshot, knowledge
             case botId, botName, botAvatarColor, botAvatarImage, botModelOverride, botReasoningEffort, botEnabled
@@ -375,7 +362,6 @@ final class MacCanonicalConversationRepository {
         var executionHostRawValue: String?
         var responseStyleRawValue: String?
         var modelOverrides: [String: MacConversationModelOverride]?
-        var contextLimitOverride: Int?
         var memoryEnabledOverride: Bool?
         var retrievalEnabledOverride: Bool?
         var executionBackendRawValue: String?
@@ -401,7 +387,6 @@ final class MacCanonicalConversationRepository {
             executionHostRawValue = conversation.executionHostRawValue
             responseStyleRawValue = conversation.responseStyleRawValue
             modelOverrides = conversation.modelOverrides
-            contextLimitOverride = conversation.contextLimitOverride
             memoryEnabledOverride = conversation.memoryEnabledOverride
             retrievalEnabledOverride = conversation.retrievalEnabledOverride
             executionBackendRawValue = conversation.executionBackendRawValue
@@ -428,7 +413,6 @@ final class MacCanonicalConversationRepository {
             result.executionHostRawValue = executionHostRawValue
             result.responseStyleRawValue = responseStyleRawValue
             result.modelOverrides = modelOverrides
-            result.contextLimitOverride = contextLimitOverride
             result.memoryEnabledOverride = memoryEnabledOverride
             result.retrievalEnabledOverride = retrievalEnabledOverride
             result.executionBackendRawValue = executionBackendRawValue
@@ -469,16 +453,6 @@ final class MacCanonicalConversationRepository {
 
     func makeAgentRoomService() -> MacAgentRoomService {
         MacAgentRoomService(runtime: store)
-    }
-
-    @MainActor func agentModelDefaults() throws -> MacCanonicalJSONValue {
-        let catalog = try MacChatModelCatalog.load(application: store)
-        let resolution = try MacDefaultChatModelStore(application: store).resolve(candidates: catalog.candidates)
-        guard case .resolved(let id, _) = resolution,
-              let entry = catalog.entries.first(where: { $0.candidate.profileID == id }) else {
-            throw MacApplicationPortError.rejected("Choose an available default chat model before creating an assistant")
-        }
-        return .object(["modelSelectionID": .string(entry.option.id)])
     }
 
     @MainActor func agentModelOptions() throws -> [MacChatModelOption] {
@@ -1152,7 +1126,6 @@ final class MacCanonicalConversationRepository {
         try writer.commit()
     }
 
-    func restoreCanonicalBackupSnapshot(_ conversations: [MacBackupConversation]) throws { try MacArchiveRestoreWriter.restore(conversations, port: store) }
     func restoreCanonicalBackupSnapshotAsync(_ conversations: [MacBackupConversation]) async throws {
         try await readAsync(priority: .utility) { try MacArchiveRestoreWriter.restore(conversations, port: $0) }
     }
@@ -1206,8 +1179,6 @@ final class MacCanonicalConversationRepository {
     }
     nonisolated func conversationSourceOwner(conversationID: String) throws -> AppleConversationSourceOwner { try store.conversationSourceOwner(conversationID: conversationID) }
     func sessionProjection(conversationID: String) throws -> MacCanonicalSessionProjection? { try store.loadSessionProjection(conversationID) }
-    func sessionProjectionAsync(conversationID: String) async throws -> MacCanonicalSessionProjection? { try await readAsync { try $0.loadSessionProjection(conversationID) } }
-    func conversationPlanAsync(conversationID: String) async throws -> MacCanonicalConversationPlan? { try await readAsync { try $0.conversationPlan(conversationID) } }
 
     func controlIdleGoal(owner: String, control: AppleGoalControl) async throws {
         let port = store

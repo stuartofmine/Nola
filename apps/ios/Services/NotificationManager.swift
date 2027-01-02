@@ -149,17 +149,4 @@ public final class NotificationManager: ObservableObject {
         refreshUnread()
     }
 
-    /// Cancel any pending UN notifications associated with a dedupeKey by removing their requests (uses persisted entity id)
-    public func cancelPendingRequests(forDedupeKey dedupeKey: String) {
-        do {
-            let matches = try store.findByDedupeKey(dedupeKey)
-            let ids = matches.map { $0.id }
-            let center = UNUserNotificationCenter.current()
-            center.removePendingNotificationRequests(withIdentifiers: ids)
-            // mark them as cancelled in store
-            for id in ids { try? store.markCancelled(id: id) }
-        } catch {
-            // ignore errors
-        }
-    }
 }

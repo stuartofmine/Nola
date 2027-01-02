@@ -114,8 +114,6 @@ extension L10n {
     public static let modelParametersTopP = string("model.parameters.top_p")
     public static let modelParametersTemperature = string("model.parameters.temperature")
     public static let modelParametersSave = string("model.parameters.save")
-    public static let modelParametersShowThinking = string("model.parameters.show_thinking")
-    public static let modelParametersStreamOutput = string("model.parameters.stream_output")
     public static let modelParametersResetDefaults = string("model.parameters.reset_defaults")
 
     // MARK: - Settings extra keys

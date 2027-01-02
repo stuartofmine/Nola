@@ -64,45 +64,10 @@ public final class LocalJSONStorage: @unchecked Sendable {
     
     // MARK: - Reminder Management
     
-    public struct ReminderRecord: Codable, Identifiable {
-        public let id: String
-        public var title: String
-        public var description: String?
-        public var dueDate: Date
-        public var priority: Int
-        public var completed: Bool
-        public let createdAt: Date
-        public var updatedAt: Date
-    }
     
-    public func saveReminder(_ reminder: ReminderRecord) throws {
-        try queue.sync {
-            var reminders = (try loadReminders()) ?? [:]
-            reminders[reminder.id] = reminder
-            let data = try encoder.encode(reminders)
-            try atomicWrite(data, to: remindersPath)
-        }
-    }
     
-    public func getReminder(id: String) throws -> ReminderRecord? {
-        return try queue.sync {
-            let reminders = try loadReminders() ?? [:]
-            return reminders[id]
-        }
-    }
     
-    public func getAllReminders() throws -> [ReminderRecord] {
-        return try queue.sync {
-            let reminders = try loadReminders() ?? [:]
-            return Array(reminders.values)
-        }
-    }
     
-    private func loadReminders() throws -> [String: ReminderRecord]? {
-        guard FileManager.default.fileExists(atPath: remindersPath.path) else { return nil }
-        let data = try Data(contentsOf: remindersPath)
-        return try decoder.decode([String: ReminderRecord].self, from: data)
-    }
     
     // MARK: - Journal Management
     
@@ -132,12 +97,6 @@ public final class LocalJSONStorage: @unchecked Sendable {
         }
     }
     
-    public func getAllJournals() throws -> [JournalRecord] {
-        return try queue.sync {
-            let journals = try loadJournals() ?? [:]
-            return Array(journals.values)
-        }
-    }
     
     nonisolated private func loadJournals() throws -> [String: JournalRecord]? {
         guard FileManager.default.fileExists(atPath: journalsPath.path) else { return nil }
@@ -161,15 +120,6 @@ public final class LocalJSONStorage: @unchecked Sendable {
         }
     }
     
-    public func getMetadata() throws -> StorageMetadata {
-        return try queue.sync {
-            guard FileManager.default.fileExists(atPath: metadataPath.path) else {
-                return StorageMetadata()
-            }
-            let data = try Data(contentsOf: metadataPath)
-            return try decoder.decode(StorageMetadata.self, from: data)
-        }
-    }
     
     // MARK: - Utilities
     
@@ -465,31 +415,7 @@ public final class LocalJSONStorage: @unchecked Sendable {
 
     // MARK: - UserTask Management
 
-    public func saveUserTask(_ task: UserTask) throws {
-        try queue.sync {
-            let id = task.id.uuidString
-            let existing = try applicationRuntime.listAutomationDefinitions()
-                .first(where: { $0.id == id })
-            _ = try applicationRuntime.upsertAutomationDefinition(IOSCanonicalAutomationDefinition(
-                id: id,
-                name: task.title,
-                scheduleFormat: Self.scheduleFormat(for: task),
-                enabled: !task.isCompleted,
-                revision: (existing?.revision ?? 0) + 1,
-                executionSpec: .userTask(try IOSUserTaskSpec(task: task)),
-                metadataJSON: "{}",
-                createdAtMs: existing?.createdAtMs ?? task.createdAt.millisecondsSince1970,
-                updatedAtMs: task.updatedAt.millisecondsSince1970,
-                deletedAtMs: nil
-            ))
-        }
-    }
     
-    public func getUserTask(id: UUID) throws -> UserTask? {
-        try queue.sync {
-            try canonicalUserTasks().first(where: { $0.id == id })
-        }
-    }
     
     nonisolated public func getAllUserTasks() throws -> [UserTask] {
         try queue.sync { try canonicalUserTasks().sorted { $0.updatedAt > $1.updatedAt } }

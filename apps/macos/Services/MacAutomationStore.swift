@@ -878,7 +878,6 @@ final class MacAutomationStore {
 
     private func runSharedHost(_ automation: MacAutomation, provider: MacAppleChatConfiguration,
                                claim: MacClaimedAutomationRun) async throws -> URL {
-        guard provider.profileID != nil else { throw MacLocalCredentialError.authorizationChanged }
         guard hasWorkspace(automation) else { throw CocoaError(.fileNoSuchFile) }
         var request = try MacLocalAgentRunRequest(
             conversationID: claim.identity.conversationID, submissionID: claim.identity.submissionID,
@@ -886,11 +885,7 @@ final class MacAutomationStore {
             prompt: claim.executionSpec.prompt,
             sourceTools: automationSources(for: automation, claim: claim, model: provider.model),
             projectURL: URL(fileURLWithPath: automation.workspacePath, isDirectory: true),
-            modelID: provider.model, modelProfileID: provider.profileID,
-            siwcProfile: provider.siwcProfile, endpoint: provider.baseURL.absoluteString, apiKey: provider.apiKey,
-            contextWindowTokens: provider.contextWindowTokens, reasoningConfiguration: provider.reasoning,
-            modelParameters: provider.parameters, modelExecutionCapabilities: provider.executionCapabilities,
-            wireProtocol: provider.wireProtocol, memoryEnabled: false,
+            model: provider.named, memoryEnabled: false,
             permissionMode: ApplePermissionMode(rawValue: claim.executionSpec.permissionProfile) ?? .cautious,
             appEnvironment: appEnvironment, applicationPort: applicationPort
         )

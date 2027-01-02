@@ -381,29 +381,6 @@ nonisolated enum MacStreamingPresentationTiming {
     static let revealStagger = 0.016
     static let maximumRevealBacklog = 0.16
 
-    static func revealStarts(
-        for ids: [UUID],
-        at now: Date,
-        after existingHorizon: Date? = nil
-    ) -> [UUID: Date] {
-        let uniqueIDs = ids.reduce(into: [UUID]()) { result, id in
-            if !result.contains(id) { result.append(id) }
-        }
-        guard !uniqueIDs.isEmpty else { return [:] }
-        let backlogEnd = now.addingTimeInterval(maximumRevealBacklog)
-        let requestedStart = max(existingHorizon ?? now, now)
-        let firstStart = min(requestedStart, backlogEnd)
-        let available = max(0, backlogEnd.timeIntervalSince(firstStart))
-        let step = uniqueIDs.count > 1
-            ? min(revealStagger, max(0.004, available / Double(uniqueIDs.count - 1)))
-            : 0
-        var starts: [UUID: Date] = [:]
-        for (index, id) in uniqueIDs.enumerated() {
-            starts[id] = firstStart.addingTimeInterval(Double(index) * step)
-        }
-        return starts
-    }
-
     static func stepMilliseconds(queuedSegments: Int) -> Int {
         _ = queuedSegments
         return semanticStepMilliseconds
@@ -1027,18 +1004,6 @@ nonisolated struct MacAssistantTrace: Identifiable, Codable, Hashable, Sendable 
         return String(line.prefix(maximumLength - 1)) + "…"
     }
 
-    static func filePaths(in value: String) -> [String] {
-        guard !value.isEmpty else { return [] }
-        let pattern = #"(?i)(?:\"|\b)(?:path|file|file_path|notebook_path|target_path)(?:\"|\b)\s*[:=]\s*[\"']?([^,}\n\"']+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let range = NSRange(value.startIndex..<value.endIndex, in: value)
-        let paths = regex.matches(in: value, range: range).compactMap { match -> String? in
-            guard match.numberOfRanges > 1,
-                  let pathRange = Range(match.range(at: 1), in: value) else { return nil }
-            return String(value[pathRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return Array(NSOrderedSet(array: paths).compactMap { $0 as? String }).prefix(12).map { $0 }
-    }
 }
 
 nonisolated enum MacToolTraceDisplayPolicy {

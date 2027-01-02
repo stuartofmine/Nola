@@ -164,24 +164,6 @@ nonisolated public struct ChatMemoryProfile: Codable, Equatable, Sendable {
         return copy
     }
 
-    public func addingMemory(longTerm additions: [String], preferences preferenceAdditions: [String], provenance: ChatMemoryProvenance, observedAt: Date) -> ChatMemoryProfile {
-        var records = memoryRecords, recordKeys = Set(records.map(Self.logicalKey))
-        func append(_ values: [String], namespace: ChatMemoryNamespace, kind: ChatMemoryRecordKind, confidence: Double) {
-            for value in values {
-                let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty, recordKeys.insert(Self.logicalKey(namespace: namespace, kind: kind, text: text)).inserted else { continue }
-                records.append(ChatMemoryRecord(id: "memory:\(UUID().uuidString)", namespace: namespace, kind: kind, text: text, confidence: confidence, provenance: provenance, observedAt: observedAt, retention: .durable))
-            }
-        }
-        append(additions, namespace: .longTerm, kind: .semantic, confidence: 0.76)
-        append(preferenceAdditions, namespace: .userPreferences, kind: .procedural, confidence: 0.8)
-        return withMetadataPreserved(ChatMemoryProfile(
-            longTermMemory: Self.mergedMemoryText(existing: longTermMemory, additions: additions),
-            userPreferences: Self.mergedMemoryText(existing: userPreferences, additions: preferenceAdditions),
-            memoryRecords: records, mcpServers: mcpServers, uploadedSkills: uploadedSkills, uploadedDocuments: uploadedDocuments
-        ))
-    }
-
     public func replacingMemoryText(longTermMemory newLongTermMemory: String, userPreferences newUserPreferences: String,
                                     mcpServers: [UserMCPServer], uploadedSkills: [UserUploadedContextItem], uploadedDocuments: [UserUploadedContextItem],
                                     provenance: ChatMemoryProvenance, observedAt: Date) -> ChatMemoryProfile {
@@ -235,15 +217,6 @@ nonisolated public struct ChatMemoryProfile: Codable, Equatable, Sendable {
         "\(namespace.rawValue)|\(kind.rawValue)|\(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
     }
 
-    private static func mergedMemoryText(existing: String, additions: [String]) -> String {
-        var lines = memoryLines(existing), seen = Set(lines.map { $0.lowercased() })
-        for addition in additions {
-            let normalized = addition.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !normalized.isEmpty, seen.insert(normalized.lowercased()).inserted else { continue }
-            lines.append(normalized)
-        }
-        return lines.joined(separator: "\n")
-    }
 }
 
 nonisolated public enum ChatMemoryProfileStoreError: LocalizedError {

@@ -909,10 +909,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                     ?? MacAppEnvironment.shared.sessionWorkspaceURL(for: owner)
                 var request = MacLocalAgentRunRequest(conversationID: owner,
                     prompt: intent.control.objective ?? "", projectURL: workspace,
-                    modelID: provider?.model ?? model, modelProfileID: provider?.profileID,
-                    siwcProfile: provider?.siwcProfile, localModelEndpoint: localEndpoint, endpoint: provider?.baseURL.absoluteString,
-                    apiKey: provider?.apiKey, modelExecutionCapabilities: provider?.executionCapabilities,
-                    wireProtocol: provider?.wireProtocol, applicationPort: modelApplication)
+                    model: provider?.named, modelID: provider == nil ? model : nil,
+                    localModelEndpoint: localEndpoint, applicationPort: modelApplication)
                 request.goalControl = intent.control
                 var generation = runCoordinator.begin(
                     identity: .init(conversationID: owner, runID: nil, assistantMessageID: UUID()))
@@ -1888,19 +1886,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     }
 
     var contextLimit: Int {
-        get {
-            appleCoreResolveContextWindow(
-                selectedRemoteConfiguration?.contextWindowTokens ?? defaultModelParameters.maxContextLength)
-        }
-        set {
-            guard let selectedConversationID,
-                  let index = conversations.firstIndex(where: { $0.id == selectedConversationID }) else { return }
-            conversations[index].contextLimitOverride = newValue
-            contextSnapshotsByConversation[selectedConversationID] = nil
-            latestContextSnapshotsByConversation[selectedConversationID] = nil
-            refreshEstimatedContextSnapshot(conversationID: selectedConversationID)
-            scheduleArchiveSave(conversationID: selectedConversationID, refreshContext: false)
-        }
+        appleCoreResolveContextWindow(
+            selectedRemoteConfiguration?.contextWindowTokens ?? defaultModelParameters.maxContextLength)
     }
 
     typealias ContextDisplaySnapshot = MacConversationContextSnapshot
@@ -1916,7 +1903,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     var contextWindowTokens: Int {
         guard let selectedConversationID else { return contextLimit }
         return contextSnapshotsByConversation[selectedConversationID]?.contextWindowTokens
-            ?? selectedConversation?.contextLimitOverride ?? contextLimit
+            ?? contextLimit
     }
 
     var contextPromptLimit: Int {
@@ -4449,30 +4436,15 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         let runRemoteConfiguration: MacAppleChatConfiguration?
         do {
             runRemoteConfiguration = runExecutionHost != .remote && MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) && runSelectedModel?.isLocal != true
-                ? try MacAppleChatConfigurationStore(applicationPort: modelApplication).loadThrowing(model: runSelectedModel?.configurationID ?? runSelectedModel?.modelID)
-                : nil
+                ? try modelConfiguration(runSelectedModel?.configurationID ?? runSelectedModel?.modelID) : nil
         } catch { recordPreDispatchFailure("model_configuration_error", String(localized: "Model"), error.localizedDescription); return }
-        let runWireProtocol = conversationModelOverride.wireProtocol ?? runRemoteConfiguration?.wireProtocol ?? .chatCompletions
         var runModelParameters = conversationModelOverride.applying(to: runRemoteConfiguration?.parameters ?? defaultModelParameters)
-        if conversationModelOverride.maxContextLength == nil, let limit = selectedConversation?.contextLimitOverride {
-            runModelParameters.maxContextLength = limit
-        }
-        var runReasoningConfiguration = runExecutionBackend == "nola" && runSelectedModel?.isLocal != true
-            ? runRemoteConfiguration?.reasoning ?? .init() : MacReasoningConfiguration()
-        runReasoningConfiguration.responses = runWireProtocol.usesResponsesTransport
-        runReasoningConfiguration.outputLimit = runModelParameters.maxOutputTokens
-        let runReasoningPreference: String
-        if runExecutionBackend != "nola" {
-            let convOverrideEffort = conversationModelOverride.reasoningPreference?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let convOverrideEffort, !convOverrideEffort.isEmpty, convOverrideEffort != "automatic" {
-                runReasoningPreference = convOverrideEffort
-            } else {
-                let preferredExternal = MacAssistantPreferences.preferredExternalReasoningEffort(for: runExecutionBackend)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                runReasoningPreference = (preferredExternal?.isEmpty == false && preferredExternal != "automatic") ? preferredExternal! : "automatic"
-            }
-        } else {
-            let raw = runModelParameters.reasoningPreference ?? "automatic"
-            runReasoningPreference = (raw == "automatic" || runReasoningConfiguration.options.contains(raw)) ? raw : "automatic"
+        // Core knows how much its own model thinks in this chat. Another agent is told.
+        var runReasoningPreference = "automatic"
+        if !MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) {
+            runReasoningPreference = [conversationModelOverride.reasoningPreference, MacAssistantPreferences.preferredExternalReasoningEffort(for: runExecutionBackend)]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty && $0 != "automatic" } ?? "automatic"
         }
         let runIsPlanMode = isPlanMode
         let runPermissionMode: ApplePermissionMode
@@ -4585,26 +4557,21 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         traceReducersByConversation[selectedConversationID] = MacConversationTraceReducer()
         let runMemoryEnabled = memoryEnabled
         let runRetrievalEnabled = retrievalEnabled
-        var runContextWindowTokens: Int
-        if runExecutionHost == .remote || !MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) {
-            runContextWindowTokens = MacExecutionBackendPolicy.externalContextPreparationTokens
-        } else if let runModelID, let localProfile = MacLocalModelProfile.resolve(runModelID) {
-            if let runningEndpoint = try? MacMLXOpenAIService.shared.endpoint(for: localProfile) {
-                runContextWindowTokens = runningEndpoint.contextWindowTokens
+        if runExecutionHost == .local, MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend),
+           let runModelID, let localProfile = MacLocalModelProfile.resolve(runModelID) {
+            let window: Int
+            if let running = try? MacMLXOpenAIService.shared.endpoint(for: localProfile) {
+                window = running.contextWindowTokens
             } else {
                 let parameters = MacLocalModelConfigurationStore(applicationPort: modelApplication).parameters(for: localProfile)
-                runContextWindowTokens = min(max(localProfile.configurableContext.lowerBound, parameters.maxContextLength), localProfile.nativeContextTokens)
+                window = min(max(localProfile.configurableContext.lowerBound, parameters.maxContextLength), localProfile.nativeContextTokens)
             }
-        } else { runContextWindowTokens = runRemoteConfiguration?.contextWindowTokens ?? contextWindowTokens }
-        if MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) {
-            runContextWindowTokens = runSelectedModel?.isLocal == true ? min(runContextWindowTokens, runModelParameters.maxContextLength) : runModelParameters.maxContextLength
-            runModelParameters.maxContextLength = runContextWindowTokens
-        }
-        if runExecutionHost == .local, MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend),
-           let runModelID, MacLocalModelProfile.resolve(runModelID) != nil, contextWindowTokens != runContextWindowTokens {
-            publishContextSnapshot(ContextDisplaySnapshot(usedTokens: min(contextUsed, runContextWindowTokens),
-                contextWindowTokens: runContextWindowTokens, promptTokenLimit: max(1, runContextWindowTokens - 4_096), isEstimated: true),
-                conversationID: selectedConversationID)
+            runModelParameters.maxContextLength = min(window, runModelParameters.maxContextLength)
+            let limit = runModelParameters.maxContextLength
+            if contextWindowTokens != limit {
+                publishContextSnapshot(ContextDisplaySnapshot(usedTokens: min(contextUsed, limit), contextWindowTokens: limit,
+                    promptTokenLimit: max(1, limit - 4_096), isEstimated: true), conversationID: selectedConversationID)
+            }
         }
         let prompt = text.isEmpty ? String(localized: "Review the attached files.") : text
         var capturedComponents = mainExpertSelectionComponent.map { [$0] } ?? []
@@ -4648,8 +4615,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                     modelIntent: runRemoteModelIntent, memoryEnabled: runMemoryEnabled, snapshot: snapshot,
                     submissionTicket: submissionTicket, executionBackend: runExecutionBackend, assistantMessageID: assistantMessageID, generationID: generationID)
             } else {
-                await runLocally(reasoningPreference: runReasoningPreference, reasoningConfiguration: runReasoningConfiguration,
-                    modelParameters: runModelParameters, wireProtocol: runWireProtocol, permissionMode: runPermissionMode,
+                await runLocally(reasoningPreference: runReasoningPreference,
+                    modelParameters: runModelParameters, permissionMode: runPermissionMode,
                     isPlanMode: runIsPlanMode, conversationID: selectedConversationID,
                     submissionID: submissionID, prompt: prompt, contextComponents: coreComponents,
                     attachmentURLs: attachmentURLs, modelID: runModelID ?? "", provider: runRemoteConfiguration,
@@ -4664,6 +4631,13 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             }
           }
         })
+    }
+
+    private func modelConfiguration(_ name: String?) throws -> MacAppleChatConfiguration {
+        guard let configuration = try MacAppleChatConfigurationStore(applicationPort: modelApplication).loadThrowing(model: name) else {
+            throw MacRemoteModelRoutingError.selectedModelUnavailable
+        }
+        return configuration
     }
 
     private func prepareSubmissionContext(_ snapshot: MacRunSubmissionSnapshot) async throws -> [MacCoreContextComponent] {
@@ -5725,8 +5699,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         return request.expiresAt.map { Int64(Date().timeIntervalSince1970) < $0 } ?? true
     }
 
-    private func runLocally(reasoningPreference: String, reasoningConfiguration: MacReasoningConfiguration,
-        modelParameters: ModelParameters, wireProtocol: MacModelWireProtocol, permissionMode: ApplePermissionMode,
+    private func runLocally(reasoningPreference: String,
+        modelParameters: ModelParameters, permissionMode: ApplePermissionMode,
         isPlanMode: Bool, conversationID: String, submissionID: String, prompt: String,
         contextComponents: [MacCoreContextComponent], attachmentURLs: [URL], modelID: String,
         provider: MacAppleChatConfiguration?, snapshot: MacRunSubmissionSnapshot, submissionTicket: MacRunSubmissionTicket,
@@ -5753,7 +5727,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                     ? "nola-model" : "external-executor", ])
         do {
             try submissionTicket.checkPreparation()
-            if MacExecutionBackendPolicy.requiresNolaModel(executionBackend), wireProtocol != .siwcResponses,
+            if MacExecutionBackendPolicy.requiresNolaModel(executionBackend), provider == nil,
                let profile = MacLocalModelProfile.resolve(modelID),
                !MacMLXOpenAIService.shared.isRunning(profile) {
                 try await observeLocalModelStartup(profile, conversationID: conversationID, messageID: assistantMessageID)
@@ -5761,7 +5735,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             // Pin the ready local instance before asynchronous workspace resolution.
             // A restart during preparation must invalidate this submission rather
             // than silently route frozen generation parameters to a new instance.
-            let localModelEndpoint = try MacExecutionBackendPolicy.requiresNolaModel(executionBackend)
+            let localModelEndpoint = try MacExecutionBackendPolicy.requiresNolaModel(executionBackend) && provider == nil
                 ? MacLocalModelEndpointSelection.resolve(modelID: effectiveModelID) {
                     try MacMLXOpenAIService.shared.endpoint(for: $0)
                 } : nil
@@ -5778,11 +5752,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 contextComponents: contextComponents, sourceTools: snapshot.sourceTools,
                 projectURL: snapshot.workspaceURL ?? MacAppEnvironment.shared.sessionWorkspaceURL(for: conversationID),
                 attachments: snapshot.preparedAttachments,
-                modelID: effectiveModelID, modelProfileID: provider?.profileID, siwcProfile: provider?.siwcProfile,
-                localModelEndpoint: localModelEndpoint, endpoint: provider?.baseURL.absoluteString, apiKey: provider?.apiKey,
-                contextWindowTokens: modelParameters.maxContextLength, reasoningConfiguration: reasoningConfiguration,
-                reasoningPreference: reasoningPreference, modelParameters: modelParameters,
-                modelExecutionCapabilities: provider?.executionCapabilities, wireProtocol: wireProtocol,
+                model: provider?.named, modelID: provider == nil ? effectiveModelID : nil, localModelEndpoint: localModelEndpoint,
+                modelParameters: localModelEndpoint == nil ? nil : modelParameters, reasoningPreference: reasoningPreference,
                 executionBackend: executionBackend, memoryEnabled: memoryEnabled,
                 permissionMode: snapshot.conversation.configurationRevision == nil ? permissionMode : nil,
                 isPlanMode: isPlanMode, applicationPort: modelApplication, submissionTicket: submissionTicket,

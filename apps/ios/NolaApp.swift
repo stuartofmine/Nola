@@ -219,7 +219,7 @@ struct NolaApp: App {
         ModelSelectionManager.addModel(hostModel)
         ModelSelectionManager.saveSelectedModel(hostModel)
         container.chatManager.selectModel(hostModel)
-        container.llmClient = ModelService(provider: provider)
+        container.host = provider
     }
 
     #endif

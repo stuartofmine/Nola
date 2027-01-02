@@ -44,15 +44,6 @@ nonisolated extension Result where Success == MacConversationSaveReceipt, Failur
         switch self { case .success(let receipt): receipt.settingsError; case .failure(let error): error }
     }
 }
-nonisolated struct MacContextArchiveRecord: Codable, Sendable, Equatable {
-    let conversationID: String
-    let archiveID: String
-    let archiveDigest: String
-    let payloadDigest: String
-    let summary: String
-    let messageIDs: [String]
-    let createdAt: Date
-}
 
 nonisolated struct MacConversationRecallResult: Identifiable, Sendable, Equatable {
     enum Source: String, Sendable {

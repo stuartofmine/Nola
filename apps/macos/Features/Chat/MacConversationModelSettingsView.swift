@@ -46,11 +46,7 @@ struct MacConversationModelSettingsView: View {
     }
 
     private var inheritedParameters: ModelParameters {
-        var parameters = model.defaultModelParameters
-        if let context = model.selectedConversation?.contextLimitOverride {
-            parameters.maxContextLength = context
-        }
-        return parameters
+        model.defaultModelParameters
     }
 
     private var draftProtocol: MacModelWireProtocol {

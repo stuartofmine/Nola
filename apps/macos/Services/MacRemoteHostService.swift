@@ -1391,12 +1391,6 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         return try await mapClientError { try await AppleRemoteHostAPI.patchConversationControlState(endpoint: ep, conversationID: conversationID, patch: patch, timeout: 20) }
     }
 
-    func updateRemoteConversationModelOverride(conversationId: String, modelOverride: String?, configuration: MacRemoteHostConfiguration? = nil) async throws {
-        let trimmed = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let patch = (trimmed?.isEmpty == false) ? AppleConversationControlPatch(modelOverride: trimmed) : AppleConversationControlPatch(clearModelOverride: true)
-        _ = try await patchConversationControlState(conversationID: conversationId, patch: patch, configuration: configuration)
-    }
-
     /// The managed server already returns its canonical snapshot on POST. Submit only the
     /// field being edited, so changing the default never overwrites the shared folder list.
     func localHostWorkspaceSettings(

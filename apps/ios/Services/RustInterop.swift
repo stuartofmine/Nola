@@ -8,7 +8,7 @@
 //
 import Foundation
 
-/// Native iOS helpers for event lookup, scheduling and notification rules.
+/// Native iOS helpers for event lookup and notification rules.
 public struct RustInterop {
     private final class RulesState: @unchecked Sendable {
         let lock = NSLock()
@@ -17,11 +17,6 @@ public struct RustInterop {
     }
 
     private static let rulesState = RulesState()
-
-    public struct ScheduleDecision: Codable {
-        public let event: ProcessedEvent
-        public let scheduledTime: String?
-    }
 
     public struct RulesConfig: Codable {
         public var priorityThreshold: Double
@@ -40,29 +35,6 @@ public struct RustInterop {
             return "\(source):\(normalizedSourceId):\(titleHash):\(normalizedDate)"
         }
         return "\(source):\(titleHash):\(normalizedDate)"
-    }
-
-    public static func schedulerSchedule(_ processedData: Data, targetHour: Int) -> [ScheduleDecision]? {
-        guard let processedEvents = tryDecode([ProcessedEvent].self, from: processedData) else {
-            Logger.shared.log(.warn, "RustInterop", "Failed to decode payload for schedulerSchedule")
-            return nil
-        }
-
-        let calendar = Calendar.current
-        let decisions = processedEvents.map { event in
-            guard let date = event.date else {
-                return ScheduleDecision(event: event, scheduledTime: nil)
-            }
-
-            var components = calendar.dateComponents([.year, .month, .day], from: date)
-            components.hour = max(0, min(targetHour, 23))
-            components.minute = 0
-            components.second = 0
-            let scheduledDate = calendar.date(from: components)
-            return ScheduleDecision(event: event, scheduledTime: scheduledDate.map(formatISO8601))
-        }
-
-        return decisions
     }
 
     public static func rulesFilter(_ processedData: Data) -> [NotificationCandidate]? {
@@ -125,12 +97,6 @@ public struct RustInterop {
             return hour >= config.quietHoursStart && hour < config.quietHoursEnd
         }
         return hour >= config.quietHoursStart || hour < config.quietHoursEnd
-    }
-
-    public static func rulesClearHistory() {
-        rulesState.lock.lock()
-        rulesState.recentNotifications.removeAll()
-        rulesState.lock.unlock()
     }
 
     public static func findProcessedEventInList(processed: [ProcessedEvent], key: String) -> ProcessedEvent? {
@@ -235,13 +201,6 @@ public struct RustInterop {
         formatter.formatOptions = [.withFullDate]
         return formatter.string(from: date)
     }
-
-    nonisolated private static func formatISO8601(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.string(from: date)
-    }
-
 }
 
 private extension String {

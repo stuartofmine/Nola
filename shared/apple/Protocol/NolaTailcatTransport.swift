@@ -268,7 +268,6 @@ internal actor NolaTailcatLeaseCoordinator<LeaseHandle: Sendable> {
         var expiresIn: TimeInterval { lock.withLock { _expiresIn } }
         var needsHealthCheck: Bool { lock.withLock { _needsHealthCheck } }
         func markNeedsHealthCheck() { lock.withLock { _needsHealthCheck = true } }
-        func clearNeedsHealthCheck() { lock.withLock { _needsHealthCheck = false } }
         func setRenewalTask(_ task: Task<Void, Never>?) { lock.withLock { _renewalTask = task } }
         func clearRenewalTask() { lock.withLock { _renewalTask = nil } }
         func markRenewUnsupported() { lock.withLock { _renewUnsupported = true; _renewalTask = nil } }

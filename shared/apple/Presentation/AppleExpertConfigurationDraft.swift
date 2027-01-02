@@ -137,14 +137,6 @@ nonisolated struct AppleExpertConfigurationDraft: Equatable, Sendable {
         self.subagentCallable = subagentCallable
     }
 
-    mutating func toggleTool(_ toolID: String) {
-        if let idx = allowedTools.firstIndex(of: toolID) {
-            allowedTools.remove(at: idx)
-        } else {
-            allowedTools.append(toolID)
-        }
-    }
-
     func applying<JSON: Codable>(
         to original: [String: JSON],
         originalSelection: Self,

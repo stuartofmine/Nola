@@ -14,7 +14,6 @@
 //
 
 import Foundation
-import CryptoKit
 
 nonisolated struct BackgroundWakePolicy {
     static let minimumLeadTime: TimeInterval = 60
@@ -42,7 +41,7 @@ import UIKit
 #endif
 import Dispatch
 
-/// Manages daily summary scheduling via BGAppRefreshTask.
+/// Wakes the phone for scheduled reports and for the morning notices.
 public final class Scheduler {
     public static let taskIdentifier = "com.nola.refresh.daily"
     public static let processingTaskIdentifier = "com.nola.processing.scheduled_url"
@@ -54,13 +53,20 @@ public final class Scheduler {
     private static var refreshTaskRegistered = false
     private static var processingTaskRegistered = false
     
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.timeZone = Calendar.current.timeZone
+        return formatter
+    }()
+
     private let container: ServiceContainer
     private let preprocessor: EventPreprocessor
     private let rules: RulesEngine
     private var foregroundScheduledURLTimer: DispatchSourceTimer?
     private var foregroundScheduledURLFireDate: Date?
 
-    /// Concurrency guard for the heavy pipeline (`performSummary` /
+    /// Concurrency guard for the heavy pipeline (`runMorning` /
     /// `executeScheduledURLActions`). Background-refresh, background-processing,
     /// and the foreground timer can all fire near-simultaneously; without this
     /// lock the same actions execute multiple times in parallel, double-write the
@@ -341,21 +347,6 @@ public final class Scheduler {
         return best
     }
 
-    public func generateSummaryNow() async throws {
-        container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.af60885d", comment: "AUTOGEN"))
-        try await performSummary(isBackground: false)
-    }
-
-    public func runScheduledURLActionsNow() async -> Bool {
-        guard let fetcher = container.urlFetcher else { return false }
-        let sources = fetcher.sources.filter { $0.enabled && $0.isScheduledAutomation }
-        guard !sources.isEmpty else { container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.0df7a9f3", comment: "AUTOGEN")); return false }
-        container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.700374cd", comment: "AUTOGEN"), metadata: ["sources": "\(sources.count)"])
-        let week: TimeInterval = 7 * 24 * 3600
-        await executeScheduledURLActions(isBackground: false, pastWindow: week, futureWindow: week, sourcesOverride: sources, respectQuietHours: false, dedupeKeyMode: .manualPerRun)
-        return true
-    }
-
     public func runScheduledURLActionNow(sourceId: UUID) async -> String? {
         guard let fetcher = container.urlFetcher else { return nil }
         guard let source = fetcher.sources.first(where: { $0.id == sourceId }) else {
@@ -445,7 +436,7 @@ public final class Scheduler {
         runBackgroundTask(task, reason: "BGAppRefresh", startKey: "autogen.Scheduler.3f737a0e", expireKey: "autogen.Scheduler.6709783d", expiredSkipKey: "autogen.Scheduler.176d4835") {
             self.container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.d5152143", comment: "AUTOGEN"),
                                       metadata: ["quietHours": "\(self.rules.isQuietHours())", "hasURLFetcher": "\(self.container.urlFetcher != nil)"])
-            try await self.performSummary(isBackground: true)
+            await self.runMorning()
             self.container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.c9e93c9b", comment: "AUTOGEN"))
         }
     }
@@ -466,151 +457,31 @@ public final class Scheduler {
         }
     }
     
-    private func performSummary(isBackground: Bool = false) async throws {
-        let pastWindow: TimeInterval = 7 * 24 * 3600
-        let futureWindow: TimeInterval = 7 * 24 * 3600
+    /// Scheduled reports first, then a notice for what the phone itself knows of the coming days.
+    /// The rules alone choose: nothing from the calendar or the reminders goes to a model here.
+    private func runMorning() async {
+        let week: TimeInterval = 7 * 24 * 3600
+        await executeScheduledURLActions(isBackground: true, pastWindow: week, futureWindow: week)
 
-        container.logger.log(.debug, "Scheduler", "performSummary start", metadata: [
-            "isBackground": "\(isBackground)",
-            "pastWindowSec": String(Int(pastWindow)),
-            "futureWindowSec": String(Int(futureWindow)),
-            "quietHours": "\(rules.isQuietHours())"
-        ])
+        let events = await container.fetchEventsFromDataSources(pastWindow: week, futureWindow: week).events
+        let candidates = rules.filter(preprocessor.process(events))
+        container.logger.log(.debug, "Scheduler", "Chose upcoming notices", metadata: ["events": "\(events.count)", "candidates": "\(candidates.count)"])
+        guard !candidates.isEmpty, !rules.isQuietHours() else { return }
 
-        // 1) Execute scheduled URL actions first (fetch always; report/notify best-effort)
-        await executeScheduledURLActions(isBackground: isBackground, pastWindow: pastWindow, futureWindow: futureWindow)
-
-        // 2) Fetch events from non-URL sources (avoid double fetching scheduled URL sources)
-        let fetchResult = await container.fetchEventsFromDataSources(
-            pastWindow: pastWindow,
-            futureWindow: futureWindow,
-            urlFetchPolicy: .none
-        )
-
-        // Scheduled sources are read under their own lease. A second summary
-        // invocation has no grant to receive their raw event titles.
-        let allEvents = fetchResult.events
-
-        container.logger.log(.debug, "Scheduler", "Fetched events for summary", metadata: [
-            "total": String(allEvents.count)
-        ])
-        
-        guard !allEvents.isEmpty else {
-            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.a43d1f16", comment: "AUTOGEN"))
-            return
+        let joinCalendar = UserDefaults.standard.object(forKey: "aggregateCalendarNotifications") as? Bool ?? true
+        let chosen = Array(candidates.prefix(5))
+        for candidate in joinCalendar ? joiningCalendar(chosen) : chosen {
+            do { try container.unifiedStorage?.saveProcessedEvent(candidate.event) }
+            catch { container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.7cb0753d", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription]) }
+            do { _ = try container.notificationManager?.post(candidate: candidate) }
+            catch { container.logger.log(.warn, "Scheduler", "Failed to persist notification candidate before scheduling", metadata: ["error": error.localizedDescription]) }
+            if await !container.unifiedNotificationService.scheduleNotification(for: candidate.event, at: nil) {
+                container.candidateQueue?.enqueue([candidate.event])
+            }
+            rules.markSent(candidate.dedupeKey)
         }
-        
-        // Preprocess
-        let processed = preprocessor.process(allEvents)
-        container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.d01983b8", comment: "AUTOGEN"), metadata: ["processed": "\(processed.count)"])
-        
-        // Apply rules
-        let candidates = rules.filter(processed)
-        container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.d157c0c2", comment: "AUTOGEN"), metadata: ["candidates": "\(candidates.count)"])
-        let shouldAggregateCalendarNotifications = UserDefaults.standard.object(forKey: "aggregateCalendarNotifications") as? Bool ?? true
-        let calendarCandidateKeys = Set(candidates.filter { $0.event.sourceType == .calendar }.map { $0.dedupeKey })
-        
-        // Generate summary with LLM when notifications can be delivered.
-        guard !rules.isQuietHours() else {
-            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.a15945a4", comment: "AUTOGEN"), metadata: [
-                "isBackground": "\(isBackground)",
-                "candidates": "\(candidates.count)"
-            ])
-            return
-        }
-
-        let dateRange = ModelInput.DateRange(start: AppleJSONCodec.iso8601String(from: Date().addingTimeInterval(-pastWindow)), end: AppleJSONCodec.iso8601String(from: Date().addingTimeInterval(futureWindow)))
-        let modelCandidates: [ModelInput.Candidate] = candidates.prefix(20).map {
-            ModelInput.Candidate(type: $0.event.sourceType.rawValue, title: $0.event.title, name: nil, date: $0.event.due, start: $0.event.start, due: $0.event.due, relation: nil, notesTag: nil, durationMin: nil)
-        }
-
-        let modelInput = ModelInput(dateRange: dateRange, candidates: modelCandidates, userPrefs: [:])
-
-        do {
-            let timeout: TimeInterval = isBackground ? 15 : 30
-            let llmStart = Date()
-            let client = container.llmClient
-            let invocation = (client as? ModelService)?.summaryInvocation(ownerID: "local-account", scenario: .eventSummary)
-                ?? LLMSummaryInvocation(ownerID: "local-account", provider: client, scenario: .eventSummary)
-            let llmOutput = try await invocation.generate(input: modelInput, timeout: timeout)
-            try Task.checkCancellation()
-            let llmDuration = Date().timeIntervalSince(llmStart)
-            
-            container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.67db48b7", comment: "AUTOGEN"), metadata: ["durationMs": String(format: "%.2f", llmDuration * 1000), "provider": container.llmClient is LocalProvider ? "local" : "cloud"])
-            
-            let dailySummary = DailySummary(date: DateFormatter.dayFormatter.string(from: Date()), items: llmOutput.items, explain: llmOutput.explain, generatedAt: Date(), lastRefresh: Date())
-            do { try container.summaryStorage.saveSummary(dailySummary); container.logger.log(.info, "Scheduler", "Saved daily summary", metadata: ["items": "\(llmOutput.items.count)"]) }
-            catch { container.logger.log(.error, "Scheduler", "Failed to save summary", metadata: ["error": error.localizedDescription]) }
-
-            let processed: [ProcessedEvent] = container.dataTransformer?.transform(modelOutput: llmOutput, sourceId: "scheduler", sourceType: .manual) ?? llmOutput.items.map { item in
-                ProcessedEvent(id: UUID().uuidString, source: .reminder, sourceType: .manual, sourceId: "scheduler", title: item.text, date: nil, start: nil, due: nil,
-                    priority: item.priority, tags: nil, dedupeKey: item.dedupeKey, provenance: ["llmText": .string(item.text), "explain": .string(llmOutput.explain ?? "")], metadata: [:], notes: nil, hash: item.text.hashValue)
-            }
-            container.logger.log(.debug, "Scheduler", "Notification pipeline status", metadata: ["hasUnifiedStorage": "\(container.unifiedStorage != nil)"])
-
-            let calendarEvents = processed.filter { calendarCandidateKeys.contains($0.dedupeKey) }
-            let aggregatedCalendarEvent: ProcessedEvent? = (shouldAggregateCalendarNotifications && calendarEvents.count > 1) ? makeAggregatedCalendarNotificationEvent(from: calendarEvents) : nil
-            let aggregatedCalendarKeys = Set(calendarEvents.map(\.dedupeKey))
-            var hasScheduledAggregatedCalendar = false
-
-            func scheduleProcessedEvent(_ event: ProcessedEvent) async throws {
-                let date = event.start.flatMap { AppleJSONCodec.parseISO8601Date($0) } ?? event.due.flatMap { AppleJSONCodec.parseISO8601Date($0) }
-                let candidate = NotificationCandidate(event: event, dedupeKey: event.dedupeKey, text: notificationText(for: event), actionType: .openCalendar)
-                if let nm = container.notificationManager {
-                    do { _ = try nm.post(candidate: candidate) } catch { container.logger.log(.warn, "Scheduler", "Failed to persist notification candidate before scheduling", metadata: ["error": error.localizedDescription]) }
-                }
-                let ok = await container.unifiedNotificationService.scheduleNotification(for: event, at: date)
-                if !ok, let queue = container.candidateQueue { queue.enqueue([event]); container.logger.log(.info, "Scheduler", "Queued notification after scheduling failure", metadata: ["dedupeKey": event.dedupeKey]) }
-                else { container.logger.log(.debug, "Scheduler", "Scheduled notification", metadata: ["dedupeKey": event.dedupeKey]) }
-            }
-
-            for event in processed {
-                do { try container.unifiedStorage?.saveProcessedEvent(event) }
-                catch { container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.7cb0753d", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription]) }
-                if shouldAggregateCalendarNotifications, aggregatedCalendarKeys.contains(event.dedupeKey) {
-                    if !hasScheduledAggregatedCalendar, let aggregatedCalendarEvent {
-                        do { try container.unifiedStorage?.saveProcessedEvent(aggregatedCalendarEvent) }
-                        catch { container.logger.log(.warn, "Scheduler", "Failed to save aggregated calendar event", metadata: ["error": error.localizedDescription]) }
-                        try await scheduleProcessedEvent(aggregatedCalendarEvent)
-                        rules.markSent(aggregatedCalendarEvent.dedupeKey); hasScheduledAggregatedCalendar = true
-                        for dedupeKey in aggregatedCalendarKeys { rules.markSent(dedupeKey) }
-                    }
-                    continue
-                }
-                try await scheduleProcessedEvent(event); rules.markSent(event.dedupeKey)
-            }
-            if let processedData = try? AppleJSONCodec.encoder.encode(processed), let scheduleRes = RustInterop.schedulerSchedule(processedData, targetHour: 8) {
-                for sd in scheduleRes { container.logger.log(.debug, "Scheduler", "Rust scheduler computed time", metadata: ["event": sd.event.id, "scheduledTime": sd.scheduledTime ?? "none"]) }
-            }
-            if processed.isEmpty, let explain = llmOutput.explain, !explain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                container.logger.log(.info, "Scheduler", "LLM returned explain-only summary; creating summary notification")
-                let digestPrefix = SHA256.hash(data: Data(explain.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-                let dedupeKey = "summary:\(DateFormatter.dayFormatter.string(from: Date())):\(digestPrefix)"
-                let summaryEvent = ProcessedEvent(id: UUID().uuidString, source: .reminder, sourceType: .manual, sourceId: "scheduler_summary", title: String(explain.prefix(240)),
-                    date: nil, start: nil, due: nil, priority: 0.5, tags: nil, dedupeKey: dedupeKey, provenance: ["explain": .string(explain)], metadata: ["generatedBy": "scheduler"], notes: nil, hash: explain.hashValue)
-                let ok = await container.unifiedNotificationService.scheduleNotification(for: summaryEvent, at: nil)
-                if ok { container.logger.log(.debug, "Scheduler", "Scheduled summary", metadata: ["dedupeKey": dedupeKey]) }
-                else if let queue = container.candidateQueue { queue.enqueue([summaryEvent]); container.logger.log(.info, "Scheduler", "Enqueued summary event for replay", metadata: ["dedupeKey": dedupeKey]) }
-                else { container.logger.log(.warn, "Scheduler", "Summary notification could not be scheduled", metadata: ["dedupeKey": dedupeKey]) }
-            }
-        } catch let pending as LLMRemoteAuxiliaryScopeBlocked {
-            container.logger.log(.warn, "Scheduler", "Prior auxiliary source still owns the worker slot; no new model request", metadata: [
-                "sourceHost": pending.sourceHostID, "operation": pending.operationID, "attempt": pending.attemptID
-            ])
-        } catch let pending as LLMRemoteAuxiliaryOutcomeUnknown {
-            container.logger.log(.warn, "Scheduler", "Auxiliary source outcome remains pending; no automatic model retry or failure fallback", metadata: [
-                "sourceHost": pending.sourceHostID, "operation": pending.operationID, "attempt": pending.attemptID
-            ])
-        } catch {
-            container.logger.log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.30b349b6", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription])
-            guard !Task.isCancelled, !(error is CancellationError) else { return }
-            // Preserve a bounded notification attempt when summarization fails.
-            let fallbackCandidates = aggregateCalendarFallbackCandidates(candidates: Array(candidates.prefix(5)), enabled: shouldAggregateCalendarNotifications)
-            for candidate in fallbackCandidates {
-                _ = await container.unifiedNotificationService.scheduleNotification(for: candidate.event, at: nil)
-                rules.markSent(candidate.dedupeKey)
-            }
-        }
+        // The single events are told too, so that they do not come back one by one.
+        for candidate in chosen { rules.markSent(candidate.dedupeKey) }
     }
 
     /// Records the result of every scheduled run whose turn has ended. A turn that still runs is left alone,
@@ -670,7 +541,7 @@ public final class Scheduler {
             let runStartedAt = Date()
             let actionId = source.id.uuidString
             guard let anchor = dedupeKeyMode == .scheduled ? source.dueOccurrence(at: now) : runStartedAt else { continue }
-            let anchorDay = DateFormatter.dayFormatter.string(from: anchor)
+            let anchorDay = Self.dayFormatter.string(from: anchor)
             let urlRange = DateInterval(start: anchor.addingTimeInterval(-pastWindow), end: anchor.addingTimeInterval(futureWindow))
             let dedupeKey: String = {
                 switch dedupeKeyMode {
@@ -851,7 +722,7 @@ public final class Scheduler {
                     do { try container.unifiedStorage?.saveProcessedEvent(reportEvent) }
                     catch { container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.b6c248fa", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription, "dedupeKey": dedupeKey]) }
 
-                    let tokensUsed: Int? = Telemetry.estimateTokens(from: output)
+                    let tokensUsed: Int? = appleCoreEstimateTokens(output)
                     fetcher.appendHistoryEntry(forSourceId: actionId, fallbackURL: nil, entry: URLDataSource.HistoryEntry(
                         dedupeKey: dedupeKey, title: String(reportText.prefix(240)), details: nil, eventId: reportEvent.id,
                         priority: priority, tokensUsed: tokensUsed, processingDuration: duration, modelUsed: effectiveModelId, rawResponse: output
@@ -904,8 +775,7 @@ public final class Scheduler {
         )
     }
 
-    private func aggregateCalendarFallbackCandidates(candidates: [NotificationCandidate], enabled: Bool) -> [NotificationCandidate] {
-        guard enabled else { return candidates }
+    private func joiningCalendar(_ candidates: [NotificationCandidate]) -> [NotificationCandidate] {
         let calendar = candidates.filter { $0.event.sourceType == .calendar }
         guard calendar.count > 1 else { return candidates }
         let aggregatedEvent = makeAggregatedCalendarNotificationEvent(from: calendar.map(\.event))
@@ -930,18 +800,5 @@ public final class Scheduler {
         if case NolaError.llm(.network) = error { return true }
         if case NolaError.llm(.rateLimited) = error { return true }
         return false
-    }
-
-    public func executeScheduledDataSourceAnalysis() async -> Bool {
-        container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.7b6411d9", comment: "AUTOGEN"))
-        return false
-    }
-
-    private func sendNotification(_ candidate: NotificationCandidate) async throws {
-        if let nm = container.notificationManager {
-            do { _ = try nm.post(candidate: candidate) }
-            catch { container.logger.log(.warn, "Scheduler", "Failed to persist notification candidate", metadata: ["error": error.localizedDescription]) }
-        }
-        _ = await container.unifiedNotificationService.scheduleNotification(for: candidate.event, at: nil)
     }
 }

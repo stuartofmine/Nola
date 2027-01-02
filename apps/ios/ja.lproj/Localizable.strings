@@ -328,7 +328,6 @@
 "model_downloader.error.file_download_failed_after_retries_format" = "ファイル %1$@ のダウンロードに失敗しました（%2$d 回再試行）";
 "model_downloader.error.unable_to_open_file" = "ファイルを開けません";
 
-"unified_storage.error.invalid_candidate_index" = "候補インデックスが無効です";
 
 "health_data_source.error.deallocated" = "HealthDataSource は解放されました";
 
@@ -346,8 +345,8 @@
 
 "model.parameters.navigation_title_format" = "%@ のパラメータ";
 "model.parameters.reset_defaults" = "デフォルトにリセット";
-"model.parameters.show_thinking" = "推論過程（thinking）を表示";
-"model.parameters.stream_output" = "出力をストリーミング";
+"model.parameters.think_first" = "考えてから答える";
+"model.parameters.think_first.hint" = "モデルが先に考えをまとめてから答えます。時間はかかりますが、多くの場合より良い回答になります。";
 "model.parameters.tokens_format" = "%d トークン";
 
 "model.picker.title" = "モデルを選択";
@@ -387,15 +386,6 @@
 "url_fetcher.format.html_found" = "HTML形式で解析、%d 件のイベントを抽出しました";
 
 /* AUTOGEN: UI hardcoded → localized */
-"autogen.MLXTestView.1d5258bc" = "使用モデル: Qwen3 4B（ローカルファイル）";
-"autogen.MLXTestView.48457675" = "ローカル推論（MLX）を準備しています...";
-"autogen.MLXTestView.f2cd5ae9" = "チームミーティング";
-"autogen.MLXTestView.c36f20a6" = "要約を生成しています...";
-"autogen.MLXTestView.e051e4e6" = "推論完了: 合計 %.2fs";
-"autogen.MLXTestView.c2d273a2" = "推論タイムアウト：生成に90秒以上かかりました。maxTokensを減らすか、より高速なモデルを使用してください";
-"autogen.MLXTestView.73754ade" = "週次レポートを提出";
-"autogen.MLXTestView.6849b829" = "エラー: モデルがダウンロードされていません";
-"autogen.MLXTestView.4949e39c" = "プロジェクトの議論";
 "autogen.NotificationDetailView.28ff5ffe" = "ヘルス";
 "autogen.NotificationDetailView.1a26edf9" = "その他";
 "autogen.NotificationDetailView.640e8fc4" = "スケジュールされたアクション（URL）";
@@ -406,8 +396,6 @@
 "autogen.NotificationDetailView.ec7b537e" = "カスタムタスク";
 "autogen.ModelDownloadView.e0dab22b" = "ダウンロード失敗";
 "autogen.ModelDownloadView.238c0cc1" = "モデルの削除に失敗しました";
-"autogen.LLMClient.d01e6a95" = "(応答なし)";
-"autogen.ModelService.e09bb0e6" = "シミュレーターが検出されました — MLX の代わりにプレースホルダー ローカル プロバイダーを使用";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource が有効になりました";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource が無効になりました";
 "autogen.ServiceContainer.4d294c08" = "HealthKit の認可に失敗しました";
@@ -426,10 +414,6 @@
 "autogen.DataManager.640e954b" = "すべてのデータの消去を開始しました";
 "autogen.DataManager.9e60996c" = "ローカルファイルストレージの消去に失敗しました";
 "autogen.DataManager.f56bfab6" = "すべてのデータを消去しました";
-"autogen.DataManager.2707fc27" = "HealthKit データのエクスポートを開始しました";
-"autogen.DataManager.72b82bb2" = "HealthKit 指標データが追加されました";
-"autogen.DataManager.7e09322c" = "HealthKit データのエクスポートに成功しました";
-"autogen.DataManager.f97c62e7" = "HealthKit データのエクスポートに失敗しました";
 "autogen.DataManager.19498a0c" = "Keychain を消去しました";
 "autogen.MedicationService.a563fd56" = "ローカルインデックスを読み込み中";
 "autogen.MedicationService.9bb13bb1" = "ローカル薬剤データが見つかりません（medications.json）";
@@ -491,8 +475,6 @@
 "autogen.NotificationService.7d112e59" = "通知を送信しました";
 "autogen.NotificationService.337bdb4b" = "重複した定時通知をスキップ";
 "autogen.NotificationService.ac4ec9aa" = "通知をキャンセルしました";
-"autogen.NotificationService.70ee1939" = "すべての通知をクリアしました";
-"autogen.NotificationService.ccb981dd" = "通知履歴をクリアしました";
 "autogen.NotificationService.cbd8dc66" = "通知カテゴリを設定しました";
 "autogen.NotificationService.24221727" = "🚨 Nola 重要なリマインダー";
 "autogen.NotificationService.b92a5a6b" = "💡 Nola リマインダー";
@@ -527,8 +509,6 @@
 "autogen.DataSourceTypes.3684772e" = "システムカレンダー内のすべての予定を同期し、時間管理を支援して重要な会議やイベントを見逃さないようにします。";
 "autogen.DataSourceTypes.b186e113" = "リマインダーを統合して、すべてのタスクを把握し、重要な作業を期限内に完了できるようにします。";
 "autogen.DataSourceTypes.18c3106d" = "健康データを分析し、パーソナライズされた健康アドバイスを提供して良好な生活習慣と体調の維持を支援します。";
-"autogen.URLFetcherService.5a5f0ecf" = "非 HTTPS URL";
-"autogen.URLFetcherService.371f0e30" = "データソースを追加";
 "autogen.URLFetcherService.c40ac45d" = "データソースを削除";
 "autogen.URLFetcherService.5067150c" = "データソースを更新";
 "autogen.URLFetcherService.760bf4a9" = "無効な URL のため、履歴への追加をスキップします";
@@ -570,9 +550,6 @@
 "autogen.Scheduler.67c471a2" = "计划后台处理任务（BGProcessing）";
 "autogen.Scheduler.61d32f61" = "下次后台处理任务已调度";
 "autogen.Scheduler.141780c1" = "后台处理任务调度失败";
-"autogen.Scheduler.af60885d" = "手动触发摘要生成";
-"autogen.Scheduler.0df7a9f3" = "手動即時実行：構成された定時 URL アクションがありません";
-"autogen.Scheduler.700374cd" = "定時 URL アクションを手動で即時実行";
 "autogen.Scheduler.c17e8c5b" = "手動即時実行：構成された定時 URL アクションが見つかりません";
 "autogen.Scheduler.f7092ea4" = "手動即時実行：アクションが有効ではありません";
 "autogen.Scheduler.04018530" = "手動即時実行：アクションにスケジュールが設定されていません";
@@ -589,13 +566,7 @@
 "autogen.Scheduler.7704a080" = "タスクのトリガーが早すぎます。実行時刻まで待機します";
 "autogen.Scheduler.1c5c5747" = "后台处理任务准备执行 scheduled URL actions";
 "autogen.Scheduler.1c099943" = "后台处理任务完成";
-"autogen.Scheduler.a43d1f16" = "イベントがないため、要約をスキップします";
-"autogen.Scheduler.d01983b8" = "预处理完成";
-"autogen.Scheduler.d157c0c2" = "ルールフィルタ適用後の候補";
-"autogen.Scheduler.a15945a4" = "現在サイレント時間のため、通知をスキップします";
-"autogen.Scheduler.67db48b7" = "LLM による要約生成が完了しました";
 "autogen.Scheduler.7cb0753d" = "ProcessedEvent の保存に失敗しました";
-"autogen.Scheduler.30b349b6" = "LLM による要約生成に失敗しました";
 "autogen.Scheduler.410abcf5" = "サイレント時間：定時 URL ソースのみ取得し、レポート通知は生成しません";
 "autogen.Scheduler.9f973728" = "定時 URL ソースの取得に失敗しました";
 "autogen.Scheduler.1118cd82" = "定時 URL ソースにイベントがなく、レポートをスキップします";
@@ -606,7 +577,6 @@
 "autogen.Scheduler.b6c248fa" = "定時アクションレポートイベントの保存に失敗しました";
 "autogen.Scheduler.9046455a" = "定時 URL レポート通知を送信しました";
 "autogen.Scheduler.1876ea54" = "定時 URL レポートの生成に失敗しました";
-"autogen.Scheduler.7b6411d9" = "定期データソース分析（プレースホルダ、将来的に実装予定）";
 
 
 /* Chat localization fallback entries (pending native ja translation) */
@@ -641,12 +611,10 @@
 "chat.context.mcp.host.resources" = "リソース";
 "chat.context.mcp.host.templates" = "リソーステンプレート";
 "chat.context.mcp.host.prompts" = "プロンプト";
-"chat.model.missing_config_notice" = "モデル設定が不完全です：Base URL、上流モデル ID、API Key を入力してください";
 "chat.web_host.missing_config_notice" = "ホストが設定されていません。ホストツールを使う前に、Mac の Nola からこのデバイスをペアリングしてください。";
 "chat.web_host.auth_failed" = "ホストの認証に失敗しました：%@";
 "chat.web_host.connection_failed" = "ホスト %@ に接続できません。Mac で Nola を開いてデバイス接続を有効にし、両方のデバイスが同じネットワーク上にあることを確認してください。";
 "chat.agent.permission_inactive" = "この承認リクエストは無効になりました。";
-"chat.agent.permission_resume_failed" = "会話は利用できないため、許可済みのホストツール実行を続行できませんでした。";
 "chat.markdown.code" = "コード";
 "chat.markdown.code.copied" = "コピーされました";
 "chat.markdown.table.title" = "表";
@@ -733,8 +701,6 @@
 "chat.host_tool.status.permission_required" = "確認が必要です";
 "chat.host_tool.status.running" = "実行中";
 "chat.host_tool.status.succeeded" = "完了";
-"chat.web_agent.summary.done" = "完了";
-"chat.web_agent.summary.error_format" = "\nエラー: %@\n";
 "common.frequency.daily" = "毎日";
 "common.frequency.weekly" = "毎週";
 "common.no.zh" = "いいえ";
@@ -785,7 +751,6 @@
 "model.parameters.output" = "出力制御";
 "model.parameters.presence_penalty" = "存在ペナルティ";
 "model.parameters.repetition_penalty" = "反復ペナルティ";
-"model.parameters.show_thinking.hint" = "利用可能な推論の要約を表示します。オフにしても選択した推論の強度は変わりません。";
 "notification.detail.field.created_at" = "作成日時";
 "notification.detail.field.dedupe_key" = "重複排除キー";
 "notification.detail.field.delivered_at" = "配信日時";
@@ -1395,10 +1360,6 @@
 "scheduled_actions.history.unavailable" = "実行履歴を利用できません。ローカルストレージの準備ができたら再試行してください。";
 "personal.intelligence.clear.failed" = "学習データを消去できませんでした。ローカルストレージの準備ができたら再試行してください。";
 "personal.intelligence.load.failed" = "学習データを読み込めませんでした。以前の結果は保持されています。更新してください。";
-"scheduled_actions.run_status.answered" = "回答済み";
-"scheduled_actions.run_status.action_completed" = "操作完了";
-"scheduled_actions.run_status.incomplete" = "未完了";
-"scheduled_actions.run_status.blocked" = "使用禁止";
 "scheduled_actions.run_status.cancelled" = "中止済み";
 "chat.learning.save_failed" = "修正を保存できませんでした。下書きは保持されています。再試行してください。";
 "history.detail.available" = "利用可能";
@@ -2156,7 +2117,6 @@
 "model.chatgpt.reopen" = "開く";
 "model.chatgpt.invalid" = "ChatGPT のログイン情報を確認できませんでした。もう一度ログインしてください。";
 "model.chatgpt.incomplete" = "ChatGPT の認証が完了しませんでした。もう一度ログインしてください。";
-"model.chatgpt.expired" = "ChatGPT のログイン期限が切れました。「接続」からもう一度ログインしてください。";
 "model.chatgpt.unavailable" = "現在の ChatGPT アカウントではこのモデルを使用できません。「接続」でログイン中のアカウントを確認するか、別のモデルを選択してください。";
 "model.chatgpt.failed" = "ChatGPT アカウントの操作を完了できませんでした。しばらくしてから再試行してください。";
 "model.chatgpt.refresh" = "モデルを更新";
@@ -2348,7 +2308,6 @@
 "tab.chat" = "チャット";
 "memory.title" = "メモリ";
 "Icon" = "アイコン";
-"Enter a number" = "数値を入力";
 "Update service unavailable" = "アップデートサービスは利用できません";
 "%@, icon could not be rendered" = "%@、アイコンを描画できませんでした";
 "host.error.identity_changed" = "接続先ホストの ID が変更されました。再接続する前に既存のホストペアリングを削除してください。";

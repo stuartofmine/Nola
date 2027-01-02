@@ -96,9 +96,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         port: MacApplicationPort,
         activityStore: MacActivityStore? = nil
     ) throws -> MacWorkspaceModel {
-        let configStore = MacAppleChatConfigurationStore(applicationPort: port)
         let repository = MacCanonicalConversationRepository(store: port)
-        let agentRuntime = MacAgentHostRuntime(credentialStore: configStore)
+        let agentRuntime = MacAgentHostRuntime()
         let resolvedActivity = activityStore ?? MacActivityStore(baseDirectory: root.appendingPathComponent("Activity"))
         let suiteName = "com.gaojc.Nola.allpages-bookmarks.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -797,8 +796,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let root = try makeTempDirectory("memory-datasources-knowledge")
         let dbURL = root.appendingPathComponent("knowledge.db")
         let port = try MacApplicationPort(databaseURL: dbURL)
-        let configStore = MacAppleChatConfigurationStore(applicationPort: port)
-        let runtime = MacAgentHostRuntime(credentialStore: configStore)
+        let runtime = MacAgentHostRuntime()
 
         let owner = UUID().uuidString
         _ = try MacConversationPermissions.execute(port, owner: owner, action: .toggle("web", false))
@@ -2266,7 +2264,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             platformData: MacPlatformDataService(registry: registry, startsPeriodicRefresh: false),
             webSources: MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry),
             chromeMessaging: MacChromeMessagingService.shared)
-        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
+        let runtime = MacAgentHostRuntime()
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
             remoteHost: MacRemoteHostService.shared, modelApplication: port,
             activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
@@ -2342,7 +2340,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let suite = "Nola.SingleClick." + UUID().uuidString
         let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
+        let runtime = MacAgentHostRuntime()
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
             remoteHost: MacRemoteHostService.shared, modelApplication: port,
             workspaceFolders: MacWorkspaceFolders(defaults: settings),
@@ -4127,7 +4125,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                                                     usesEphemeralCredentials: true, syncsWithApplicationPort: false)
         let service = MacRemoteHostService(configurationStore: store)
         let repo = MacCanonicalConversationRepository(store: clientPort)
-        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: clientPort))
+        let runtime = MacAgentHostRuntime()
         let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"), applicationPort: clientPort)
         let inspector = MacInspectorDependencies(dataRegistry: registry,
             platformData: MacPlatformDataService(registry: registry, startsPeriodicRefresh: false),
@@ -4337,7 +4335,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             platformData: MacPlatformDataService(registry: registry, startsPeriodicRefresh: false),
             webSources: MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry),
             chromeMessaging: MacChromeMessagingService.shared)
-        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
+        let runtime = MacAgentHostRuntime()
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
             remoteHost: MacRemoteHostService.shared, modelApplication: port,
             activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))

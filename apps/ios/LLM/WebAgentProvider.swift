@@ -5,7 +5,6 @@
 //   - HostAgentToolEvent
 //   - HostAgentPermissionRequest
 //   - WebAgentStreamEvent
-//   - WebAgentEventStreaming
 //   - WebAgentProvider
 // - APIs:
 //   - none
@@ -272,10 +271,6 @@ public extension HostAgentToolEvent {
     }
 }
 
-public protocol WebAgentEventStreaming {
-    func generateAgentEventStream(input: ModelInput) -> AsyncThrowingStream<WebAgentStreamEvent, Error>
-}
-
 nonisolated struct WebAgentTransportResponse: Sendable {
     let bytes: AsyncThrowingStream<UInt8, Error>
     let response: URLResponse
@@ -318,7 +313,7 @@ nonisolated public struct WebAgentTaskProjectionEvent: Sendable {
 
 typealias WebAgentStreamLoader = @Sendable (URLRequest) async throws -> WebAgentTransportResponse
 
-public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding, WebAgentEventStreaming, Sendable {
+public struct WebAgentProvider: Sendable {
     nonisolated public static let hostPermissionProtocolVersion = 1
 
     private static let defaultMaxIterations = 0
@@ -665,7 +660,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    private let config: Config
+    let config: Config
     private let streamLoader: WebAgentStreamLoader?
 
     public init(config: Config) {
@@ -924,14 +919,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return (trimmed?.isEmpty == false) ? trimmed : nil
     }
 
-    public static func fetchConversationRuntimeSnapshotModelOverride(baseURL: URL, token: String, conversationId: String, pinnedCertificateSHA256: String? = nil) async throws -> String? {
-        let trimmed = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let resolved = try await fetchConversationRuntimeSnapshot(baseURL: baseURL, token: token, conversationID: trimmed, pinnedCertificateSHA256: pinnedCertificateSHA256)
-            .control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (resolved?.isEmpty == false) ? resolved : nil
-    }
-
     public struct ActivePairedHostCredentials: Sendable, Equatable {
         public let hostID: String
         public let baseURL: URL
@@ -1005,438 +992,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    public func generateSummary(input: ModelInput, timeout: TimeInterval?) async throws -> ModelOutput {
-        try await LLMSummaryInvocation(ownerID: "local-account", provider: self).generate(input: input, timeout: timeout)
-    }
-
-    // Physical auxiliary ownership is remote, never one local wrapper row.
-    public var supportsAuxiliaryPhysicalInvocation: Bool { false }
-    public var remoteAuxiliarySourceHostID: String? { config.expectedHostId }
-
-    public func inspectRemoteAuxiliary(_ observation: AgentCoreJSONValue,
-        observe: @escaping @Sendable (AgentCoreJSONValue) throws -> Void) async throws -> Bool {
-        guard case .object(let prior) = observation,
-              case .string(let host)? = prior["source_host_id"], host == config.expectedHostId,
-              case .string(let operation)? = prior["operation_id"],
-              case .string(let attempt)? = prior["attempt_id"] else {
-            throw IOSApplicationRuntimeError.rejected("Pending auxiliary source requires its original paired Host")
-        }
-        let response = try await auxiliaryRequest(.object(["expected_host_id": .string(host),
-            "operation_id": .string(operation), "attempt_id": .string(attempt)]), path: "inspect", timeout: 30)
-        guard case .object(let envelope) = response,
-              envelope["source_host_id"] == .string(host), envelope["operation_id"] == .string(operation),
-              envelope["attempt_id"] == .string(attempt), case .object(let receipt)? = envelope["receipt"],
-              case .object(let op)? = receipt["operation"], op["id"] == .string(operation),
-              case .object(let owner)? = op["owner"], owner["kind"] == .string("source_authority"),
-              owner["source_host_id"] == .string(host), let receiptValue = envelope["receipt"] else {
-            throw IOSApplicationRuntimeError.rejected("Pending auxiliary source receipt changed identity")
-        }
-        // Canonical ObserveSource checks frozen config, owner, Attempt and
-        // revision monotonicity against the existing durable observation.
-        try observe(.object(["source_host_id": .string(host), "operation_id": .string(operation),
-            "attempt_id": .string(attempt), "receipt": receiptValue]))
-        return op["state"] == .string("succeeded") || op["state"] == .string("failed") || op["state"] == .string("cancelled")
-    }
-
-    public func generateRemoteAuxiliary(input: ModelInput, operationID: UUID,
-        scenario: LLMAuxiliaryInvocationScenario, timeout: TimeInterval?,
-        existingReceipt: AgentCoreJSONValue?,
-        observe: @escaping @Sendable (AgentCoreJSONValue) throws -> Void) async throws -> LLMSummaryPhysicalReceipt {
-        guard input.attachments.isEmpty, input.providerContinuationJSON == nil else {
-            throw IOSApplicationRuntimeError.rejected("Auxiliary port accepts bounded text ModelInput only")
-        }
-        let output = try await generateRemoteAuxiliaryJSON(inputData: AppleJSONCodec.sortedEncoder.encode(input),
-            operationID: operationID, scenario: scenario, timeout: timeout,
-            existingReceipt: existingReceipt, observe: observe)
-        guard case .object(let fields) = output, case .string(let text)? = fields["content"] else {
-            throw NolaError.llm(.decoding)
-        }
-        let tools: Bool? = if case .bool(let value)? = fields["has_tool_calls"] { value } else { nil }
-        return LLMSummaryPhysicalReceipt(
-            output: try LLMResponseValidator.summary(text, input: input),
-            finishReason: fields["finish_reason"]?.stringScalar, hasToolCalls: tools,
-            usage: fields["usage"] ?? .null)
-    }
-
-    func generateRemoteAuxiliaryJSON(inputData: Data, operationID: UUID,
-        scenario: LLMAuxiliaryInvocationScenario, timeout: TimeInterval?,
-        existingReceipt: AgentCoreJSONValue?,
-        observe: @escaping @Sendable (AgentCoreJSONValue) throws -> Void) async throws -> AgentCoreJSONValue {
-        guard let host = config.expectedHostId else {
-            throw IOSApplicationRuntimeError.rejected("Auxiliary invocation requires a paired Host")
-        }
-        let operation = operationID.uuidString.lowercased()
-        let attempt = "\(operation):physical"
-        guard inputData.count <= 256 * 1024, let inputJSON = String(data: inputData, encoding: .utf8) else {
-            throw IOSApplicationRuntimeError.rejected("Auxiliary port accepts bounded text ModelInput only")
-        }
-        let digest = SHA256.hash(data: inputData).map { String(format: "%02x", $0) }.joined()
-        let control: AgentCoreJSONValue = .object(["expected_host_id": .string(host),
-            "operation_id": .string(operation), "attempt_id": .string(attempt)])
-
-        @Sendable nonisolated func integer(_ value: AgentCoreJSONValue?) -> Int64? {
-            switch value {
-            case .signedInteger(let value)?: return value
-            case .unsignedInteger(let value)?: return Int64(exactly: value)
-            case .number(let value)?: return value.isFinite ? Int64(exactly: value) : nil
-            default: return nil
-            }
-        }
-        @Sendable nonisolated func fields(_ value: AgentCoreJSONValue) throws -> [String: AgentCoreJSONValue] {
-            guard case .object(let fields) = value else { throw IOSApplicationRuntimeError.rejected("Invalid auxiliary receipt") }
-            return fields
-        }
-        @Sendable nonisolated func source(_ raw: AgentCoreJSONValue) throws -> (AgentCoreJSONValue, [String: AgentCoreJSONValue]) {
-            let envelope = try fields(raw)
-            guard envelope["source_host_id"] == .string(host), envelope["operation_id"] == .string(operation),
-                  envelope["attempt_id"] == .string(attempt), let receipt = envelope["receipt"] else {
-                throw IOSApplicationRuntimeError.rejected("Auxiliary source receipt identity changed")
-            }
-            let receiptFields = try fields(receipt)
-            let op = try fields(receiptFields["operation"] ?? .null)
-            let owner = try fields(op["owner"] ?? .null)
-            let configuration = try fields(op["configuration"] ?? .null)
-            guard op["id"] == .string(operation), op["scenario"] == .string(scenario.rawValue),
-                  owner["kind"] == .string("source_authority"), owner["source_host_id"] == .string(host),
-                  configuration["input_digest"] == .string(digest), integer(configuration["max_attempts"]) == 1,
-                  receiptFields["dispatch_permitted"] == .bool(false) else {
-                throw IOSApplicationRuntimeError.rejected("Auxiliary receipt changed frozen operation input")
-            }
-            if let attemptValue = receiptFields["attempt"], attemptValue != .null {
-                let row = try fields(attemptValue)
-                guard row["id"] == .string(attempt), row["operation_id"] == .string(operation) else {
-                    throw IOSApplicationRuntimeError.rejected("Auxiliary receipt contains a foreign physical Attempt")
-                }
-            }
-            return (receipt, configuration)
-        }
-        @Sendable nonisolated func record(_ raw: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
-            let (receipt, _) = try source(raw)
-            try observe(.object(["source_host_id": .string(host), "operation_id": .string(operation),
-                "attempt_id": .string(attempt), "receipt": receipt]))
-            return receipt
-        }
-        @Sendable nonisolated func result(_ receipt: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
-            let receipt = try fields(receipt)
-            let op = try fields(receipt["operation"] ?? .null)
-            if op["state"] == .string("cancelled") { throw CancellationError() }
-            guard let rowValue = receipt["attempt"], rowValue != .null else {
-                if op["state"] == .string("cancelled") { throw CancellationError() }
-                throw LLMRemoteAuxiliaryOutcomeUnknown(sourceHostID: host, operationID: operation, attemptID: attempt)
-            }
-            let row = try fields(rowValue)
-            if row["state"] == .string("succeeded"), let output = row["output"], output != .null {
-                return output
-            }
-            if row["state"] == .string("cancelled") { throw CancellationError() }
-            if row["state"] == .string("failed") {
-                throw IOSApplicationRuntimeError.rejected("Remote auxiliary physical request failed; its usage receipt is retained")
-            }
-            throw LLMRemoteAuxiliaryOutcomeUnknown(sourceHostID: host, operationID: operation, attemptID: attempt)
-        }
-
-        let profile: String
-        let revision: AgentCoreJSONValue
-        let duration: AgentCoreJSONValue
-        if let existingReceipt {
-            let synthetic: AgentCoreJSONValue = .object(["source_host_id": .string(host), "operation_id": .string(operation),
-                "attempt_id": .string(attempt), "receipt": existingReceipt])
-            let (_, configuration) = try source(synthetic)
-            guard case .string(let provider)? = configuration["provider"], provider.hasPrefix("configured:"),
-                  let frozenRevision = configuration["configuration_revision"], let frozenDuration = configuration["maximum_duration_ms"] else {
-                throw IOSApplicationRuntimeError.rejected("Auxiliary source has no frozen Host model profile")
-            }
-            profile = String(provider.dropFirst("configured:".count)); revision = frozenRevision; duration = frozenDuration
-            let inspected = try record(await auxiliaryRequest(control, path: "inspect", timeout: 30))
-            let op = try fields(try fields(inspected)["operation"] ?? .null)
-            if op["state"] != .string("ready") { return try result(inspected) }
-        } else {
-            let preparation: [String: AgentCoreJSONValue] = ["expected_host_id": .string(host)]
-            let prepared = try fields(await auxiliaryRequest(.object(preparation), path: "prepare", timeout: 30))
-            guard prepared["source_host_id"] == .string(host), case .string(let selected)? = prepared["profile_id"],
-                  let selectedRevision = prepared["revision"], (integer(selectedRevision) ?? 0) > 0 else {
-                throw IOSApplicationRuntimeError.rejected("Invalid auxiliary model preparation witness")
-            }
-            profile = selected; revision = selectedRevision
-            duration = .unsignedInteger(UInt64(max(1, min(timeout ?? 300, 3600)) * 1000))
-        }
-        let request: AgentCoreJSONValue = .object(["expected_host_id": .string(host), "operation_id": .string(operation),
-            "attempt_id": .string(attempt), "profile_id": .string(profile), "expected_profile_revision": revision,
-            "scenario": .string(scenario.rawValue), "input_json": .string(inputJSON), "maximum_duration_ms": duration])
-        let admittedEnvelope = try await auxiliaryRequest(request, path: "admit", timeout: 30)
-        let (_, admittedConfiguration) = try source(admittedEnvelope)
-        guard admittedConfiguration["provider"] == .string("configured:\(profile)"),
-              integer(admittedConfiguration["configuration_revision"]) == integer(revision),
-              integer(admittedConfiguration["maximum_duration_ms"]) == integer(duration) else {
-            throw IOSApplicationRuntimeError.rejected("Auxiliary admission changed its prepared model or budget")
-        }
-        let admitted = try record(admittedEnvelope)
-        let admittedOp = try fields(try fields(admitted)["operation"] ?? .null)
-        if admittedOp["state"] != .string("ready") { return try result(admitted) }
-        // The source Ready receipt is durable locally before any physical
-        // request. A crash/timeout retains its original operation identity.
-        return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            let envelope: AgentCoreJSONValue
-            do {
-                envelope = try await auxiliaryRequest(request, path: "invoke", timeout: Double(integer(duration) ?? 300000) / 1000 + 15)
-            } catch {
-                // Query once using the same identity. Never automatically
-                // dispatch again after an uncertain transport outcome.
-                guard let inspected = try? await auxiliaryRequest(control, path: "inspect", timeout: 30) else {
-                    throw LLMRemoteAuxiliaryOutcomeUnknown(sourceHostID: host, operationID: operation, attemptID: attempt)
-                }
-                envelope = inspected
-            }
-            let receipt = try record(envelope)
-            try Task.checkCancellation()
-            return try result(receipt)
-        } onCancel: {
-            Task {
-                if let response = try? await auxiliaryRequest(control, path: "cancel", timeout: 30) {
-                    _ = try? record(response)
-                }
-            }
-        }
-    }
-
-    private func auxiliaryRequest(_ input: AgentCoreJSONValue, path: String, timeout: TimeInterval) async throws -> AgentCoreJSONValue {
-        guard MobileHostTransportPolicy.allows(config.baseURL), config.expectedHostId != nil else {
-            throw IOSApplicationRuntimeError.rejected("Auxiliary request requires a paired secure Host transport")
-        }
-        let encoded = try AppleJSONCodec.encoder.encode(input)
-        guard encoded.count <= 512 * 1024, let payload = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
-            throw IOSApplicationRuntimeError.rejected("Invalid bounded auxiliary request")
-        }
-        let request = try AppleRemoteHostHTTP.makeRequest(
-            url: endpoint().url(path: "mobile/auxiliary/\(path)"), method: "POST", token: config.token, clientName: "nola-ios",
-            timeout: timeout, jsonBody: payload, encryptBody: true, clearAuthorizationHeader: true
-        )
-        let (data, response) = try await sendData(request, byteLimit: 4 * 1024 * 1024)
-        try Self.validateHTTP(response: response, data: data)
-        guard data.count <= 4 * 1024 * 1024,
-              let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              envelope["type"] as? String == "encrypted" else {
-            throw IOSApplicationRuntimeError.rejected("Auxiliary response requires authenticated encryption")
-        }
-        let decoded = try Self.decryptMobileJSON(envelope, token: config.token)
-        return try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: JSONSerialization.data(withJSONObject: decoded))
-    }
-
-    public func chat(message: String, systemPrompt: String?, enableThinking: Bool, timeout: TimeInterval?) async throws -> String {
-        var userPrefs = ["message": message]
-        if let systemPrompt, !systemPrompt.isEmpty { userPrefs["custom_system_prompt"] = systemPrompt }
-        if let timeout, timeout > 0 { userPrefs["request_timeout_seconds"] = String(timeout) }
-        if !enableThinking { userPrefs["enable_thinking"] = "false" }
-        let input = ModelInput(
-            dateRange: .init(start: AppleJSONCodec.iso8601String(from: Date().addingTimeInterval(-86400)), end: AppleJSONCodec.iso8601String(from: Date())),
-            candidates: [], userPrefs: userPrefs
-        )
-        var text = ""
-        for try await chunk in generateSummaryStream(input: input) { text += chunk }
-        return text
-    }
-
-    public func generateSummaryStream(input: ModelInput) -> AsyncThrowingStream<String, Error> {
-        // String chunks cannot express replacement or retraction. This API
-        // returns one final public result; chat uses journal-backed presentation.
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    let prepared = try await prepareStandaloneSubmission(makeHostAgentPayload(input: input))
-                    var receipt: IOSSourceSubmissionReceipt?
-                    var terminalDigest: String?
-                    do {
-                        for try await event in generateAgentEventStream(input: input,
-                            boundRequestDigest: prepared.digest, frozenPayload: prepared.request) {
-                            switch event {
-                            case .submissionReceipt(let raw):
-                                let candidate = try AppleJSONCodec.decoder.decode(IOSSourceSubmissionReceipt.self,
-                                    from: AppleJSONCodec.encoder.encode(raw))
-                                try validateSummaryReceipt(candidate, identity: prepared.identity, digest: prepared.digest)
-                                if let admitted = receipt?.admission, candidate.admission?.identity != admitted.identity {
-                                    throw IOSApplicationRuntimeError.rejected("Summary admission changed source epoch")
-                                }
-                                receipt = candidate
-                            case .assistantRunTerminalSealed(let raw):
-                                struct Hint: Decodable { let source_host_id: String; let session_id: String; let run_id: String; let seal_digest: String }
-                                let hint = try AppleJSONCodec.decoder.decode(Hint.self, from: AppleJSONCodec.encoder.encode(raw))
-                                guard hint.source_host_id == prepared.identity.source_host_id,
-                                      hint.session_id == prepared.identity.conversation_id,
-                                      hint.run_id == prepared.identity.submission_id else {
-                                    throw IOSApplicationRuntimeError.rejected("Summary terminal owner changed")
-                                }
-                                terminalDigest = hint.seal_digest
-                            default:
-                                // Trace, Part mirrors and EOF are not public text
-                                // or authoritative completion evidence.
-                                break
-                            }
-                        }
-                    } catch is CancellationError { throw CancellationError() }
-                    catch let error as IOSApplicationRuntimeError { throw error }
-                    catch let error as DecodingError { throw error }
-                    catch {
-                        // A transport failure is recoverable only through the
-                        // exact original receipt and sealed result below.
-                    }
-                    try Task.checkCancellation()
-                    if receipt?.phase != "admitted" {
-                        receipt = try await submissionReceipt(identity: prepared.identity, digest: prepared.digest, cancel: false)
-                    }
-                    guard let receipt else {
-                        throw IOSApplicationRuntimeError.rejected("The Host has not confirmed the original submission. Its outcome remains recoverable; it was not resubmitted.")
-                    }
-                    try validateSummaryReceipt(receipt, identity: prepared.identity, digest: prepared.digest)
-                    guard receipt.phase == "admitted", let admission = receipt.admission else {
-                        throw IOSApplicationRuntimeError.rejected(receipt.rejection_code ?? "The original summary submission has not been admitted.")
-                    }
-                    let text = try await readCompletedSummary(admission: admission, expectedSealDigest: terminalDigest)
-                    // Even a transport error can be recovered by an exact sealed
-                    // source result. Without a seal the read throws, never success.
-                    continuation.yield(text)
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { @Sendable _ in task.cancel() }
-        }
-    }
-
-    private func validateSummaryReceipt(_ receipt: IOSSourceSubmissionReceipt,
-        identity: IOSRemoteSubmissionIdentity, digest: String) throws {
-        guard receipt.protocol_version == 1, receipt.identity == identity, receipt.request_digest == digest,
-              identity.source_host_id == config.expectedHostId, identity.client_id == config.clientId else {
-            throw IOSApplicationRuntimeError.rejected("Summary submission receipt changed owner")
-        }
-        if receipt.phase == "admitted" {
-            guard let admission = receipt.admission,
-                  admission.identity.conversation_id == identity.conversation_id,
-                  admission.identity.run_id == identity.submission_id,
-                  admission.identity.assistant_message_id == identity.assistant_message_id else {
-                throw IOSApplicationRuntimeError.rejected("Summary admission does not own the requested root")
-            }
-        }
-    }
-
     func terminalManifestPage(_ read: IOSAssistantRunTerminalRead, afterEntry: String) async throws -> IOSAssistantRunTerminalManifestPage {
         if afterEntry == "0", let page = read.page { return page.manifest }
         return try await journalRequest(.terminalManifest(read.seal, afterEntry: afterEntry))
     }
 
-    func readCompletedSummary(admission: IOSRunMessageAdmissionCursor, expectedSealDigest: String?) async throws -> String {
-        let identity = admission.identity
-        let result: IOSAssistantRunTerminalRead? = try await journalRequest(.terminalSeal(
-            conversationID: identity.conversation_id, runID: identity.run_id, includePage: true))
-        guard let read = result else {
-            throw IOSApplicationRuntimeError.rejected("The Host stream ended without a durable terminal seal. The original Run remains recoverable.")
-        }
-        let seal = read.seal
-        guard seal.protocol_version == 1, seal.identity == identity,
-              seal.admission.identity == identity,
-              expectedSealDigest.map({ $0 == seal.seal_digest }) ?? true,
-              seal.result.run_id == identity.run_id,
-              seal.result.conversation_id == identity.conversation_id,
-              seal.result.value.kind == .answered else {
-            throw IOSApplicationRuntimeError.rejected("The original summary Run did not complete with a matching source seal.")
-        }
-        guard let count = UInt64(seal.entry_count), String(count) == seal.entry_count else {
-            throw IOSApplicationRuntimeError.rejected("Invalid summary terminal manifest length")
-        }
-        var after: UInt64 = 0
-        var heads: [(ordinal: Int64, cursor: IOSAssistantJournalCursor)] = []
-        var seen = Set<String>()
-        repeat {
-            let page = try await terminalManifestPage(read, afterEntry: String(after))
-            guard page.seal == seal, page.after_entry == String(after), page.entries.count <= 64,
-                  let next = UInt64(page.next_entry), String(next) == page.next_entry,
-                  next >= after, next - after == UInt64(page.entries.count), next <= count,
-                  page.complete == (next == count), page.complete || next > after else {
-                throw IOSApplicationRuntimeError.rejected("Invalid summary terminal manifest page")
-            }
-            for entry in page.entries {
-                if case .assistant(let through, let ordinal, _, _, _) = entry {
-                    guard through.identity.source_store_epoch == identity.source_store_epoch,
-                          through.identity.conversation_id == identity.conversation_id,
-                          through.identity.run_id == identity.run_id else {
-                        throw IOSApplicationRuntimeError.rejected("Summary manifest contains a foreign Run")
-                    }
-                    guard seen.insert(through.identity.assistant_message_id).inserted else {
-                        throw IOSApplicationRuntimeError.rejected("Duplicate summary assistant")
-                    }
-                    heads.append((ordinal, through))
-                }
-            }
-            after = next
-            if page.complete { break }
-        } while true
-        let ordered = try Self.summaryAssistantHeads(heads, root: identity, expectedCount: seal.heads_count)
-        var text = ""
-        for head in ordered {
-            // Each read stays pinned to its own manifest-proven message owner.
-            let reader = IOSAssistantJournalReader(transport: { command in
-                try await readSummaryJournalCommand(command, owner: head.identity)
-            })
-            text += try await reader.read(at: head).text
-        }
-        return text
-    }
-
-    static func summaryAssistantHeads(_ heads: [(ordinal: Int64, cursor: IOSAssistantJournalCursor)],
-        root: IOSAssistantJournalIdentity, expectedCount: String) throws -> [IOSAssistantJournalCursor] {
-        guard let count = UInt64(expectedCount), String(count) == expectedCount,
-              count == UInt64(heads.count),
-              Set(heads.map { $0.ordinal }).count == heads.count,
-              Set(heads.map { $0.cursor.identity.assistant_message_id }).count == heads.count,
-              heads.allSatisfy({ $0.ordinal >= 0 && $0.cursor.identity.source_store_epoch == root.source_store_epoch
-                  && $0.cursor.identity.conversation_id == root.conversation_id
-                  && $0.cursor.identity.run_id == root.run_id }),
-              heads.isEmpty || heads.contains(where: { $0.cursor.identity == root }) else {
-            throw IOSApplicationRuntimeError.rejected("Invalid sealed summary assistant ownership")
-        }
-        return heads.sorted { $0.ordinal < $1.ordinal }.map(\.cursor)
-    }
-
-    private func readSummaryJournalCommand(_ command: AgentCoreJSONValue,
-        owner: IOSAssistantJournalIdentity) async throws -> AgentCoreJSONValue {
-        guard let expectedHostId = config.expectedHostId, !expectedHostId.isEmpty else {
-            throw IOSApplicationRuntimeError.rejected("Journal requires a paired authenticated Host")
-        }
-        guard case .object(var fields) = command, case .string(let type)? = fields.removeValue(forKey: "type") else {
-            throw IOSApplicationRuntimeError.rejected("Invalid summary journal read")
-        }
-        let operations = ["open_assistant_journal_snapshot":"open_snapshot",
-            "read_assistant_journal_parts":"parts",
-            "read_assistant_journal_part_changes":"changes", "read_assistant_journal_range":"range",
-            "release_assistant_journal_snapshot":"release_snapshot"]
-        guard let operation = operations[type] else { throw IOSApplicationRuntimeError.rejected("Unsupported summary journal read") }
-        let at: AgentCoreJSONValue?
-        if type == "open_assistant_journal_snapshot" { at = fields["at"] }
-        else if case .object(let snapshot)? = fields["snapshot"] { at = snapshot["at"] }
-        else { at = nil }
-        guard let at, try AppleJSONCodec.decoder.decode(IOSAssistantJournalCursor.self,
-            from: AppleJSONCodec.encoder.encode(at)).identity == owner else {
-            throw IOSApplicationRuntimeError.rejected("Summary journal request escaped its admitted root")
-        }
-        fields["expected_host_id"] = .string(expectedHostId)
-        fields["operation"] = .string(operation)
-        return try await pairedReadRequest(AgentCoreJSONValue.object(fields), path: "chat/conversations/\(owner.conversation_id)/messages")
-    }
-
-    static func summaryStreamErrorLine(for message: String) -> String {
-        let redacted = HostAgentToolEvent.redactSensitiveContent(message)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return localizedFormat(
-            "chat.web_agent.summary.error_format",
-            value: "\nError: %@\n",
-            redacted.isEmpty ? localized("chat.web_agent.summary.done", value: "Done") : redacted
-        )
-    }
-
-    public func generateAgentEventStream(input: ModelInput) -> AsyncThrowingStream<WebAgentStreamEvent, Error> {
-        generateAgentEventStream(input: input, boundRequestDigest: nil)
-    }
-
-    func generateAgentEventStream(input: ModelInput, boundRequestDigest: String?, frozenPayload: AgentCoreJSONValue? = nil,
+    func generateAgentEventStream(input: ModelInput, boundRequestDigest: String, frozenPayload: AgentCoreJSONValue,
                                   journalOwnsText: @escaping @Sendable () -> Bool = { false }) -> AsyncThrowingStream<WebAgentStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -1635,9 +1196,35 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             responseByteLimit: 4 * 1024 * 1024)
     }
 
+    private func readJournalCommand(_ command: AgentCoreJSONValue,
+        owner: IOSAssistantJournalIdentity) async throws -> AgentCoreJSONValue {
+        guard let expectedHostId = config.expectedHostId, !expectedHostId.isEmpty else {
+            throw IOSApplicationRuntimeError.rejected("Journal requires a paired authenticated Host")
+        }
+        guard case .object(var fields) = command, case .string(let type)? = fields.removeValue(forKey: "type") else {
+            throw IOSApplicationRuntimeError.rejected("Invalid journal read")
+        }
+        let operations = ["open_assistant_journal_snapshot":"open_snapshot",
+            "read_assistant_journal_parts":"parts",
+            "read_assistant_journal_part_changes":"changes", "read_assistant_journal_range":"range",
+            "release_assistant_journal_snapshot":"release_snapshot"]
+        guard let operation = operations[type] else { throw IOSApplicationRuntimeError.rejected("Unsupported journal read") }
+        let at: AgentCoreJSONValue?
+        if type == "open_assistant_journal_snapshot" { at = fields["at"] }
+        else if case .object(let snapshot)? = fields["snapshot"] { at = snapshot["at"] }
+        else { at = nil }
+        guard let at, try AppleJSONCodec.decoder.decode(IOSAssistantJournalCursor.self,
+            from: AppleJSONCodec.encoder.encode(at)).identity == owner else {
+            throw IOSApplicationRuntimeError.rejected("Journal request names another message")
+        }
+        fields["expected_host_id"] = .string(expectedHostId)
+        fields["operation"] = .string(operation)
+        return try await pairedReadRequest(AgentCoreJSONValue.object(fields), path: "chat/conversations/\(owner.conversation_id)/messages")
+    }
+
     func taskChildJournalContent(at cursor: IOSAssistantJournalCursor) async throws -> IOSJournalMessageContent {
         let reader = IOSAssistantJournalReader(transport: { command in
-            try await self.readSummaryJournalCommand(command, owner: cursor.identity)
+            try await self.readJournalCommand(command, owner: cursor.identity)
         })
         return try await reader.read(at: cursor)
     }
@@ -2012,76 +1599,17 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return try decode(data, response: response)
     }
 
-    func prepareStandaloneSubmission(_ original: [String: Any], previous: IOSRemoteSubmissionIdentity? = nil) async throws
-        -> (identity: IOSRemoteSubmissionIdentity, digest: String, request: AgentCoreJSONValue) {
-        var payload = original
-        // Standalone summary/model-test calls still own a new explicit
-        // submission; these identifiers are created once before hashing.
-        if payload["conversationId"] == nil { payload["conversationId"] = UUID().uuidString }
-        if payload["submission_id"] == nil { payload["submission_id"] = UUID().uuidString }
-        if payload["user_message_id"] == nil { payload["user_message_id"] = UUID().uuidString }
-        guard let host = config.expectedHostId, let conversation = payload["conversationId"] as? String,
-              let submission = payload["submission_id"] as? String, let user = payload["user_message_id"] as? String else {
-            throw IOSApplicationRuntimeError.rejected("Submission requires explicit conversation and message identity")
-        }
-        if payload["assistant_message_id"] == nil { payload["assistant_message_id"] = "\(submission):assistant" }
-        guard let assistant = payload["assistant_message_id"] as? String else {
-            throw IOSApplicationRuntimeError.rejected("Submission requires explicit conversation and message identity")
-        }
-        let identity = IOSRemoteSubmissionIdentity(source_host_id: host, client_id: config.clientId,
-            conversation_id: conversation, submission_id: submission, user_message_id: user, assistant_message_id: assistant)
-        if let previous {
-            guard previous.source_host_id == host, previous.client_id == config.clientId,
-                  previous.conversation_id == conversation,
-                  previous.assistant_message_id == payload["expected_parent_message_id"] as? String else {
-                throw IOSApplicationRuntimeError.rejected("Previous submission belongs to a different source or parent")
-            }
-        }
-        try Self.checkQueuedCommand(payload)
-        nonisolated struct Query: Encodable, Sendable { let operation = "prepare"; let identity: IOSRemoteSubmissionIdentity; let request: AgentCoreJSONValue }
-        nonisolated struct Prepared: Decodable, Sendable { let identity: IOSRemoteSubmissionIdentity; let request_digest: String }
-        // Only a submission can carry the full attachments. Leave journal reads
-        // at 64 KiB and reserve room for AES-GCM + base64 in the 64 MiB HTTP body.
-        let hasAttachments = (payload["attachments"] as? [Any])?.isEmpty == false
-        let prepared: Prepared = try await pairedReadRequest(Query(identity: identity,
-            request: AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: JSONSerialization.data(withJSONObject: payload))),
-            path: "chat/conversations/\(conversation)",
-            requestByteLimit: hasAttachments ? 48 * 1024 * 1024 - 1024 : 64 * 1024)
-        guard prepared.identity == identity else { throw IOSApplicationRuntimeError.rejected("Submission preparation owner changed") }
-        guard prepared.request_digest.utf8.count == 64,
-              prepared.request_digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-            throw IOSApplicationRuntimeError.rejected("Invalid prepared submission digest")
-        }
-        let frozen = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: JSONSerialization.data(withJSONObject: payload))
-        return (identity, prepared.request_digest, frozen)
-    }
-
-    private func streamEvents(input: ModelInput, boundRequestDigest: String?, frozenPayload: AgentCoreJSONValue?,
+    private func streamEvents(input: ModelInput, boundRequestDigest: String, frozenPayload: AgentCoreJSONValue,
                               journalOwnsText: @escaping @Sendable () -> Bool, continuation: AsyncThrowingStream<WebAgentStreamEvent, Error>.Continuation) async throws {
         try Self.requireAllowedTransport(config.baseURL)
         let requestedID = Self.requestedConversationID(input)
         let timeout: TimeInterval = input.userPrefs["request_timeout_seconds"].flatMap(TimeInterval.init).flatMap { $0 > 0 ? $0 : nil } ?? 60
-        var payload: [String: Any]
-        if let frozenPayload {
-            guard let frozen = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(frozenPayload)) as? [String: Any] else {
-                throw IOSApplicationRuntimeError.rejected("Invalid frozen submission request")
-            }
-            payload = frozen
-        } else { payload = makeHostAgentPayload(input: input) }
-        let digest: String
-        if let boundRequestDigest { digest = boundRequestDigest }
-        else {
-            let prepared = try await prepareStandaloneSubmission(payload)
-            guard let preparedPayload = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(prepared.request)) as? [String: Any] else {
-                throw IOSApplicationRuntimeError.rejected("Invalid prepared submission request")
-            }
-            payload = preparedPayload; digest = prepared.digest
+        guard var payload = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(frozenPayload)) as? [String: Any] else {
+            throw IOSApplicationRuntimeError.rejected("Invalid frozen submission request")
         }
-        // A standalone submission allocates its conversation while preparing
-        // the request. Post the attachments to the same owner as the digest.
         guard let v2ConvID = payload["conversationId"] as? String, !v2ConvID.isEmpty,
               requestedID == nil || requestedID == v2ConvID else { throw IOSApplicationRuntimeError.invalidResponse }
-        payload["request_digest"] = digest
+        payload["request_digest"] = boundRequestDigest
         let request = try AppleRemoteHostHTTP.makeRequest(
             url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(v2ConvID)/messages"),
             method: "POST", token: config.token, clientName: "nola-ios", timeout: timeout,
@@ -2356,8 +1884,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return try? AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: data)
     }
 
-    nonisolated static func sseDataLineValue(_ line: String) -> String? { AppleSSEFrameParser.dataLineValue(line) }
-    nonisolated static func sseFramePayload(from dataLines: [String]) -> String? { AppleSSEFrameParser.framePayload(from: dataLines) }
 
     nonisolated static func parseSSEPayload(_ raw: String, token: String) throws -> WebAgentStreamEvent? {
         guard let object = try? AppleSSEFrameParser.decodeJSONFrame(raw, token: token) else {

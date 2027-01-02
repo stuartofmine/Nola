@@ -3606,7 +3606,7 @@ struct ChatView: View {
     private func insertMention(_ expert: AppleMainExpertSelectionEntry, name: String, at range: NSRange) {
         var draft = composerDrafts.current
         let insertion = AppleDraftMention.insertion(text: draft.text, range: range, name: name, expert: expert,
-            mentions: draft.mentions, sourceID: expertRemoteSource?.provider.remoteAuxiliarySourceHostID, epoch: expertRemoteSource?.epoch)
+            mentions: draft.mentions, sourceID: expertRemoteSource?.provider.journalSourceHostID, epoch: expertRemoteSource?.epoch)
         let previous = AppleMentionEditor.Snapshot(text: draft.text, mentions: draft.mentions, caret: NSMaxRange(range))
         draft.text = insertion.text; draft.mentions = insertion.mentions
         composerDrafts.current = draft
@@ -3798,7 +3798,7 @@ struct ChatView: View {
         guard (source == nil) == (expertRemoteSource == nil), expertRemoteSource.map({ (try? container.chatManager.matchesExpertRoomSource($0)) == true }) ?? true else {
             throw IOSApplicationRuntimeError.rejected(String(localized: "The expert selection changed. Remove the mention and select the expert again."))
         }
-        return try AppleDraftMention.selected(composerDrafts.current.mentions, sourceID: source?.provider.remoteAuxiliarySourceHostID, epoch: expertRemoteSource?.epoch)
+        return try AppleDraftMention.selected(composerDrafts.current.mentions, sourceID: source?.provider.journalSourceHostID, epoch: expertRemoteSource?.epoch)
     }
 
     private func retryAssistantMessage(_ assistantMessage: ChatMessage) {
@@ -4887,14 +4887,11 @@ struct ChatView: View {
                 }
             }
             do {
-                guard let modelService = container.llmClient as? ModelService else {
-                    throw IOSApplicationRuntimeError.rejected("Host provider is unavailable")
-                }
                 let probeStart = CFAbsoluteTimeGetCurrent()
-                let settings = try await modelService.hostAgentSettings(config: .init(
+                let settings = try await WebAgentProvider(config: .init(
                     baseURL: baseURL, token: resolvedToken,
                     pinnedCertificateSHA256: model.tlsCertificateSHA256,
-                    expectedHostId: expectedHostID), retry: force)
+                    expectedHostId: expectedHostID)).hostAgentSettings(retry: force)
                 let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - probeStart) * 1000.0).rounded()))
                 let transport = IOSPairedHostRoster.transportLabel(for: baseURL)
                 guard !Task.isCancelled, hostSkillsRequestID == requestID else { return }
@@ -5833,110 +5830,3 @@ struct IOSHostWorkspacePickerSheet: View {
     }
 }
 
-private struct IOSRuntimePickerSheetView: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let backends: [WebAgentProvider.HostAgentSettings.ExecutionBackend]
-    let currentExecutionBackend: String
-    @Binding var selectedExternalModelID: String
-    @Binding var selectedReasoningEffort: String
-    let accentForBackend: (String) -> Color
-    let onSelectBackend, onSelectModel, onSelectReasoningEffort: (String) -> Void
-    let onDismiss: () -> Void
-
-    private var activeBackend: WebAgentProvider.HostAgentSettings.ExecutionBackend? { backends.first { $0.id == currentExecutionBackend } }
-    private var isExternal: Bool { currentExecutionBackend != "nola" }
-    private var activeModels: [WebAgentProvider.HostAgentSettings.ExecutionBackend.Model] { activeBackend?.modelChoices ?? [] }
-    private var activeModel: WebAgentProvider.HostAgentSettings.ExecutionBackend.Model? {
-        activeModels.first { $0.id == selectedExternalModelID } ?? activeModels.first { $0.id == activeBackend?.default_model_id } ?? activeModels.first
-    }
-    private var primaryFg: Color { DesignTokens.contentColor }
-    private var secondaryFg: Color { DesignTokens.secondaryContentColor }
-    private var unselectedFill: Color { colorScheme == .dark ? .white.opacity(0.08) : .black.opacity(0.05) }
-
-    var body: some View {
-        let tone = accentForBackend(currentExecutionBackend), efforts = activeModel?.reasoning_efforts ?? []
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(String(localized: "chat.execution_unit.choose")).font(.footnote.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
-                        ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { ForEach(backends, content: engineChip) } }
-                    }
-                    if isExternal && !activeModels.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(String(localized: "chat.host_workspace.models_section")).font(.footnote.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
-                            VStack(spacing: 6) { ForEach(activeModels) { modelRow($0, tone: tone) } }
-                        }
-                    }
-                    if isExternal && !efforts.isEmpty { effortSection(efforts: efforts, tone: tone) }
-                }.padding(16)
-            }
-            .background(DesignTokens.backgroundColor.ignoresSafeArea()).presentationBackground(DesignTokens.backgroundColor)
-            .navigationTitle(String(localized: "chat.execution_unit.choose")).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(String(localized: "common.done"), action: onDismiss) } }
-        }
-    }
-
-    private func engineChip(_ backend: WebAgentProvider.HostAgentSettings.ExecutionBackend) -> some View {
-        let isSelected = backend.id == currentExecutionBackend, isAvailable = backend.availabilityState == .available, tone = accentForBackend(backend.id)
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) { onSelectBackend(backend.id) }
-        } label: {
-            HStack(spacing: 6) {
-                Circle().fill(isAvailable ? tone : secondaryFg.opacity(0.4)).frame(width: 6, height: 6)
-                Text(backend.display_name).font(.subheadline.weight(isSelected ? .semibold : .regular)).foregroundStyle(primaryFg)
-                if let ver = backend.version, !ver.isEmpty, backend.id != "nola" { Text("v\(ver)").font(.caption2.monospaced()).foregroundStyle(secondaryFg) }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(isSelected ? tone.opacity(0.14) : unselectedFill, in: Capsule())
-            .overlay(Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1))
-        }.buttonStyle(.plain).disabled(!isAvailable).opacity(isAvailable ? 1 : 0.45)
-    }
-
-    private func modelRow(_ m: WebAgentProvider.HostAgentSettings.ExecutionBackend.Model, tone: Color) -> some View {
-        let selected = selectedExternalModelID == m.id || (selectedExternalModelID.isEmpty && m.id == activeBackend?.default_model_id)
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { selectedExternalModelID = m.id }
-            onSelectModel(m.id)
-        } label: {
-            HStack {
-                Text(m.display_name).font(.subheadline.weight(selected ? .semibold : .regular)).foregroundStyle(primaryFg)
-                Spacer()
-                if let ctx = m.context_window, ctx > 0 { Text(verbatim: ApplePromptUsage.contextSize(Int(ctx))).font(.caption.monospaced()).foregroundStyle(secondaryFg) }
-                if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(tone) }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(selected ? tone.opacity(0.14) : (colorScheme == .dark ? .white.opacity(0.08) : .black.opacity(0.04)), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-        }.buttonStyle(.plain)
-    }
-
-    private func effortSection(efforts: [String], tone: Color) -> some View {
-        let defaultEff = activeBackend?.default_reasoning_effort ?? activeModel?.default_reasoning_effort
-        let effectiveSelected = selectedReasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "reasoning.effort.title", table: "Reasoning")).font(.footnote.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(efforts, id: \.self) { level in
-                        let isSelected = !effectiveSelected.isEmpty
-                            ? effectiveSelected.caseInsensitiveCompare(level) == .orderedSame
-                            : (defaultEff?.caseInsensitiveCompare(level) == .orderedSame)
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { selectedReasoningEffort = level }
-                            onSelectReasoningEffort(level)
-                        } label: {
-                            Text(ReasoningEffortPresentation.label(level))
-                                .font(.caption.weight(isSelected ? .semibold : .regular)).foregroundStyle(isSelected ? tone : primaryFg)
-                                .padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(isSelected ? tone.opacity(0.14) : unselectedFill, in: Capsule())
-                                .overlay(Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1))
-                        }.buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-}

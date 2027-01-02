@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
+
+nonisolated enum MacLocalCredentialError: LocalizedError {
+    case unavailable
+
+    var errorDescription: String? {
+        String(localized: "The original model credential is unavailable or its authorization has changed.", table: "Chat")
+    }
+}
+
 // Resolve once at launch; an unavailable local route is never a remote route.
 nonisolated enum MacLocalModelEndpointSelection {
     enum SelectionError: LocalizedError {

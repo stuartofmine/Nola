@@ -291,7 +291,7 @@ struct ModelsView: View {
     }
 
     private func clearSelectedModelState(stopLocal: Bool, clearDefault: Bool = true) {
-        if stopLocal { MLXService.shared.stop(); container.useLocalModel = false }
+        if stopLocal { MLXService.shared.stop() }
         container.chatManager.selectedModelInfo = nil; container.configurationModel = nil
         if clearDefault { ModelSelectionManager.clearSelectedModel() }
         selectedModel = nil; IOSModelsViewCache.selectedModel = nil
@@ -2249,27 +2249,21 @@ struct IOSModelInferenceTestView: View {
         runTask = Task { @MainActor in
             do {
                 let parameters = ModelParametersStore.shared.loadParameters(for: model.id, isLocal: model.isLocal)
-                let stream: AsyncThrowingStream<String, Error>
-                if model.isLocal {
-                    let downloaded = ModelDownloader.ModelType(rawValue: model.id).map { container.modelDownloader.isModelDownloaded($0) } ?? false
-                    guard let local = IOSModelInferenceTestRoute.localRuntimeModel(model, downloaded: downloaded) else { throw NolaError.llm(.notConfigured) }
-                    try await MLXService.shared.start(model: local); try Task.checkCancellation()
-                    stream = try await MLXService.shared.generate(
-                        prompt: text, systemPrompt: parameters.customSystemPrompt.isEmpty ? nil : parameters.customSystemPrompt,
-                        model: local, temperature: Float(parameters.temperature), maxTokens: parameters.maxOutputTokens,
-                        topP: Float(parameters.topP), topK: parameters.topK, enableThinking: parameters.showThinking,
-                        repetitionPenalty: Float(LocalSamplingSettings(parameters: parameters).repetitionPenalty), maxContextTokens: parameters.maxContextLength, seed: parameters.seed
-                    )
-                } else {
-                    let config = try IOSModelInferenceTestRoute.cloudConfiguration(model, parameters: parameters, using: container.applicationRuntime)
-                    stream = OpenAIProvider(config: config, application: container.applicationRuntime)
-                        .generateSummaryStream(input: try IOSModelInferenceTestRoute.cloudInput(configuration: config, parameters: parameters, message: text))
-                }
-                for try await chunk in stream {
+                let prepared = try IOSPreparedRunModel.prepare(model: model, parameters: parameters, using: container.applicationRuntime)
+                func show(_ answer: String) throws {
                     try Task.checkCancellation()
-                    guard generation == runGeneration else { return }
-                    if !chunk.isEmpty && firstTokenLatency == nil { firstTokenLatency = Date().timeIntervalSince(start) }
-                    output += chunk
+                    guard generation == runGeneration else { throw CancellationError() }
+                    if !answer.isEmpty && firstTokenLatency == nil { firstTokenLatency = Date().timeIntervalSince(start) }
+                    output = answer
+                }
+                if let local = prepared.local {
+                    guard ModelDownloader.ModelType(rawValue: model.id).map({ container.modelDownloader.isModelDownloaded($0) }) == true else {
+                        throw NolaError.llm(.notConfigured)
+                    }
+                    try await MLXService.shared.start(model: try IOSPreparedRunModel.localModel(named: model.id))
+                    for try await chunk in try await local.answer(text, systemPrompt: parameters.customSystemPrompt) { try show(output + chunk) }
+                } else {
+                    for try await answer in container.applicationRuntime.askModel(prepared.route, question: text) { try show(answer) }
                 }
             } catch is CancellationError {}
             catch { if generation == runGeneration { errorMessage = error.localizedDescription } }
@@ -2284,40 +2278,6 @@ struct IOSModelInferenceTestView: View {
         isRunning = false
     }
 }
-
-enum IOSModelInferenceTestRoute {
-    @MainActor
-    static func cloudConfiguration(_ model: ModelInfo, parameters: ModelParameters,
-        using runtime: IOSApplicationRuntime) throws -> OpenAIProvider.Config {
-        let resolved = try ModelSelectionManager.resolvedCloudProfileForRun(model, using: runtime, parameters: parameters)
-        return try IOSConversationRunConfiguration.directCloudProviderConfig(profile: resolved, parameters: parameters)
-    }
-
-    /// Validate the tools/reasoning wire combination without exposing or
-    /// executing any real tool. A model test must not pass a text-only request
-    /// while the same configuration fails as soon as chat advertises tools.
-    static func cloudInput(configuration: OpenAIProvider.Config, parameters: ModelParameters, message: String) throws -> ModelInput {
-        var envelope: [String: Any] = ["system_prompt": parameters.customSystemPrompt,
-            "messages": [["role": "user", "content": message]], "tools": []]
-        if configuration.executionCapabilities.toolCalls {
-            envelope["tools"] = [["type": "function", "function": ["name": "nola_connection_check",
-                "description": "Connection compatibility check. This function must never be called.",
-                "parameters": ["type": "object", "properties": [:], "additionalProperties": false] as [String: Any]] as [String: Any]]]
-            envelope["tool_choice"] = "none"
-        }
-        return ModelInput(dateRange: .init(start: "", end: ""), candidates: [], userPrefs: [
-            "prepared_core_payload": "true",
-            "prepared_core_payload_json": String(decoding: try JSONSerialization.data(withJSONObject: envelope), as: UTF8.self),
-            "enable_thinking": parameters.showThinking ? "true" : "false",
-        ])
-    }
-
-    static func localRuntimeModel(_ model: ModelInfo, downloaded: Bool) -> LMModel? {
-        guard model.isLocal, downloaded else { return nil }
-        return MLXService.availableModels.first { $0.id == model.id || $0.name == model.id }
-    }
-}
-
 
 func iosTransportTitle(_ transport: String) -> String {
     switch transport {
@@ -2513,7 +2473,7 @@ struct IOSChatGPTAccountCard: View {
                                     let isCurrent = selectedModelID == item.id
                                     Button {
                                         guard let model = item.modelInfo else {
-                                            errorMessage = IOSChatGPTPlanError.unavailable.localizedDescription
+                                            errorMessage = IOSChatGPTModelUnavailable().localizedDescription
                                             return
                                         }
                                         onSelectModel(model)

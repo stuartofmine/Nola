@@ -34,49 +34,6 @@ nonisolated struct IOSStaleMessageEdit: LocalizedError {
 }
 
 nonisolated enum IOSCoreAgentTurnRunner {
-    @MainActor
-    static func buildRoutePayload(preparedModel: IOSPreparedRunModel, enableThinking: Bool) -> [String: Any] {
-        switch preparedModel.executionSource {
-        case .http(let config, let profile):
-            let protocolName: String = switch config.wireProtocol {
-            case .chatCompletions: "openai_chat"
-            case .responses: "openai_responses"
-            case .anthropic: "anthropic"
-            case .gemini: "gemini"
-            }
-            var capabilities: [String: Any] = config.executionCapabilities.coreCapabilities
-            if let field = config.executionCapabilities.chatOutputTokenField?.explicitKey {
-                capabilities["chatOutputTokenField"] = field
-            }
-            var route: [String: Any] = [
-                "protocol": protocolName, "endpoint": config.baseURL.absoluteString,
-                "model": config.model, "max_output_tokens": config.maxCompletionTokens,
-                "context_window": preparedModel.parameters.maxContextLength,
-                "capabilities": capabilities,
-            ]
-            if profile.chatGPTPlan == nil { route["api_key"] = config.apiKey }
-            if config.executionCapabilities.samplingParameters {
-                route["temperature"] = config.temperature; route["top_p"] = config.topP
-            }
-            if enableThinking, config.executionCapabilities.reasoning {
-                if let sel = config.reasoningSelection, case .object(let fields) = sel, case .string(let val) = fields["value"], !val.isEmpty {
-                    route["reasoning_effort"] = val
-                } else if case .string(let val) = config.reasoningSelection, !val.isEmpty {
-                    route["reasoning_effort"] = val
-                } else {
-                    route["reasoning_effort"] = "medium"
-                }
-            }
-            return route
-        case .native(let logicalModelID, _):
-            return [
-                "mode": "local_host", "model": logicalModelID,
-                "context_window": preparedModel.parameters.maxContextLength,
-                "max_output_tokens": preparedModel.parameters.maxOutputTokens,
-            ]
-        }
-    }
-
     private static let pollQueue = DispatchQueue(label: "com.nola.core-agent-turn.poll", qos: .default, attributes: .concurrent)
 
     private static func pollNextEvent(pump: AppleCoreAgentTurnPump, journalOwnsText: Bool) async -> [String: Any]? {
@@ -121,7 +78,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
         attachments: [ModelInput.Attachment] = [], systemBlocks: [[String: String]] = [],
         route: [String: Any], capabilities: [AgentCoreCapability],
         healthTool: IOSHealthTool? = nil, dataTools: IOSDataSourceTools? = nil,
-        permissionProfile: String? = nil, localModelClient: LLMClient?, hostExecutor: IOSAgentHostExecutor,
+        permissionProfile: String? = nil, localModel: LocalProvider?, hostExecutor: IOSAgentHostExecutor,
         permissionBroker: IOSAgentPermissionBroker,
         onPumpCreated: @MainActor @Sendable (AppleCoreAgentTurnPump) -> Void,
         callbacks: IOSCoreAgentTurnCallbacks
@@ -153,20 +110,18 @@ nonisolated enum IOSCoreAgentTurnRunner {
 
         try Task.checkCancellation()
         let requestData = try JSONSerialization.data(withJSONObject: req)
-        let usesAccount = (route["model"] as? String)?.hasPrefix("chatgpt-plan:") == true
         // Starting the turn can refresh a token synchronously in Core.
         let pump: AppleCoreAgentTurnPump = try await withCheckedThrowingContinuation { continuation in
             pollQueue.async {
-                var startError: IOSChatGPTPlanError?
+                // Core says in the language of the person why a turn cannot start.
+                var reason: String?
                 let pump = runtime.withStreamHandle { application in
-                    AppleCoreAgentTurnPump(application: application, requestData: requestData) { code in
-                        if usesAccount { startError = IOSChatGPTPlanError(coreCode: code) }
-                    }
+                    AppleCoreAgentTurnPump(application: application, requestData: requestData) { reason = $0 }
                 }
                 if let pump {
                     continuation.resume(returning: pump)
-                } else if let startError {
-                    continuation.resume(throwing: startError)
+                } else if let reason {
+                    continuation.resume(throwing: IOSApplicationRuntimeError.rejected(reason))
                 } else {
                     continuation.resume(throwing: NolaError.llm(.invalidResponse(reason: "Failed to start Core agent turn pump")))
                 }
@@ -189,7 +144,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
                                           sources: sources, owner: conversationID, runtime: runtime)
                 case .localModel(let requestID, let systemPrompt, let prompt, let stream):
                     await handleLocalModelRequest(pump: pump, requestId: requestID, systemPrompt: systemPrompt,
-                                                  prompt: prompt, stream: stream, localModelClient: localModelClient)
+                                                  prompt: prompt, stream: stream, localModel: localModel)
                 }
             }
         }
@@ -446,27 +401,19 @@ nonisolated enum IOSCoreAgentTurnRunner {
 
     private static func handleLocalModelRequest(
         pump: AppleCoreAgentTurnPump, requestId: String, systemPrompt: String, prompt: String,
-        stream: Bool, localModelClient: LLMClient?
+        stream: Bool, localModel: LocalProvider?
     ) async {
-        guard let localModelClient else {
-            _ = pump.respond(["request_id": requestId, "kind": "error", "error": "On-device local model client is unavailable"])
+        guard let localModel else {
+            _ = pump.respond(["request_id": requestId, "kind": "error", "error": "The on-device model is unavailable"])
             return
         }
         do {
-            let reply: String
-            if stream {
-                let modelInput = ModelInput(dateRange: .init(start: "", end: ""), candidates: [], userPrefs: ["message": prompt, "custom_system_prompt": systemPrompt])
-                var accumulated = ""
-                let stream = await localModelClient.generateSummaryStream(input: modelInput)
-                for try await chunk in stream {
-                    if Task.isCancelled { throw CancellationError() }
-                    guard !chunk.isEmpty else { continue }
-                    accumulated += chunk
-                    _ = pump.respond(["request_id": requestId, "kind": "text_delta", "delta": chunk])
-                }
-                reply = accumulated
-            } else {
-                reply = try await localModelClient.chat(message: prompt, systemPrompt: systemPrompt, enableThinking: true, timeout: nil)
+            var reply = ""
+            for try await chunk in try await localModel.answer(prompt, systemPrompt: systemPrompt) {
+                if Task.isCancelled { throw CancellationError() }
+                guard !chunk.isEmpty else { continue }
+                reply += chunk
+                if stream { _ = pump.respond(["request_id": requestId, "kind": "text_delta", "delta": chunk]) }
             }
             _ = pump.respond(["request_id": requestId, "kind": "completed", "content": reply, "stop_reason": "stop"])
         } catch is CancellationError {

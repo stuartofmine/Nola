@@ -192,10 +192,6 @@ nonisolated public final class LogFileStore: @unchecked Sendable {
         }
     }
 
-    public func appendLine(_ line: String) {
-        queue.async { self.appendLineSync(DiagnosticText.clean(line)) }
-    }
-
     func appendLineSync(_ line: String) {
         dispatchPrecondition(condition: .onQueue(queue))
         let url = logFileURL()

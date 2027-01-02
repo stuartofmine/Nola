@@ -534,10 +534,8 @@ struct SettingsView: View {
         _ = KeychainService.delete(service: "nola.llm", account: "baseURL")
         _ = KeychainService.delete(service: "nola.llm", account: "apiKey")
         container.chatManager.selectedModelInfo = nil
-        container.useLocalModel = false
         container.configurationModel = nil
         container.reconfigureIfPossible(selectedModel: nil)
-        container.summaryStorage.clearAllSummaries()
         return completelyCleared
     }
 

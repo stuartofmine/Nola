@@ -15,12 +15,7 @@
 		9AE33D6B2EC564C100F0BDBD /* MLXLLM in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D6A2EC564C100F0BDBD /* MLXLLM */; };
 		9AE33D6D2EC564C600F0BDBD /* MLXVLM in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D6C2EC564C600F0BDBD /* MLXVLM */; };
 		A91000000000000000000003 /* Markdown in Frameworks */ = {isa = PBXBuildFile; productRef = A91000000000000000000002 /* Markdown */; };
-		C10000000000000000000001 /* apps/ios/LLM/LLMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000001 /* apps/ios/LLM/LLMClient.swift */; };
-		C10000000000000000000002 /* apps/ios/LLM/OpenAIProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000002 /* apps/ios/LLM/OpenAIProvider.swift */; };
 		C10000000000000000000003 /* apps/ios/LLM/ModelTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000003 /* apps/ios/LLM/ModelTypes.swift */; };
-		C10000000000000000000004 /* apps/ios/LLM/PromptTemplates.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000004 /* apps/ios/LLM/PromptTemplates.swift */; };
-		C10000000000000000000005 /* apps/ios/LLM/LLMResponseValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000005 /* apps/ios/LLM/LLMResponseValidator.swift */; };
-		C10000000000000000000006 /* apps/ios/Services/Chat/ChatThinkingParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000006 /* apps/ios/Services/Chat/ChatThinkingParser.swift */; };
 		C10000000000000000000009 /* apps/ios/Services/ModelParametersStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000009 /* apps/ios/Services/ModelParametersStore.swift */; };
 		C1000000000000000000000A /* apps/ios/Services/NolaError.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000A /* apps/ios/Services/NolaError.swift */; };
 		C1000000000000000000000B /* apps/ios/Services/Localizable.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000B /* apps/ios/Services/Localizable.swift */; };
@@ -115,12 +110,7 @@
 		9A9F76A82EBD3713004F68FB /* NolaUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NolaUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A611CA700000000000000001 /* transport/tailcat/Tailcat.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = transport/tailcat/Tailcat.xcconfig; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000001 /* Nola.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Nola.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		C20000000000000000000001 /* apps/ios/LLM/LLMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/LLM/LLMClient.swift; sourceTree = SOURCE_ROOT; };
-		C20000000000000000000002 /* apps/ios/LLM/OpenAIProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/LLM/OpenAIProvider.swift; sourceTree = SOURCE_ROOT; };
 		C20000000000000000000003 /* apps/ios/LLM/ModelTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/LLM/ModelTypes.swift; sourceTree = SOURCE_ROOT; };
-		C20000000000000000000004 /* apps/ios/LLM/PromptTemplates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/LLM/PromptTemplates.swift; sourceTree = SOURCE_ROOT; };
-		C20000000000000000000005 /* apps/ios/LLM/LLMResponseValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/LLM/LLMResponseValidator.swift; sourceTree = SOURCE_ROOT; };
-		C20000000000000000000006 /* apps/ios/Services/Chat/ChatThinkingParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/Chat/ChatThinkingParser.swift; sourceTree = SOURCE_ROOT; };
 		C20000000000000000000009 /* apps/ios/Services/ModelParametersStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/ModelParametersStore.swift; sourceTree = SOURCE_ROOT; };
 		C2000000000000000000000A /* apps/ios/Services/NolaError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/NolaError.swift; sourceTree = SOURCE_ROOT; };
 		C2000000000000000000000B /* apps/ios/Services/Localizable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/Localizable.swift; sourceTree = SOURCE_ROOT; };
@@ -276,12 +266,7 @@
 		9A2527B33004051A00E08B64 /* Recovered References */ = {
 			isa = PBXGroup;
 			children = (
-				C20000000000000000000001 /* apps/ios/LLM/LLMClient.swift */,
-				C20000000000000000000002 /* apps/ios/LLM/OpenAIProvider.swift */,
 				C20000000000000000000003 /* apps/ios/LLM/ModelTypes.swift */,
-				C20000000000000000000004 /* apps/ios/LLM/PromptTemplates.swift */,
-				C20000000000000000000005 /* apps/ios/LLM/LLMResponseValidator.swift */,
-				C20000000000000000000006 /* apps/ios/Services/Chat/ChatThinkingParser.swift */,
 				C20000000000000000000009 /* apps/ios/Services/ModelParametersStore.swift */,
 				C2000000000000000000000A /* apps/ios/Services/NolaError.swift */,
 				C2000000000000000000000B /* apps/ios/Services/Localizable.swift */,
@@ -792,12 +777,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C10000000000000000000001 /* apps/ios/LLM/LLMClient.swift in Sources */,
-				C10000000000000000000002 /* apps/ios/LLM/OpenAIProvider.swift in Sources */,
 				C10000000000000000000003 /* apps/ios/LLM/ModelTypes.swift in Sources */,
-				C10000000000000000000004 /* apps/ios/LLM/PromptTemplates.swift in Sources */,
-				C10000000000000000000005 /* apps/ios/LLM/LLMResponseValidator.swift in Sources */,
-				C10000000000000000000006 /* apps/ios/Services/Chat/ChatThinkingParser.swift in Sources */,
 				C10000000000000000000009 /* apps/ios/Services/ModelParametersStore.swift in Sources */,
 				C1000000000000000000000A /* apps/ios/Services/NolaError.swift in Sources */,
 				C1000000000000000000000B /* apps/ios/Services/Localizable.swift in Sources */,

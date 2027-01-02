@@ -73,7 +73,6 @@
 "model_downloader.error.download_cancelled" = "다운로드가 취소되었습니다.";
 "model_downloader.error.file_download_failed_after_retries_format" = "%2$d회 다시 시도했지만 %1$@ 다운로드에 실패했습니다.";
 "model_downloader.error.unable_to_open_file" = "파일을 열 수 없습니다.";
-"unified_storage.error.invalid_candidate_index" = "후보 번호가 올바르지 않습니다.";
 "health_data_source.error.deallocated" = "건강 데이터 소스의 메모리를 해제했습니다.";
 "model_downloader.error.no_downloaded_file_found" = "다운로드한 파일을 찾지 못했습니다.";
 "alert.title" = "알림";
@@ -302,10 +301,6 @@
 "scheduled_actions.overview.status.partial" = "일부 완료";
 "scheduled_actions.overview.status.skipped" = "건너뜀";
 "scheduled_actions.overview.status.failed" = "실패";
-"scheduled_actions.run_status.answered" = "답변 완료";
-"scheduled_actions.run_status.action_completed" = "작업 완료";
-"scheduled_actions.run_status.incomplete" = "미완료";
-"scheduled_actions.run_status.blocked" = "차단됨";
 "scheduled_actions.run_status.cancelled" = "취소됨";
 "scheduled_actions.run_now" = "지금 실행";
 "scheduled_actions.running" = "실행 중…";
@@ -349,8 +344,8 @@
 "scheduled_actions.latest_run.failed" = "최근 예약 실행 · 실패";
 "common.confirm" = "확인";
 "model.parameters.tokens_format" = "%d 토큰";
-"model.parameters.show_thinking" = "모델 추론 과정 표시";
-"model.parameters.stream_output" = "스트리밍 출력";
+"model.parameters.think_first" = "생각한 뒤 답하기";
+"model.parameters.think_first.hint" = "모델이 먼저 답을 따져 봅니다. 더 느리지만 대체로 더 좋습니다.";
 "model.parameters.reset_defaults" = "기본값으로 재설정";
 "model.parameters.navigation_title_format" = "%@ 매개변수";
 "mlx.test.params_title" = "추론 매개변수";
@@ -363,15 +358,6 @@
 "urlsources.format.json" = "JSON";
 "urlsources.format.icalendar" = "iCalendar 일정";
 "urlsources.url_field" = "URL";
-"autogen.MLXTestView.1d5258bc" = "사용 중인 모델 · Qwen3 4B(로컬 파일)";
-"autogen.MLXTestView.48457675" = "로컬 추론(MLX) 실행 준비 중…";
-"autogen.MLXTestView.f2cd5ae9" = "팀 회의";
-"autogen.MLXTestView.c36f20a6" = "요약 생성 시작 중…";
-"autogen.MLXTestView.e051e4e6" = "추론 완료 · 총 %.2f초";
-"autogen.MLXTestView.c2d273a2" = "생성 시간이 90초를 넘어 추론을 중단했습니다. maxTokens를 줄이거나 더 빠른 모델을 사용해 보세요.";
-"autogen.MLXTestView.73754ade" = "주간 보고서 제출";
-"autogen.MLXTestView.6849b829" = "오류 · 모델을 다운로드하지 않았습니다.";
-"autogen.MLXTestView.4949e39c" = "프로젝트 논의";
 "autogen.NotificationDetailView.28ff5ffe" = "건강";
 "autogen.NotificationDetailView.1a26edf9" = "기타";
 "autogen.NotificationDetailView.640e8fc4" = "예약 작업(URL)";
@@ -382,8 +368,6 @@
 "autogen.NotificationDetailView.ec7b537e" = "사용자 지정 작업";
 "autogen.ModelDownloadView.e0dab22b" = "다운로드 실패";
 "autogen.ModelDownloadView.238c0cc1" = "모델을 삭제하지 못했습니다.";
-"autogen.LLMClient.d01e6a95" = "(응답 없음)";
-"autogen.ModelService.e09bb0e6" = "시뮬레이터에서 MLX 대신 임시 로컬 제공업체를 사용합니다.";
 "autogen.ServiceContainer.8cfe8d2a" = "건강 데이터 소스 켬";
 "autogen.ServiceContainer.e2d798d4" = "건강 데이터 소스 끔";
 "autogen.ServiceContainer.4d294c08" = "HealthKit 인증 실패";
@@ -400,10 +384,6 @@
 "autogen.DataManager.640e954b" = "모든 데이터 삭제 시작";
 "autogen.DataManager.9e60996c" = "로컬 파일 저장소를 비우지 못했습니다.";
 "autogen.DataManager.f56bfab6" = "모든 데이터를 지웠습니다";
-"autogen.DataManager.2707fc27" = "HealthKit 데이터 내보내기 시작";
-"autogen.DataManager.72b82bb2" = "HealthKit 측정 데이터를 추가했습니다.";
-"autogen.DataManager.7e09322c" = "HealthKit 데이터 내보내기 성공";
-"autogen.DataManager.f97c62e7" = "HealthKit 데이터 내보내기 실패";
 "autogen.DataManager.19498a0c" = "키체인을 비웠습니다.";
 "autogen.MedicationService.a563fd56" = "로컬 인덱스 불러오는 중";
 "autogen.MedicationService.9bb13bb1" = "기기에서 의약품 데이터 파일(medications.json)을 찾지 못했습니다.";
@@ -453,8 +433,6 @@
 "autogen.NotificationService.7d112e59" = "알림을 보냈습니다.";
 "autogen.NotificationService.337bdb4b" = "중복 예약 알림 건너뛰기";
 "autogen.NotificationService.ac4ec9aa" = "알림이 취소되었습니다.";
-"autogen.NotificationService.70ee1939" = "모든 알림을 지웠습니다";
-"autogen.NotificationService.ccb981dd" = "알림 기록을 지웠습니다.";
 "autogen.NotificationService.cbd8dc66" = "알림 카테고리를 설정했습니다.";
 "autogen.NotificationService.24221727" = "🚨 Nola 중요 알림";
 "autogen.NotificationService.b92a5a6b" = "💡 Nola 미리 알림";
@@ -489,8 +467,6 @@
 "autogen.DataSourceTypes.3684772e" = "시스템 캘린더의 일정을 동기화해 중요한 회의와 활동을 놓치지 마세요.";
 "autogen.DataSourceTypes.b186e113" = "미리 알림과 연동해 할 일을 관리하고 중요한 작업을 제때 끝내세요.";
 "autogen.DataSourceTypes.18c3106d" = "건강 데이터를 분석하고 건강한 습관을 유지할 수 있도록 맞춤 제안을 제공합니다.";
-"autogen.URLFetcherService.5a5f0ecf" = "HTTPS가 아닌 URL";
-"autogen.URLFetcherService.371f0e30" = "데이터 소스 추가";
 "autogen.URLFetcherService.c40ac45d" = "데이터 소스 삭제";
 "autogen.URLFetcherService.5067150c" = "데이터 소스 업데이트";
 "autogen.URLFetcherService.760bf4a9" = "URL이 올바르지 않아 기록에 추가하지 않았습니다.";
@@ -532,9 +508,6 @@
 "autogen.Scheduler.67c471a2" = "백그라운드 처리 작업 예약 중(BGProcessing)";
 "autogen.Scheduler.61d32f61" = "다음 백그라운드 처리 작업을 예약했습니다.";
 "autogen.Scheduler.141780c1" = "백그라운드 처리 예약 실패";
-"autogen.Scheduler.af60885d" = "수동 시작 · 요약 생성";
-"autogen.Scheduler.0df7a9f3" = "수동 실행 · 예약된 URL 작업이 없습니다.";
-"autogen.Scheduler.700374cd" = "예약된 URL 작업을 수동으로 실행하는 중";
 "autogen.Scheduler.c17e8c5b" = "수동 실행 · 예약된 URL 작업을 찾지 못했습니다.";
 "autogen.Scheduler.f7092ea4" = "수동 실행 · 작업이 꺼져 있습니다.";
 "autogen.Scheduler.04018530" = "수동 실행 · 작업 일정이 설정되지 않았습니다.";
@@ -551,13 +524,7 @@
 "autogen.Scheduler.7704a080" = "처리 작업이 일찍 시작되어 예약 시각까지 기다립니다.";
 "autogen.Scheduler.1c5c5747" = "백그라운드 처리에서 예약된 URL 작업을 실행할 준비 중";
 "autogen.Scheduler.1c099943" = "백그라운드 처리 완료";
-"autogen.Scheduler.a43d1f16" = "일정이 없어 요약을 건너뜁니다.";
-"autogen.Scheduler.d01983b8" = "전처리 완료";
-"autogen.Scheduler.d157c0c2" = "규칙으로 필터링한 후보";
-"autogen.Scheduler.a15945a4" = "방해 금지 시간이라 알림을 건너뜁니다";
-"autogen.Scheduler.67db48b7" = "LLM 요약 생성 완료";
 "autogen.Scheduler.7cb0753d" = "처리된 이벤트를 저장하지 못했습니다.";
-"autogen.Scheduler.30b349b6" = "LLM 요약 생성 실패";
 "autogen.Scheduler.410abcf5" = "방해 금지 시간에는 예약된 URL 소스만 가져오고 보고서 알림은 생성하지 않습니다.";
 "autogen.Scheduler.9f973728" = "예약된 URL 소스를 가져오지 못했습니다.";
 "autogen.Scheduler.1118cd82" = "예약된 URL 소스에 일정이 없어 보고서를 건너뜁니다.";
@@ -568,7 +535,6 @@
 "autogen.Scheduler.b6c248fa" = "예약 작업 보고서 이벤트를 저장하지 못했습니다.";
 "autogen.Scheduler.9046455a" = "예약된 URL 보고서 알림을 보냈습니다.";
 "autogen.Scheduler.1876ea54" = "예약된 URL 보고서를 생성하지 못했습니다.";
-"autogen.Scheduler.7b6411d9" = "정기 데이터 소스 분석(구현 예정)";
 "chat.more_settings.model.not_selected" = "선택된 모델 없음";
 "chat.more_settings.title" = "대화 설정";
 "chat.more_settings.temperature.hint" = "값이 높을수록 답변이 다양해지고 낮을수록 일관성이 높아집니다.";
@@ -606,12 +572,10 @@
 "chat.attachments.type.image" = "이미지";
 "chat.attachments.type.document" = "문서";
 "chat.attachments.display_line_format" = "%@: %@ (%@)";
-"chat.model.missing_config_notice" = "모델 설정을 완료하려면 기본 URL, 제공업체 모델 ID, API 키를 추가하세요.";
 "chat.web_host.missing_config_notice" = "호스트가 설정되지 않았습니다. 호스트 도구를 사용하려면 먼저 Mac의 Nola에서 이 기기를 페어링하세요.";
 "chat.web_host.auth_failed" = "호스트 인증에 실패했습니다. %@";
 "chat.web_host.connection_failed" = "호스트 %@에 연결할 수 없습니다. Mac에서 Nola를 열고 기기 연결을 허용한 뒤 두 기기가 같은 네트워크에 있는지 확인하세요.";
 "chat.agent.permission_inactive" = "이 승인 요청은 더 이상 유효하지 않습니다.";
-"chat.agent.permission_resume_failed" = "더 이상 대화를 사용할 수 없어 승인한 호스트 도구 실행을 재개하지 못했습니다.";
 "chat.model.local" = "로컬 모델";
 "chat.model.web_backend" = "호스트";
 "chat.model.cloud" = "클라우드 모델";
@@ -699,8 +663,6 @@
 "chat.host_tool.status.permission_required" = "확인 필요";
 "chat.host_tool.status.running" = "실행 중";
 "chat.host_tool.status.succeeded" = "완료됨";
-"chat.web_agent.summary.done" = "완료";
-"chat.web_agent.summary.error_format" = "\n오류가 발생했습니다. %@\n";
 "common.frequency.daily" = "매일";
 "common.frequency.weekly" = "매주";
 "common.no.zh" = "아니요";
@@ -751,7 +713,6 @@
 "model.parameters.output" = "출력 제어";
 "model.parameters.presence_penalty" = "존재 패널티";
 "model.parameters.repetition_penalty" = "반복 패널티";
-"model.parameters.show_thinking.hint" = "제공된 추론 요약을 표시합니다. 꺼도 설정한 추론 강도는 바뀌지 않습니다.";
 "notification.detail.field.created_at" = "생성 시각";
 "notification.detail.field.dedupe_key" = "중복 제거 키";
 "notification.detail.field.delivered_at" = "전달 시각";
@@ -1945,7 +1906,6 @@
 "model.chatgpt.reopen" = "열기";
 "model.chatgpt.invalid" = "ChatGPT에서 받은 로그인 정보를 확인할 수 없습니다. 다시 로그인해 주세요.";
 "model.chatgpt.incomplete" = "ChatGPT 인증이 완료되지 않았습니다. 다시 로그인해 주세요.";
-"model.chatgpt.expired" = "ChatGPT 로그인 세션이 만료되었습니다. 연결 탭에서 다시 로그인하세요.";
 "model.chatgpt.unavailable" = "현재 ChatGPT 계정에서 이 모델을 사용할 수 없습니다. 연결 탭에서 로그인한 계정을 확인하거나 다른 모델을 선택하세요.";
 "model.chatgpt.failed" = "ChatGPT 계정 요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.";
 "model.chatgpt.refresh" = "모델 새로고침";
@@ -2139,7 +2099,6 @@
 "Clear" = "지우기";
 "Status" = "상태";
 "Icon" = "아이콘";
-"Enter a number" = "숫자 입력";
 "Update service unavailable" = "업데이트 서비스를 사용할 수 없습니다";
 "%@, icon could not be rendered" = "%@, 아이콘을 렌더링할 수 없습니다";
 "host.error.identity_changed" = "연결된 호스트의 신원이 변경되었습니다. 다시 연결하기 전에 기존 호스트 페어링을 삭제하세요.";

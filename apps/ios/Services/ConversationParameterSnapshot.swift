@@ -14,13 +14,10 @@ nonisolated enum ConversationParameterSnapshot {
         if presentation == .null { return parameters }
         guard case .object(let values) = presentation else { throw IOSApplicationRuntimeError.invalidResponse }
         var result = parameters
-        func boolean(_ key: String, fallback: Bool) throws -> Bool {
-            guard let value = values[key] else { return fallback }
+        if let value = values["showThinking"] {
             guard case .bool(let flag) = value else { throw IOSApplicationRuntimeError.invalidResponse }
-            return flag
-        }
-        result.showThinking = try boolean("showThinking", fallback: true)
-        result.streamOutput = try boolean("streamOutput", fallback: true)
+            result.showThinking = flag
+        } else { result.showThinking = true }
         if let value = values["customSystemPrompt"] {
             guard case .string(let text) = value else { throw IOSApplicationRuntimeError.invalidResponse }
             result.customSystemPrompt = text
@@ -125,8 +122,7 @@ nonisolated enum ConversationParameterSnapshot {
         var options = root["clientModelPresentation"] as? [String: Any] ?? [:]
         // What another version or device keeps here stays as it is.
         var own = options[modelKey] as? [String: Any] ?? [:]
-        own.merge(["showThinking": parameters.showThinking, "streamOutput": parameters.streamOutput,
-            "customSystemPrompt": parameters.customSystemPrompt]) { _, new in new }
+        own.merge(["showThinking": parameters.showThinking, "customSystemPrompt": parameters.customSystemPrompt]) { _, new in new }
         options[modelKey] = own
         root["clientModelPresentation"] = options
         return String(decoding: try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys]), as: UTF8.self)

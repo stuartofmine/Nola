@@ -13,11 +13,4 @@ enum ChatTextPolicy {
         return value
     }
 
-    static func trimmingTrailingWhitespaceAndNewlines(from text: String) -> String {
-        var value = text
-        while let last = value.last, last.isWhitespace {
-            value.removeLast()
-        }
-        return value
-    }
 }

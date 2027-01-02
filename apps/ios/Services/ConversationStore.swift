@@ -205,8 +205,6 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         return stored
     }
 
-    func conversationAccess(for owner: UUID) throws -> IOSConversationAccess.Policy { try IOSConversationAccess.policy(owner.uuidString, runtime: applicationRuntime) }
-    func allowedSystemSources(for owner: UUID) throws -> Set<String> { try IOSConversationAccess.systemSources(owner.uuidString, runtime: applicationRuntime).allowed }
 
     public func createConversation(title: String?, language: String?) throws -> Conversation {
         try createConversation(title: title, language: language, permission: .workspaceAuto)

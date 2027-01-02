@@ -1353,27 +1353,7 @@ struct MacModelConnectionsView: View {
     }
 
     #if DEBUG
-    static func visualDetailFixture(service: MacModelConnectionService,
-                                    connection: MacModelConnectionSnapshot) -> some View {
-        var view = Self(service: service)
-        view.refreshOnAppear = false
-        view._connections = State(initialValue: [connection])
-        view._selectedConnectionID = State(initialValue: connection.id)
-        return view.connectionDetailPane.tint(MacDesignColor.brand)
-    }
 
-    static func visualFixture(service: MacModelConnectionService,
-                              connections: [MacModelConnectionSnapshot] = [],
-                              busy: Bool = false,
-                              error: String? = nil) -> Self {
-        var view = Self(service: service)
-        view.refreshOnAppear = false
-        view._connections = State(initialValue: connections)
-        view._selectedConnectionID = State(initialValue: connections.first?.id)
-        view._busy = State(initialValue: busy)
-        view._error = State(initialValue: error)
-        return view
-    }
     #endif
 
     // MARK: - Source Import

@@ -105,7 +105,6 @@
 "model_downloader.error.file_download_failed_after_retries_format" = "文件 %1$@ 下载失败，已重试 %2$d 次";
 "model_downloader.error.unable_to_open_file" = "无法打开文件";
 
-"unified_storage.error.invalid_candidate_index" = "候选索引无效";
 
 "health_data_source.error.deallocated" = "HealthDataSource 已释放";
 
@@ -403,10 +402,6 @@
 "scheduled_actions.overview.status.partial" = "部分";
 "scheduled_actions.overview.status.skipped" = "跳过";
 "scheduled_actions.overview.status.failed" = "失败";
-"scheduled_actions.run_status.answered" = "已回答";
-"scheduled_actions.run_status.action_completed" = "操作已完成";
-"scheduled_actions.run_status.incomplete" = "未完成";
-"scheduled_actions.run_status.blocked" = "受阻";
 "scheduled_actions.run_status.cancelled" = "已取消";
 "scheduled_actions.run_now" = "立即执行";
 "scheduled_actions.running" = "正在执行…";
@@ -464,8 +459,8 @@
 "common.confirm" = "确认";
 
 "model.parameters.tokens_format" = "%d Token";
-"model.parameters.show_thinking" = "显示推理过程（Thinking）";
-"model.parameters.stream_output" = "流式输出";
+"model.parameters.think_first" = "先思考再回答";
+"model.parameters.think_first.hint" = "模型会先推敲再作答，较慢，但通常更好。";
 "model.parameters.reset_defaults" = "重置为默认";
 "model.parameters.navigation_title_format" = "%@ 参数";
 
@@ -483,15 +478,6 @@
 "urlsources.url_field" = "网址";
 
 /* AUTOGEN: UI hardcoded → localized */
-"autogen.MLXTestView.1d5258bc" = "使用模型：Qwen3 4B (本地文件)";
-"autogen.MLXTestView.48457675" = "准备运行本地推理（MLX）...";
-"autogen.MLXTestView.f2cd5ae9" = "团队例会";
-"autogen.MLXTestView.c36f20a6" = "开始生成摘要...";
-"autogen.MLXTestView.e051e4e6" = "推理完成：总耗时 %.2fs";
-"autogen.MLXTestView.c2d273a2" = "推理超时：生成过程超过90秒，可能需要减少 maxTokens 或使用更快的模型";
-"autogen.MLXTestView.73754ade" = "提交周报";
-"autogen.MLXTestView.6849b829" = "错误：模型未下载";
-"autogen.MLXTestView.4949e39c" = "项目讨论";
 "autogen.NotificationDetailView.28ff5ffe" = "健康";
 "autogen.NotificationDetailView.1a26edf9" = "其他";
 "autogen.NotificationDetailView.640e8fc4" = "定时动作（URL）";
@@ -502,8 +488,6 @@
 "autogen.NotificationDetailView.ec7b537e" = "自定义任务";
 "autogen.ModelDownloadView.e0dab22b" = "下载失败";
 "autogen.ModelDownloadView.238c0cc1" = "删除模型失败";
-"autogen.LLMClient.d01e6a95" = "(无响应)";
-"autogen.ModelService.e09bb0e6" = "检测到模拟器 - 使用占位符本地提供商而不是 MLX";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource 已启用";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource 已禁用";
 "autogen.ServiceContainer.4d294c08" = "HealthKit 授权失败";
@@ -522,10 +506,6 @@
 "autogen.DataManager.640e954b" = "开始清除所有数据";
 "autogen.DataManager.9e60996c" = "清除本地文件存储失败";
 "autogen.DataManager.f56bfab6" = "所有数据已清除";
-"autogen.DataManager.2707fc27" = "开始导出 HealthKit 数据";
-"autogen.DataManager.72b82bb2" = "HealthKit 指标数据已添加";
-"autogen.DataManager.7e09322c" = "HealthKit 数据导出成功";
-"autogen.DataManager.f97c62e7" = "HealthKit 数据导出失败";
 "autogen.DataManager.19498a0c" = "Keychain 已清除";
 "autogen.MedicationService.a563fd56" = "加载本地索引";
 "autogen.MedicationService.9bb13bb1" = "本地药物数据未找到（medications.json）";
@@ -575,8 +555,6 @@
 "autogen.NotificationService.7d112e59" = "通知已发送";
 "autogen.NotificationService.337bdb4b" = "跳过重复定时通知";
 "autogen.NotificationService.ac4ec9aa" = "通知已取消";
-"autogen.NotificationService.70ee1939" = "所有通知已清除";
-"autogen.NotificationService.ccb981dd" = "通知历史已清除";
 "autogen.NotificationService.cbd8dc66" = "通知类别已设置";
 "autogen.NotificationService.24221727" = "🚨 Nola 重要提醒";
 "autogen.NotificationService.b92a5a6b" = "💡 Nola 提醒";
@@ -611,8 +589,6 @@
 "autogen.DataSourceTypes.3684772e" = "同步系统日历中的所有日程安排，帮助您合理安排时间，不会遗漏任何重要会议或活动。";
 "autogen.DataSourceTypes.b186e113" = "整合提醒事项，确保所有待办任务都在掌控之中，按时完成重要工作。";
 "autogen.DataSourceTypes.18c3106d" = "分析健康数据，提供个性化的健康建议，帮助您保持良好的生活习惯和身体状态。";
-"autogen.URLFetcherService.5a5f0ecf" = "非 HTTPS URL";
-"autogen.URLFetcherService.371f0e30" = "添加数据源";
 "autogen.URLFetcherService.c40ac45d" = "删除数据源";
 "autogen.URLFetcherService.5067150c" = "更新数据源";
 "autogen.URLFetcherService.760bf4a9" = "无效的 URL，跳过历史追加";
@@ -654,9 +630,6 @@
 "autogen.Scheduler.67c471a2" = "计划后台处理任务（BGProcessing）";
 "autogen.Scheduler.61d32f61" = "下次后台处理任务已调度";
 "autogen.Scheduler.141780c1" = "后台处理任务调度失败";
-"autogen.Scheduler.af60885d" = "手动触发摘要生成";
-"autogen.Scheduler.0df7a9f3" = "手动立即执行：没有已配置的定时 URL 动作";
-"autogen.Scheduler.700374cd" = "手动立即执行定时 URL 动作";
 "autogen.Scheduler.c17e8c5b" = "手动立即执行：未找到定时 URL 动作";
 "autogen.Scheduler.f7092ea4" = "手动立即执行：动作未启用";
 "autogen.Scheduler.04018530" = "手动立即执行：动作未配置调度";
@@ -673,13 +646,7 @@
 "autogen.Scheduler.7704a080" = "处理任务触发过早，等待到点再执行";
 "autogen.Scheduler.1c5c5747" = "后台处理任务准备执行 scheduled URL actions";
 "autogen.Scheduler.1c099943" = "后台处理任务完成";
-"autogen.Scheduler.a43d1f16" = "无事件，跳过摘要";
-"autogen.Scheduler.d01983b8" = "预处理完成";
-"autogen.Scheduler.d157c0c2" = "规则过滤后候选";
-"autogen.Scheduler.a15945a4" = "当前处于静默时段，跳过通知";
-"autogen.Scheduler.67db48b7" = "LLM 生成摘要完成";
 "autogen.Scheduler.7cb0753d" = "保存 ProcessedEvent 失败";
-"autogen.Scheduler.30b349b6" = "LLM 生成摘要失败";
 "autogen.Scheduler.410abcf5" = "处于静默时段：仅抓取定时 URL 源，不生成报告通知";
 "autogen.Scheduler.9f973728" = "抓取定时 URL 源失败";
 "autogen.Scheduler.1118cd82" = "定时 URL 源无事件，跳过报告";
@@ -690,7 +657,6 @@
 "autogen.Scheduler.b6c248fa" = "保存定时动作报告事件失败";
 "autogen.Scheduler.9046455a" = "已发送定时 URL 报告通知";
 "autogen.Scheduler.1876ea54" = "生成定时 URL 报告失败";
-"autogen.Scheduler.7b6411d9" = "定期数据源分析（占位符，未来实现）";
 
 /* 聊天本地化补充 */
 "chat.more_settings.model.not_selected" = "未选择模型";
@@ -734,12 +700,10 @@
 "chat.attachments.type.image" = "图片";
 "chat.attachments.type.document" = "文档";
 "chat.attachments.display_line_format" = "%@：%@（%@）";
-"chat.model.missing_config_notice" = "模型未配置完整：请补全 Base URL、上游模型 ID 和 API Key";
 "chat.web_host.missing_config_notice" = "宿主机尚未配置。请先在 Mac 版 Nola 中配对此设备，再使用宿主机工具。";
 "chat.web_host.auth_failed" = "宿主机验证失败：%@";
 "chat.web_host.connection_failed" = "无法连接宿主机 %@。请在 Mac 上打开 Nola 并启用设备连接，同时确认两台设备位于同一网络。";
 "chat.agent.permission_inactive" = "此审批请求已失效。";
-"chat.agent.permission_resume_failed" = "会话不可用，已无法继续执行本次宿主机工具授权流程。";
 "chat.model.local" = "本地模型";
 "chat.model.web_backend" = "宿主机";
 "chat.model.cloud" = "云端模型";
@@ -830,8 +794,6 @@
 "chat.host_tool.status.permission_required" = "需要确认";
 "chat.host_tool.status.running" = "运行中";
 "chat.host_tool.status.succeeded" = "完成";
-"chat.web_agent.summary.done" = "完成";
-"chat.web_agent.summary.error_format" = "\n错误：%@\n";
 "common.frequency.daily" = "每天";
 "common.frequency.weekly" = "每周";
 "common.no.zh" = "否";
@@ -882,7 +844,6 @@
 "model.parameters.output" = "输出控制";
 "model.parameters.presence_penalty" = "存在惩罚";
 "model.parameters.repetition_penalty" = "重复惩罚";
-"model.parameters.show_thinking.hint" = "显示模型可用的思考摘要。关闭不会改变已选择的思考强度。";
 "notification.detail.field.created_at" = "创建时间";
 "notification.detail.field.dedupe_key" = "去重键";
 "notification.detail.field.delivered_at" = "送达时间";
@@ -2300,7 +2261,6 @@
 "model.chatgpt.reopen" = "重新打开";
 "model.chatgpt.invalid" = "未能验证 ChatGPT 返回的登录信息。请重新登录。";
 "model.chatgpt.incomplete" = "未完成 ChatGPT 授权。请重新登录。";
-"model.chatgpt.expired" = "ChatGPT 登录已过期。请在「连接」中重新登录。";
 "model.chatgpt.unavailable" = "当前 ChatGPT 账号无法使用此模型。请在「连接」中确认登录账号，或选择其他模型。";
 "model.chatgpt.failed" = "暂时无法完成 ChatGPT 账号操作，请稍后重试。";
 "model.chatgpt.refresh" = "刷新模型";
@@ -2492,7 +2452,6 @@
 "tab.chat" = "对话";
 "memory.title" = "记忆";
 "Icon" = "图标";
-"Enter a number" = "输入数字";
 "Update service unavailable" = "更新服务不可用";
 "%@, icon could not be rendered" = "%@，无法渲染图标";
 "host.error.identity_changed" = "所连接的主机身份已变更。重新连接前请先移除现有主机配对。";

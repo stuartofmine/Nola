@@ -194,19 +194,6 @@ public final class ModelDownloader: ObservableObject {
 
     // MARK: - Public Methods
     
-    /// Check which models are already downloaded
-    public func checkDownloadedModels() {
-        if case .downloading = state {
-            return
-        }
-        let scan = Self.scanModelsOnDisk()
-        applyDownloadedModels(scan.downloaded, incomplete: scan.incomplete)
-    }
-
-    /// Compute downloaded models without mutating published state (safe for background use)
-    public nonisolated func computeDownloadedModels() -> Set<ModelType> {
-        Self.scanModelsOnDisk().downloaded
-    }
 
     /// Apply downloaded model snapshot to published state
     public func applyDownloadedModels(_ downloaded: Set<ModelType>, incomplete: Set<ModelType> = []) {
@@ -648,8 +635,6 @@ public final class ModelDownloader: ObservableObject {
         }
     }
     
-    /// Get total size of downloaded models (scans actual files on disk)
-    public func getTotalDownloadedSize() -> Int64 { Self.computeTotalDownloadedSize() }
 
     private func scheduleDiskUsageUpdate(reason: String) {
         diskUsageUpdateTask?.cancel()
@@ -787,10 +772,6 @@ public final class ModelDownloader: ObservableObject {
     private func removeResumeDataFromDisk(for model: ModelType, fileName: String) throws {
         let url = resumeDataFileURL(for: model, fileName: fileName)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-    }
-    private func getModelSize(_ model: ModelType) -> Int64? {
-        let size = Self.computeDirectorySize(at: getModelPath(for: model))
-        return size > 0 ? size : nil
     }
     private func formatBytes(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 

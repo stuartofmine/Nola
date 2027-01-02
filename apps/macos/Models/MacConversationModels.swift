@@ -319,7 +319,6 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
     var executionHostRawValue: String?
     var responseStyleRawValue: String?
     var modelOverrides: [String: MacConversationModelOverride]? = nil
-    var contextLimitOverride: Int?
     var memoryEnabledOverride: Bool?
     var retrievalEnabledOverride: Bool?
     var executionBackendRawValue: String?
@@ -374,7 +373,6 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
         modelSelectionID: String? = nil,
         executionHostRawValue: String? = nil,
         responseStyleRawValue: String? = nil,
-        contextLimitOverride: Int? = nil,
         memoryEnabledOverride: Bool? = nil,
         retrievalEnabledOverride: Bool? = nil,
         executionBackendRawValue: String? = nil,
@@ -394,7 +392,6 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
         self.modelSelectionID = modelSelectionID
         self.executionHostRawValue = executionHostRawValue
         self.responseStyleRawValue = responseStyleRawValue
-        self.contextLimitOverride = contextLimitOverride
         self.memoryEnabledOverride = memoryEnabledOverride
         self.retrievalEnabledOverride = retrievalEnabledOverride
         self.executionBackendRawValue = executionBackendRawValue

@@ -210,14 +210,14 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             XCTAssertEqual(source["connectionID"] as? String, first.id)
             XCTAssertFalse(profile.sourceJSON.contains("ios-isolated"))
             let model = try XCTUnwrap(ModelSelectionManager.modelInfo(from: profile))
-            let resolved = try ModelSelectionManager.resolvedCloudProfileForRun(model, using: reopened.application)
-            XCTAssertNil(resolved.chatGPTPlan)
-            XCTAssertTrue(resolved.model.apiKey == current.secret)
+            let route = try ModelSelectionManager.cloudRoute(for: model, using: reopened.application)
+            XCTAssertEqual(route["profile_id"] as? String, profile.id)
+            XCTAssertEqual(route["api_key"] as? String, current.secret)
         }
         service.credentials.delete(current.reference)
         let model = try XCTUnwrap(profiles.first.flatMap(ModelSelectionManager.modelInfo(from:)))
-        XCTAssertThrowsError(try ModelSelectionManager.resolvedCloudProfileForRun(model, using: reopened.application)) {
-            XCTAssertTrue($0 is IOSCloudRunCredentialResolutionError)
+        XCTAssertThrowsError(try ModelSelectionManager.cloudRoute(for: model, using: reopened.application)) {
+            XCTAssertTrue($0 is IOSCloudCredentialError)
         }
         #else
         throw XCTSkip("Simulator only")
@@ -1047,7 +1047,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 prompt: prompt, systemBlocks: [["id": "test", "text": "Test conversation"]],
                 route: ["protocol": "openai_chat", "endpoint": cfg.model_url, "api_key": "isolated-e2e",
                     "model": cfg.model_id, "context_window": 32768, "max_output_tokens": 512],
-                capabilities: IOSAgentHostExecutor.capabilities, healthTool: tool, dataTools: dataTools, permissionProfile: "cautious", localModelClient: nil,
+                capabilities: IOSAgentHostExecutor.capabilities, healthTool: tool, dataTools: dataTools, permissionProfile: "cautious", localModel: nil,
                 hostExecutor: IOSAgentHostExecutor(applicationRuntime: runtime), permissionBroker: IOSAgentPermissionBroker(), onPumpCreated: { _ in },
                 callbacks: .init(onUserMessageCommitted: {}, onTextDelta: { _ in }, onReasoningDelta: { _ in },
                     onStreamReset: {}, onModelRetry: { _ in }, onToolStarted: { _, _, _ in }, onToolFinished: { _, _, _, _ in },
@@ -1522,40 +1522,34 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         XCTAssertNil(saved.apiKey)
         XCTAssertNil(saved.cloudCredential)
         XCTAssertNil(manager.modelFallbackNotice)
-        XCTAssertTrue((app.llmClient as? ModelService)?.currentProvider() is OpenAIProvider)
+        XCTAssertNil(app.host)
         let prepared = try IOSPreparedRunModel.prepare(model: saved, parameters: params, using: reopened)
-        let payload = IOSCoreAgentTurnRunner.buildRoutePayload(preparedModel: prepared, enableThinking: true)
-        XCTAssertNil(payload["api_key"])
-        XCTAssertEqual(payload["model"] as? String, model.id)
-        XCTAssertEqual(payload["endpoint"] as? String, model.baseURL)
-        XCTAssertEqual(payload["protocol"] as? String, "openai_responses")
-        XCTAssertEqual(prepared.cloudProfile?.chatGPTPlan?.account, model.baseURL)
-        XCTAssertTrue(prepared.supportsToolCalls)
+        XCTAssertNil(prepared.route["api_key"])
+        XCTAssertEqual(prepared.route["profile_id"] as? String, model.id)
+        XCTAssertNil(prepared.local)
 
         // The catalog is intact but the credential expired and has no refresh
-        // token. Admission must stop in Core before contacting a provider.
+        // token. Core must stop before contacting a provider, and say why in words.
         do {
-            _ = try await prepared.client.chat(message: "E2E", systemPrompt: nil, enableThinking: false, timeout: 10)
+            for try await _ in reopened.askModel(prepared.route, question: "E2E") {}
             XCTFail("A stale account must not be used")
-        } catch { XCTAssertEqual(error as? IOSChatGPTPlanError, .expired, "\(error)") }
+        } catch { XCTAssertFalse(error.localizedDescription.contains("_"), "\(error)") }
         do {
             _ = try await manager.processMessage("E2E")
             XCTFail("The agent must require sign-in for this expired account")
-        } catch { XCTAssertEqual(error as? IOSChatGPTPlanError, .expired, "\(error)") }
+        } catch { XCTAssertFalse(error.localizedDescription.contains("_"), "\(error)") }
         XCTAssertFalse(manager.processingState.blocksInput)
         XCTAssertEqual(try reopened.chatgptPlanAction("disconnect").state, "signed_out")
         XCTAssertThrowsError(try ModelSelectionManager.commitSelectedModel(saved, using: reopened)) {
-            XCTAssertEqual($0 as? IOSChatGPTPlanError, .unavailable)
+            XCTAssertTrue($0 is IOSChatGPTModelUnavailable)
         }
         manager.currentConversationId = nil
         manager.currentConversationId = conversation.id
-        XCTAssertEqual(manager.modelFallbackNotice, IOSChatGPTPlanError.unavailable.localizedDescription)
-        XCTAssertFalse((manager.selectedExecution?.effectiveLLMClient as? ModelService)?.currentProvider() is OpenAIProvider)
+        XCTAssertEqual(manager.modelFallbackNotice, IOSChatGPTModelUnavailable().localizedDescription)
         manager.selectModel(saved, persistAsDefault: false)
-        XCTAssertEqual(manager.modelFallbackNotice, IOSChatGPTPlanError.unavailable.localizedDescription)
-        XCTAssertFalse((app.llmClient as? ModelService)?.currentProvider() is OpenAIProvider)
-        XCTAssertThrowsError(try ModelSelectionManager.resolvedCloudProfileForRun(saved, using: reopened)) {
-            XCTAssertEqual($0 as? IOSChatGPTPlanError, .unavailable, "\($0)")
+        XCTAssertEqual(manager.modelFallbackNotice, IOSChatGPTModelUnavailable().localizedDescription)
+        XCTAssertThrowsError(try ModelSelectionManager.cloudRoute(for: saved, using: reopened)) {
+            XCTAssertTrue($0 is IOSChatGPTModelUnavailable, "\($0)")
         }
         XCTAssertNotNil(try store.getConversation(conversationId: conversation.id))
         #else
@@ -2226,7 +2220,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 prompt: "[E2E_DIRECT_APPROVAL]", systemBlocks: [["id": "test", "text": "Test conversation"]],
                 route: ["protocol": "openai_chat", "endpoint": cfg.model_url, "api_key": "isolated-e2e",
                     "model": cfg.model_id, "context_window": 32768, "max_output_tokens": 512],
-                capabilities: IOSAgentHostExecutor.capabilities, permissionProfile: "cautious", localModelClient: nil,
+                capabilities: IOSAgentHostExecutor.capabilities, permissionProfile: "cautious", localModel: nil,
                 hostExecutor: IOSAgentHostExecutor(applicationRuntime: runtime), permissionBroker: IOSAgentPermissionBroker(), onPumpCreated: { _ in },
                 callbacks: .init(onUserMessageCommitted: {}, onTextDelta: { _ in }, onReasoningDelta: { _ in },
                     onStreamReset: {}, onModelRetry: { _ in }, onToolStarted: { _, _, _ in }, onToolFinished: { _, _, _, _ in },

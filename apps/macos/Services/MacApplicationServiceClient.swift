@@ -893,16 +893,7 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
         if let process { withExtendedLifetime(stderr) { Self.stop(process) } }
     }
 
-    func ownsProcessForTesting(socketURL: URL) -> Bool {
-        lock.lock(); defer { lock.unlock() }; return ownedProcesses[socketURL.path]?.isRunning == true
-    }
-
     #if DEBUG
-    func queryTimingsForTesting(databaseURL: URL) -> String {
-        let socket = MacApplicationServiceClient.serviceSocketURL(for: databaseURL)
-        lock.lock(); let buffer = stderrBuffers[socket.path]; lock.unlock()
-        return (buffer?.diagnostic() ?? "").split(separator: "\n").filter { $0.hasPrefix("nola_query_timing command=") }.joined(separator: "\n")
-    }
     #endif
 
     func stopOwnedProcesses(permanently: Bool = false) {

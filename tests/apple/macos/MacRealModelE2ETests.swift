@@ -76,7 +76,6 @@ final class MacRealModelE2ETests: XCTestCase {
 
         let databaseURL = root.appendingPathComponent("nola-mac-e2e.db")
         let port = try MacApplicationPort(databaseURL: databaseURL)
-        let configStore = MacAppleChatConfigurationStore(applicationPort: port)
 
         // Real user API connection flow: create -> discover (/v1/models) -> enable
         let connectionService = MacModelConnectionService(application: port)
@@ -122,7 +121,7 @@ final class MacRealModelE2ETests: XCTestCase {
         )
 
         let repository = MacCanonicalConversationRepository(store: port)
-        let agentRuntime = MacAgentHostRuntime(credentialStore: configStore)
+        let agentRuntime = MacAgentHostRuntime()
         let remoteHost = E2ENoOpRemoteHost()
         let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"))
         let webStore = MacWebSourceStore(storeURL: root.appendingPathComponent("web-sources.json"), registry: registry)

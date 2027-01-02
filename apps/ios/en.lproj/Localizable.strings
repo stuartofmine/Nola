@@ -99,7 +99,6 @@
 "model_downloader.error.file_download_failed_after_retries_format" = "Failed to download %1$@ after %2$d retries.";
 "model_downloader.error.unable_to_open_file" = "Unable to open file.";
 
-"unified_storage.error.invalid_candidate_index" = "Invalid candidate index.";
 
 "health_data_source.error.deallocated" = "HealthDataSource was deallocated.";
 
@@ -409,10 +408,6 @@
 "scheduled_actions.overview.status.partial" = "Partial";
 "scheduled_actions.overview.status.skipped" = "Skipped";
 "scheduled_actions.overview.status.failed" = "Failed";
-"scheduled_actions.run_status.answered" = "Answered";
-"scheduled_actions.run_status.action_completed" = "Action completed";
-"scheduled_actions.run_status.incomplete" = "Incomplete";
-"scheduled_actions.run_status.blocked" = "Blocked";
 "scheduled_actions.run_status.cancelled" = "Cancelled";
 "scheduled_actions.run_now" = "Run Now";
 "scheduled_actions.running" = "Running…";
@@ -472,8 +467,8 @@
 "common.confirm" = "Confirm";
 
 "model.parameters.tokens_format" = "%d tokens";
-"model.parameters.show_thinking" = "Show model reasoning (thinking)";
-"model.parameters.stream_output" = "Stream output";
+"model.parameters.think_first" = "Think before answering";
+"model.parameters.think_first.hint" = "The model works out its answer first. Slower, often better.";
 "model.parameters.reset_defaults" = "Reset to defaults";
 "model.parameters.navigation_title_format" = "%@ Parameters";
 
@@ -491,15 +486,6 @@
 "urlsources.url_field" = "URL";
 
 /* AUTOGEN: UI hardcoded → localized */
-"autogen.MLXTestView.1d5258bc" = "Using model: Qwen3 4B (local file)";
-"autogen.MLXTestView.48457675" = "Preparing to run local inference (MLX)...";
-"autogen.MLXTestView.f2cd5ae9" = "Team meeting";
-"autogen.MLXTestView.c36f20a6" = "Starting summary generation...";
-"autogen.MLXTestView.e051e4e6" = "Inference completed: total time %.2fs";
-"autogen.MLXTestView.c2d273a2" = "Inference timeout: generation took over 90s; consider reducing maxTokens or using a faster model";
-"autogen.MLXTestView.73754ade" = "Submit weekly report";
-"autogen.MLXTestView.6849b829" = "Error: model not downloaded";
-"autogen.MLXTestView.4949e39c" = "Project discussion";
 "autogen.NotificationDetailView.28ff5ffe" = "Health";
 "autogen.NotificationDetailView.1a26edf9" = "Other";
 "autogen.NotificationDetailView.640e8fc4" = "Scheduled action (URL)";
@@ -510,8 +496,6 @@
 "autogen.NotificationDetailView.ec7b537e" = "Custom task";
 "autogen.ModelDownloadView.e0dab22b" = "Download failed";
 "autogen.ModelDownloadView.238c0cc1" = "Failed to delete model";
-"autogen.LLMClient.d01e6a95" = "(No response)";
-"autogen.ModelService.e09bb0e6" = "Simulator detected — using placeholder local provider instead of MLX";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource enabled";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource disabled";
 "autogen.ServiceContainer.4d294c08" = "HealthKit authorization failed";
@@ -530,10 +514,6 @@
 "autogen.DataManager.640e954b" = "Start clear all data";
 "autogen.DataManager.9e60996c" = "Clearing local file storage failed";
 "autogen.DataManager.f56bfab6" = "All data cleared";
-"autogen.DataManager.2707fc27" = "Start export HealthKit data";
-"autogen.DataManager.72b82bb2" = "HealthKit metric data added";
-"autogen.DataManager.7e09322c" = "HealthKit data export succeeded";
-"autogen.DataManager.f97c62e7" = "HealthKit data export failed";
 "autogen.DataManager.19498a0c" = "Keychain cleared";
 "autogen.MedicationService.a563fd56" = "Loading local index";
 "autogen.MedicationService.9bb13bb1" = "Local medication data not found (medications.json)";
@@ -583,8 +563,6 @@
 "autogen.NotificationService.7d112e59" = "Notification sent";
 "autogen.NotificationService.337bdb4b" = "Skip duplicate scheduled notification";
 "autogen.NotificationService.ac4ec9aa" = "Notification canceled";
-"autogen.NotificationService.70ee1939" = "All notifications cleared";
-"autogen.NotificationService.ccb981dd" = "Notification history cleared";
 "autogen.NotificationService.cbd8dc66" = "Notification categories configured";
 "autogen.NotificationService.24221727" = "🚨 Nola Important Reminder";
 "autogen.NotificationService.b92a5a6b" = "💡 Nola Reminder";
@@ -619,8 +597,6 @@
 "autogen.DataSourceTypes.3684772e" = "Sync events from your system calendar so you never miss important meetings or activities.";
 "autogen.DataSourceTypes.b186e113" = "Integrate Reminders to keep todos under control and ensure important tasks are completed on time.";
 "autogen.DataSourceTypes.18c3106d" = "Analyze Health data and provide personalized suggestions to help you maintain healthy habits.";
-"autogen.URLFetcherService.5a5f0ecf" = "Non-HTTPS URL";
-"autogen.URLFetcherService.371f0e30" = "Add data source";
 "autogen.URLFetcherService.c40ac45d" = "Delete data source";
 "autogen.URLFetcherService.5067150c" = "Update data source";
 "autogen.URLFetcherService.760bf4a9" = "Invalid URL — skipping history append";
@@ -662,9 +638,6 @@
 "autogen.Scheduler.67c471a2" = "Scheduling background processing task (BGProcessing)";
 "autogen.Scheduler.61d32f61" = "Next background processing task scheduled";
 "autogen.Scheduler.141780c1" = "Background processing scheduling failed";
-"autogen.Scheduler.af60885d" = "Manual trigger: generate summary";
-"autogen.Scheduler.0df7a9f3" = "Manual run: no scheduled URL actions configured";
-"autogen.Scheduler.700374cd" = "Manually running scheduled URL actions";
 "autogen.Scheduler.c17e8c5b" = "Manual run: scheduled URL action not found";
 "autogen.Scheduler.f7092ea4" = "Manual run: action not enabled";
 "autogen.Scheduler.04018530" = "Manual run: action has no schedule configured";
@@ -681,13 +654,7 @@
 "autogen.Scheduler.7704a080" = "Processing task triggered too early — waiting until scheduled time";
 "autogen.Scheduler.1c5c5747" = "Preparing to execute scheduled URL actions in background processing task";
 "autogen.Scheduler.1c099943" = "Background processing task completed";
-"autogen.Scheduler.a43d1f16" = "No events — skipping summary";
-"autogen.Scheduler.d01983b8" = "Preprocessing completed";
-"autogen.Scheduler.d157c0c2" = "Candidates after rule filtering";
-"autogen.Scheduler.a15945a4" = "Currently in quiet hours — skipping notifications";
-"autogen.Scheduler.67db48b7" = "LLM generate summary completed";
 "autogen.Scheduler.7cb0753d" = "Failed to save ProcessedEvent";
-"autogen.Scheduler.30b349b6" = "LLM generate summary failed";
 "autogen.Scheduler.410abcf5" = "In quiet hours: only fetch scheduled URL sources, do not generate report notifications";
 "autogen.Scheduler.9f973728" = "Failed to fetch scheduled URL source";
 "autogen.Scheduler.1118cd82" = "Scheduled URL source has no events — skipping report";
@@ -698,7 +665,6 @@
 "autogen.Scheduler.b6c248fa" = "Failed to save scheduled action report event";
 "autogen.Scheduler.9046455a" = "Scheduled URL report notification sent";
 "autogen.Scheduler.1876ea54" = "Failed to generate scheduled URL report";
-"autogen.Scheduler.7b6411d9" = "Periodic data source analysis (placeholder, to be implemented)";
 
 /* Chat localization expansion */
 "chat.more_settings.model.not_selected" = "No model selected";
@@ -742,12 +708,10 @@
 "chat.attachments.type.image" = "Image";
 "chat.attachments.type.document" = "Document";
 "chat.attachments.display_line_format" = "%@: %@ (%@)";
-"chat.model.missing_config_notice" = "Model is not fully configured: add Base URL, upstream model ID, and API Key";
 "chat.web_host.missing_config_notice" = "The host is not configured. Pair this device from Nola on your Mac before using host tools.";
 "chat.web_host.auth_failed" = "Host authentication failed: %@";
 "chat.web_host.connection_failed" = "Cannot connect to host %@. Open Nola on your Mac, enable device connections, and confirm both devices are on the same network.";
 "chat.agent.permission_inactive" = "This approval request is no longer active.";
-"chat.agent.permission_resume_failed" = "The conversation is no longer available, so the authorized host tool run could not resume.";
 "chat.model.local" = "Local model";
 "chat.model.web_backend" = "Host";
 "chat.model.cloud" = "Cloud model";
@@ -838,8 +802,6 @@
 "chat.host_tool.status.permission_required" = "Confirmation required";
 "chat.host_tool.status.running" = "Running";
 "chat.host_tool.status.succeeded" = "Completed";
-"chat.web_agent.summary.done" = "Done";
-"chat.web_agent.summary.error_format" = "\nError: %@\n";
 "common.frequency.daily" = "Daily";
 "common.frequency.weekly" = "Weekly";
 "common.no.zh" = "No";
@@ -890,7 +852,6 @@
 "model.parameters.output" = "Output control";
 "model.parameters.presence_penalty" = "Presence penalty";
 "model.parameters.repetition_penalty" = "Repetition penalty";
-"model.parameters.show_thinking.hint" = "Shows available reasoning summaries. Turning this off does not change the selected reasoning effort.";
 "notification.detail.field.created_at" = "Created at";
 "notification.detail.field.dedupe_key" = "Dedupe key";
 "notification.detail.field.delivered_at" = "Delivered at";
@@ -2304,7 +2265,6 @@
 "model.chatgpt.reopen" = "Open";
 "model.chatgpt.invalid" = "Couldn’t verify the sign-in details from ChatGPT. Please sign in again.";
 "model.chatgpt.incomplete" = "ChatGPT authorization didn’t finish. Please sign in again.";
-"model.chatgpt.expired" = "Your ChatGPT session has expired. Sign in again under Connections.";
 "model.chatgpt.unavailable" = "This model is unavailable for the current ChatGPT account. Check your sign-in under Connections or choose another model.";
 "model.chatgpt.failed" = "Couldn’t complete the ChatGPT account request. Please try again later.";
 "model.chatgpt.refresh" = "Refresh models";
@@ -2498,7 +2458,6 @@
 "Clear" = "Clear";
 "Status" = "Status";
 "Icon" = "Icon";
-"Enter a number" = "Enter a number";
 "Update service unavailable" = "Update service unavailable";
 "%@, icon could not be rendered" = "%@, icon could not be rendered";
 "host.error.identity_changed" = "The connected host identity changed. Forget the existing host pairing before reconnecting.";

@@ -189,17 +189,6 @@ struct ChatCoreTaskProjectionView: View {
     }
 }
 
-nonisolated func resolveActiveHostPermissionEventID(
-    requestID: String?,
-    waitingEventIDs: [String],
-    permissionOwners: [(requestID: String, toolCallID: String)]
-) -> String? {
-    guard let requestID else { return nil }
-    let owners = permissionOwners.filter { $0.requestID == requestID }
-    guard owners.count == 1, let owner = owners.first, waitingEventIDs.contains(owner.toolCallID) else { return nil }
-    return owner.toolCallID
-}
-
 nonisolated struct IOSMessagePartReadingKey: Hashable {
     let source, conversation, message, part: String
 }
@@ -242,10 +231,6 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
 
     var activeNarrativeKey: String { self == .analyzing ? "chat.thinking.active" : "chat.execution.stage.\(rawValue).active" }
     var groupHeaderKey: String { "chat.execution.stage.\(rawValue).group" }
-
-    func activeNarrative(bundle: Bundle = .main) -> String {
-        NSLocalizedString(activeNarrativeKey, bundle: bundle, value: meta.active, comment: "Active execution stage narrative")
-    }
 
     func groupHeader(bundle: Bundle = .main) -> String {
         NSLocalizedString(groupHeaderKey, bundle: bundle, value: meta.group, comment: "Expanded execution stage group header")
